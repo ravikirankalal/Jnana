@@ -62,7 +62,7 @@ impl ConnState {
             ConnState::Lost => "Session lost",
             ConnState::Idle => "Not connected",
             ConnState::Failed(e) if is_not_answering(e) => "Not answering",
-            ConnState::Failed(e) if is_refused_sign_in(e) => "Password refused",
+            ConnState::Failed(e) if is_refused_sign_in(e) && !no_password_mends(e) => "Password refused",
             ConnState::Failed(_) => "Can’t connect",
         }
     }
@@ -225,7 +225,7 @@ impl ConnWord {
     pub fn failed(error: &str) -> ConnWord {
         if is_not_answering(error) {
             ConnWord::NotAnswering { tried: None }
-        } else if is_refused_sign_in(error) {
+        } else if is_refused_sign_in(error) && !no_password_mends(error) {
             ConnWord::PasswordRefused
         } else {
             ConnWord::CantConnect(first_line(error).to_string())
@@ -299,6 +299,13 @@ pub fn is_not_answering(error: &str) -> bool {
     ["connection refused", "no answer", "no host named", "timed out", "unreachable", "can’t reach", "can't reach", "connection reset", "no route to host"]
         .iter()
         .any(|w| e.contains(w))
+}
+
+/// Whether a failed sign-in is one no password or passphrase mends (an SSH
+/// key the host refused): no surface then says "Password refused" or offers
+/// Enter password….
+pub fn no_password_mends(error: &str) -> bool {
+    matches!(jnana_db::ssh_reason(error), "Key refused" | "Too many keys tried" | "Sign-in not offered" | "Needs another step")
 }
 
 /// Whether a connect error says the server refused the sign-in (the
@@ -424,6 +431,10 @@ mod tests {
             assert!(is_refused_sign_in(said), "{said}");
         }
         assert!(!is_refused_sign_in("The tunnel couldn’t reach bastion."));
+        // A key is no password: no surface calls it one.
+        let key = "bastion refused the sign-in. Check the user and the key or password for this host.\nbastion refused every key file for ops.";
+        assert_eq!(ConnState::Failed(key.into()).words(), "Can’t connect");
+        assert_eq!(ConnWord::failed(key).label(), "Can’t connect");
     }
 
     #[test]

@@ -36,6 +36,9 @@ const SAY_WAITING: Duration = Duration::from_secs(3);
 /// The plan's lock limit, kept by Jnana where the server doesn't.
 const LOCK_LIMIT: Duration = Duration::from_secs(10);
 
+/// Said of an Oracle statement stopped as it ran.
+const STOPPED_UNKNOWN: &str = "Cancelled, but the server may have finished the statement first.";
+
 /// A statement's state, in the order of `AlterPlan::steps`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepState {
@@ -51,7 +54,7 @@ pub enum StepState {
     /// It ran, then the transaction was rolled back (`all_or_nothing`).
     Undone,
     /// The connection was lost while it ran or before the COMMIT was
-    /// answered.
+    /// answered, or (Oracle) it was stopped as it ran.
     Unknown,
 }
 
@@ -156,7 +159,8 @@ fn same_table(a: &TableSchema, b: &TableSchema) -> bool {
 }
 
 fn stopped() -> bool {
-    !RUN.try_with(|r| r.may_send()).unwrap_or(true)
+    // A Stop, not only a dropped handle: the person's Stop halts the run.
+    RUN.try_with(|r| r.stop_pressed()).unwrap_or(false)
 }
 
 fn lock_timeout(engine: Engine, message: &str) -> bool {
@@ -185,20 +189,26 @@ async fn send(s: &Arc<UserSession>, sql: &str) -> (Executed, Vec<String>) {
 }
 
 /// One step, watched: says when it waits for a lock, and on Oracle cancels it
-/// at the limit. `true`: Jnana cancelled it for the lock.
-async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events: &UnboundedSender<ApplyEvent>) -> (Executed, bool) {
+/// at the limit. The first `true`: Jnana cancelled it for the lock. The
+/// second: it was still waiting for a lock at the last look.
+async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events: &UnboundedSender<ApplyEvent>) -> (Executed, bool, bool) {
     let started = Instant::now();
     let work = send(s, &change.sql);
     tokio::pin!(work);
     let mut waiting_since: Option<Instant> = None;
     let mut gave_up = false;
+    // MySQL: a Stop looks once more right before its cancel goes.
+    if s.engine() == Engine::MySql {
+        *s.lock_at_cancel.lock() = Some(None);
+    }
     loop {
         tokio::select! {
             (r, messages) = &mut work => {
                 if !messages.is_empty() {
                     let _ = events.send(ApplyEvent::Said { index, messages });
                 }
-                return (r, gave_up);
+                let at_cancel = s.lock_at_cancel.lock().take().flatten();
+                return (r, gave_up, at_cancel.unwrap_or(waiting_since.is_some()));
             }
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
@@ -207,7 +217,7 @@ async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events:
         }
         let Some(id) = s.server_session_id() else { continue };
         match s.shared.control.blockers(id).await {
-            BlockedBy::Ids(ids) if !ids.is_empty() => {
+            found @ (BlockedBy::Ids(_) | BlockedBy::Waiting) if !matches!(&found, BlockedBy::Ids(ids) if ids.is_empty()) => {
                 if waiting_since.is_none() {
                     // Waiting at the first look: it has been since it began.
                     waiting_since = Some(if started.elapsed() < SAY_WAITING * 2 { started } else { Instant::now() });
@@ -222,7 +232,7 @@ async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events:
                     gave_up = s.cancel_running(run).await.is_ok();
                 }
             }
-            BlockedBy::NotBlocked | BlockedBy::Ids(_) => {
+            BlockedBy::NotBlocked | BlockedBy::Ids(_) | BlockedBy::Waiting => {
                 if waiting_since.take().is_some() {
                     let _ = events.send(ApplyEvent::Step { index, state: StepState::Running });
                 }
@@ -278,6 +288,11 @@ async fn apply(
                         let sent: Vec<String> = plan.before.iter().chain(&plan.after).cloned().collect();
                         s.actor.forget_settings(&sent, !pinned);
                     }
+                } else if prepared > 0 {
+                    // The server session is gone, and its limit with it:
+                    // nothing of the change keeps this tab on it.
+                    let sent: Vec<String> = plan.before.iter().chain(&plan.after).cloned().collect();
+                    s.actor.forget_settings(&sent, !pinned);
                 }
             }
             Engine::Oracle => {
@@ -366,15 +381,31 @@ async fn run(s: &Arc<UserSession>, plan: &AlterPlan, events: &UnboundedSender<Ap
             return prepared;
         }
         set(report, index, StepState::Running);
-        let (r, gave_up) = watched(s, step, index, events).await;
+        let (r, gave_up, waiting) = watched(s, step, index, events).await;
         let Some((message, unknown)) = failure(&r) else {
             set(report, index, StepState::Done { elapsed: r.elapsed });
             continue;
         };
         // Without its COMMIT a transaction is never kept, lost link or not.
-        if unknown && !plan.all_or_nothing {
+        // A statement that commits itself, whose connection went (a second
+        // Stop closes it), may still be running: never "failed".
+        if !plan.all_or_nothing && !s.actor.usable() {
+            set(report, index, StepState::Unknown);
+            let message = match message.contains("may still run") {
+                true => format!("{message} Read the table again before you apply."),
+                false => format!("{message} The statement may still run on the server: read the table again before you apply."),
+            };
+            report.outcome = ApplyOutcome::Unknown { message };
+        } else if unknown && !plan.all_or_nothing {
             set(report, index, StepState::Unknown);
             report.outcome = ApplyOutcome::Unknown { message };
+        } else if stopped() && (engine == Engine::Oracle || engine == Engine::MySql && !waiting) {
+            // A stop that lands as the DDL finishes is answered as an error
+            // though the change took effect. On MySQL only one still waiting
+            // for its lock is known not to have run; on Oracle the last look
+            // is too old to say that.
+            set(report, index, StepState::Unknown);
+            report.outcome = ApplyOutcome::Unknown { message: STOPPED_UNKNOWN.to_string() };
         } else if stopped() {
             set(report, index, StepState::Stopped);
             report.outcome = ApplyOutcome::Stopped;

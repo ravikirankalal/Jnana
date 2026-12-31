@@ -161,6 +161,9 @@ pub enum Outcome {
     /// Not run: the password was refused at `refused_at` and hasn't
     /// changed since.
     PasswordRefused { refused_at: SystemTime },
+    /// Not run: the SSH host refused the sign-in and no password mends it
+    /// (a key); `reason` in `jnana_db::ssh_reason`'s words.
+    SshRefused { reason: &'static str },
     /// Not run: the connection needs its password, which the user gives.
     NeedsPassword,
     /// Not run: the SSH tunnel needs something only the user can answer;
@@ -230,6 +233,10 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
                 "note": note,
             })))
         }
+        Outcome::SshRefused { reason } => {
+            let note = format!("Not run: the SSH sign-in of {name} was refused ({reason}). The user fixes it in the connection's SSH settings and connects; you can't see or change them. Nothing ran.");
+            Err(err(Code::NeedsUser, note.clone()).with(json!({ "status": "not_run", "reason": "ssh_sign_in_refused", "detail": reason, "note": note })))
+        }
         Outcome::WaitingForUser { message } => Ok(json!({ "status": "waiting_for_user", "connected": false, "message": message })),
         Outcome::NeedsPassword => {
             let note = format!("Not run: {name} needs its password, which the user gives (Connect, then Enter password). Nothing ran.");
@@ -261,6 +268,8 @@ fn kind_of(error: &str) -> &'static str {
     // The tunnel asks the user: its words end so.
     if error.contains(WAITS) {
         "waiting_for_user"
+    } else if jnana_ui::status::no_password_mends(error) {
+        "ssh_refused"
     } else if jnana_ui::status::is_refused_sign_in(error) {
         "password_refused"
     } else if jnana_ui::status::is_not_answering(error) {
@@ -458,6 +467,13 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
         if t.session().is_none() && jnana_connections::password_prompt::needs_password(connection, cx) {
             return Some(Outcome::NeedsPassword);
         }
+        let failed = t.open_error().map(str::to_string).or_else(|| match ConnectionRegistry::global(cx).read(cx).status(connection) {
+            ConnStatus::Failed(e) if t.session().is_none() => Some(e),
+            _ => None,
+        });
+        if let Some(e) = failed.filter(|e| jnana_ui::status::no_password_mends(e)) {
+            return Some(Outcome::SshRefused { reason: jnana_db::ssh_reason(&e) });
+        }
         if matches!(t.offline(cx), Some(jnana_terminal::Offline::PasswordRefused)) {
             let refused_at = t.open_failed_at().or_else(|| ConnectionRegistry::global(cx).read(cx).failed_at(connection)).unwrap_or(now);
             let changed = ProfileStore::global(cx).read(cx).password_changed_at(connection);
@@ -483,7 +499,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             });
             let sub = format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(at));
             record(agent, connection, Some(tab), &format!("{agent}’s reconnect: not run"), why, sub, &outcome, &name, true, cx);
-        } else if matches!(outcome, Outcome::NeedsPassword) {
+        } else if matches!(outcome, Outcome::NeedsPassword | Outcome::SshRefused { .. }) {
             let (title, sub) = activity_words(agent, &what, &outcome);
             record(agent, connection, Some(tab), &title, why, sub, &outcome, &name, true, cx);
         } else {
@@ -583,6 +599,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
                     })
                 });
                 match kind_of(&e) {
+                    "ssh_refused" => break Outcome::SshRefused { reason: jnana_db::ssh_reason(&e) },
                     "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
                     "waiting_for_user" => break waits(connection, &e),
                     "failed" => break Outcome::NotConnected { reason: "failed", detail, attempts: n, retry_after: SystemTime::now() + RETRY_AFTER },
@@ -649,6 +666,11 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
             return Some(Outcome::NeedsPassword);
         }
         if let ConnStatus::Failed(e) = &status
+            && jnana_ui::status::no_password_mends(e)
+        {
+            return Some(Outcome::SshRefused { reason: jnana_db::ssh_reason(e) });
+        }
+        if let ConnStatus::Failed(e) = &status
             && jnana_ui::status::is_refused_sign_in(e)
         {
             let refused_at = registry.failed_at(id).unwrap_or(now);
@@ -698,6 +720,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
             }
             Some(Ok(pid)) => break Outcome::Connected { pid, attempts: n },
             Some(Err(e)) => match kind_of(&e) {
+                "ssh_refused" => break Outcome::SshRefused { reason: jnana_db::ssh_reason(&e) },
                 "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
                 "waiting_for_user" => break waits(id, &e),
                 "failed" => break Outcome::NotConnected { reason: "failed", detail: detail_of(&e), attempts: n, retry_after: SystemTime::now() + RETRY_AFTER },
@@ -920,6 +943,7 @@ fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
         Outcome::StoppedInUse { attempts } => Some(format!("You stopped {agent}’s reconnect after attempt {attempts} · it had connected and is in use, so it stayed connected.")),
         Outcome::PasswordRefused { .. } => Some(format!("{agent}’s reconnect: the password was refused · nothing ran. Enter password… is yours.")),
         Outcome::WaitingForUser { .. } => Some(format!("{agent}’s reconnect: the SSH tunnel waits for your answer · nothing ran. Answer… is yours.")),
+        Outcome::SshRefused { reason } => Some(format!("{agent}’s reconnect: the SSH sign-in was refused ({reason}) · nothing ran.")),
         _ => None,
     }
 }
@@ -991,6 +1015,7 @@ pub fn activity_words(agent: &str, what: &str, outcome: &Outcome) -> (String, St
             format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(*refused_at)),
         ),
         Outcome::NeedsPassword => (format!("{agent}’s reconnect: not run"), format!("{what} needs its password, which only you give")),
+        Outcome::SshRefused { reason } => (format!("{agent}’s reconnect: not run"), format!("{what}’s SSH sign-in was refused ({reason}) · nothing ran")),
         Outcome::WaitingForUser { .. } => (format!("{agent}’s reconnect: waits for you"), format!("{what}’s SSH tunnel needs your answer · nothing ran")),
     }
 }
@@ -1022,7 +1047,7 @@ fn record(agent: &str, connection: Uuid, tab: Option<&Entity<TerminalTab>>, titl
 pub fn tool_list() -> Vec<Value> {
     vec![json!({
         "name": "reconnect",
-        "description": "Opens again the connection of one of your terminals (terminal; the latest you opened by default) or a connection (connection: its name or id) when it isn't connected. why is required: the user reads it in the terminal's strip and in Activity. Up to 3 attempts, 2 s then 5 s apart; the user sees each and can Stop them. Answers status connected {connection, pid, attempts, by}; or, in the error shape, not_connected {reason not_answering, detail, attempts, retry_after, note} (call again only after retry_after), stopped {by user, attempts, note}, or not_run {reason password_refused, refused_at, note}: a refused password is not tried again until the user changes it (Enter password…); you never enter or see it; or not_run {reason needs_password}. It connects any connection, Production too. run reconnects by itself, within the same limits, when your terminal's server wasn't answering.",
+        "description": "Opens again the connection of one of your terminals (terminal; the latest you opened by default) or a connection (connection: its name or id) when it isn't connected. why is required: the user reads it in the terminal's strip and in Activity. Up to 3 attempts, 2 s then 5 s apart; the user sees each and can Stop them. Answers status connected {connection, pid, attempts, by}; or, in the error shape, not_connected {reason not_answering, detail, attempts, retry_after, note} (call again only after retry_after), stopped {by user, attempts, note}, or not_run {reason password_refused, refused_at, note}: a refused password is not tried again until the user changes it (Enter password…); you never enter or see it; or not_run {reason needs_password}, or not_run {reason ssh_sign_in_refused, detail}: the SSH host refused a key, which the user fixes. It connects any connection, Production too. run reconnects by itself, within the same limits, when your terminal's server wasn't answering.",
         "inputSchema": { "type": "object", "properties": {
             "terminal": { "type": ["integer", "string"], "description": "One of your terminals (its handle like t1, id or title). Default: the latest you opened." },
             "connection": { "type": "string", "description": "A connection's name or id from list_connections, instead of a terminal." },

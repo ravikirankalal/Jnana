@@ -16,8 +16,9 @@
 //!
 //! Not here: the page that shows what was found (`crate::start_view`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use futures::{FutureExt as _, Stream, StreamExt as _};
@@ -27,12 +28,61 @@ use jnana_db::found::{self, Candidate, PlaceGroup, ScanEvent, ScanOptions};
 use jnana_db::store::ConnectionsTrouble;
 use uuid::Uuid;
 
-use crate::profiles::{ProfileEvent, ProfileStore};
+use crate::copy_log::CopyLog;
+use crate::profiles::{ProfileEvent, ProfileStore, SaveOrder};
 
 pub use jnana_db::found::SignIn;
 pub use jnana_db::found::reach::Reach;
 
 pub use jnana_db::found::{ends_here, is_local};
+
+/// The saved connections `candidate`, of no saved target, could be but for the
+/// way there, and whether it may join each (`found::same_but_for_the_way`).
+fn alike_saved(store: &ProfileStore, candidate: &Candidate) -> Vec<(Uuid, bool)> {
+    let saved = store.profiles().iter();
+    saved.filter_map(|p| found::same_but_for_the_way(p, &candidate.profile, &candidate.sources).map(|joins| (p.id, joins))).collect()
+}
+
+/// `p`, a found connection, as a scan would find it again.
+fn candidate_of(p: &ConnectionProfile) -> Option<Candidate> {
+    let origin = p.origin.as_ref()?;
+    Some(Candidate {
+        key: origin.key.clone(),
+        profile: p.clone(),
+        sources: origin.sources.clone(),
+        needs_you: Vec::new(),
+        scripts: origin.scripts,
+        history: origin.history,
+    })
+}
+
+/// What of `p` the person could have changed (no secrets, nor what a sign-in
+/// noted on it), as a number that stays the same over restarts.
+fn fingerprint(p: &ConnectionProfile) -> u64 {
+    let mut same = p.clone();
+    same.origin = None;
+    same.password.clear();
+    if let Some(ssh) = same.ssh.as_mut() {
+        ssh.secret.clear();
+        ssh.jumps.iter_mut().for_each(|j| j.secret.clear());
+    }
+    format!("{same:?}").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The keys an older version may have noted `p`'s scripts under.
+fn older_notes(p: &ConnectionProfile) -> Vec<String> {
+    let mut notes = vec![found::remembered(&found::key(p))];
+    for note in found::older_keys(p) {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    notes
+}
+
+fn is_from_dbeaver(p: &ConnectionProfile) -> bool {
+    p.origin.as_ref().is_some_and(|o| o.sources.iter().any(|s| s.place == "dbeaver"))
+}
 
 /// The server and user `p` signs in as, one spelling for this computer.
 fn account_of(p: &ConnectionProfile) -> String {
@@ -73,11 +123,14 @@ const BATCH: Duration = Duration::from_secs(1);
 pub enum DiscoveryEvent {
     /// Progress, a sign-in result, freshness or the found list changed.
     Changed,
-    /// A connection found on this computer was saved as a new profile (the
-    /// shell brings a DBeaver one's scripts and statements along).
+    /// A found profile a scan added or joined into, said once the scan has
+    /// ended and what it added is final (the shell brings a DBeaver one's
+    /// scripts and statements along, once).
     Imported(Uuid),
     /// A reachability check started or ended ([`Discovery::reach`]).
     Reach,
+    /// A scan ended, read whole or not.
+    ScanEnded,
 }
 
 /// Where one place stands in the current (or last) run.
@@ -149,6 +202,16 @@ pub struct Discovery {
     this_run: HashSet<Uuid>,
     /// Keys seen in this run (counts each connection once).
     seen: HashSet<String>,
+    /// Found in this run and waiting for its end ([`Self::join_held`]).
+    held: Vec<Candidate>,
+    /// What scans added whose way names no jump and that no whole scan has
+    /// decided about yet, each with its [`fingerprint`] as added. Kept: a
+    /// scan stopped, or cut short by quitting, is decided by the next one.
+    undecided: HashMap<Uuid, u64>,
+    /// Connections the person has had in hand ([`Self::taken_up`]; kept).
+    hands: HashSet<Uuid>,
+    /// The connections this run's places went into ([`Self::announce`]).
+    touched: HashSet<Uuid>,
     /// Saved for the first time by this run (or the last one since launch).
     arrived: HashSet<Uuid>,
     /// Nothing had ever been scanned when Jnana started.
@@ -158,8 +221,22 @@ pub struct Discovery {
     /// Keys the user forgot: the next scans skip them.
     forgotten: HashSet<String>,
     scanned_once: bool,
-    /// Keys whose DBeaver scripts and statements came along already.
+    /// Connections (by id) whose DBeaver scripts and statements came along
+    /// already, and the keys an older version noted so.
     brought: HashSet<String>,
+    /// Connections whose scripts are being brought now (not yet noted).
+    bringing: HashSet<Uuid>,
+    /// Where the copiers note the scripts they copy, with those in for a
+    /// connection whose bringing is not noted yet (kept).
+    copy_log: CopyLog,
+    /// Scripts that did not come in, by connection, each with its file in
+    /// DBeaver's folder, until they are there ([`Self::scripts_in`]; kept).
+    missed: BTreeMap<(Uuid, String), PathBuf>,
+    /// Import from DBeaver windows open: nothing is brought by itself.
+    importing: usize,
+    /// What found connections were before the user changed their target
+    /// ([`Self::corrected`]).
+    found_by: HashMap<Uuid, String>,
     /// The two switches of Where Jnana looks.
     shell_history: bool,
     project_folders: bool,
@@ -175,7 +252,13 @@ pub struct Discovery {
     scan: Option<Task<()>>,
     /// The timer of the finds not yet saved and announced ([`BATCH`]).
     batch: Option<Task<()>>,
+    /// The state file is behind what is in memory, until it is written on
+    /// this thread (with a scan's batch, or at quit).
     brought_unsaved: bool,
+    /// The timer of the notes of scripts not yet written ([`BATCH`]).
+    notes: Option<Task<()>>,
+    /// The state file's writes, on this thread and off it, in their order.
+    writes: Arc<SaveOrder>,
     queue: VecDeque<Uuid>,
     trying: HashMap<Uuid, Task<()>>,
     /// Tests: sign-in tries wait in the queue.
@@ -212,7 +295,9 @@ impl EventEmitter<DiscoveryEvent> for Discovery {}
 /// launch, starts scanning.
 pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
     let profiles = ProfileStore::global(cx);
-    let state = dir.as_ref().map(|d| load_state(d)).unwrap_or_default();
+    let mut state = dir.as_ref().map(|d| load_state(d)).unwrap_or_default();
+    let copied = std::mem::take(&mut state.copied);
+    let copy_log = CopyLog::new(dir.as_deref(), copied, |id| state.brought.contains(&id.to_string()));
     let entity = cx.new(|cx: &mut Context<Discovery>| {
         let mut this = Discovery {
             progress: Progress::default(),
@@ -220,12 +305,21 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             fresh: HashSet::new(),
             this_run: HashSet::new(),
             seen: HashSet::new(),
+            held: Vec::new(),
+            undecided: state.undecided.clone(),
+            hands: state.hands.clone(),
+            touched: HashSet::new(),
             arrived: HashSet::new(),
             first_run: !state.scanned_once,
             scans: 0,
             forgotten: state.forgotten.clone(),
             scanned_once: state.scanned_once,
             brought: state.brought.clone(),
+            found_by: state.found_by.clone(),
+            bringing: HashSet::new(),
+            copy_log: copy_log.clone(),
+            missed: state.missed.clone(),
+            importing: 0,
             shell_history: !state.no_shell_history,
             project_folders: !state.no_project_folders,
             dbeaver_unread: state.dbeaver_unread,
@@ -236,6 +330,8 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             trying: HashMap::new(),
             batch: None,
             brought_unsaved: false,
+            notes: None,
+            writes: Default::default(),
             hold: false,
             tried: state.tried.clone(),
             claimed: HashSet::new(),
@@ -274,8 +370,11 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             this.progress.finished_at = state.finished_at;
         }
         this.show_dbeaver_workspace();
+        this.show_missed();
         // Quitting mid-scan loses nothing already found.
         cx.on_app_quit(|this, cx| {
+            // No further script, and the one being copied is noted.
+            this.copy_log.stop();
             ProfileStore::global(cx).update(cx, |s, _| s.save_waiting_now());
             if this.brought_unsaved {
                 this.save_state();
@@ -388,21 +487,221 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Whether `key`'s DBeaver scripts and statements were brought already.
-    pub fn is_brought(&self, key: &str) -> bool {
-        self.brought.contains(key)
+    /// Whether the DBeaver scripts and statements of connection `id` are to
+    /// be brought now: once for a connection (its id, or one merged into it),
+    /// and not while they are under way. [`Self::brought_done`] ends it.
+    pub fn claim_bringing(&mut self, id: Uuid, cx: &App) -> bool {
+        let store = ProfileStore::global(cx).read(cx);
+        if self.importing > 0 || store.profile(id).is_none() {
+            return false;
+        }
+        let brought = |id: &Uuid| self.brought.contains(&id.to_string());
+        if brought(&id) || store.links().merged_into().keys().any(|from| store.resolve(*from) == id && brought(from)) {
+            return false;
+        }
+        self.bringing.insert(id)
     }
 
-    /// Notes that `key`'s DBeaver scripts and statements came along (once
-    /// per key; kept across launches).
-    pub fn mark_brought(&mut self, key: String) {
-        if self.brought.insert(key) {
-            // A scan marks hundreds: written with its batch.
-            if self.progress.running && self.scan.is_some() {
-                self.brought_unsaved = true;
+    /// Import from DBeaver is bringing for `id`: a scan ending meanwhile
+    /// leaves it to the import.
+    pub fn under_way(&mut self, id: Uuid) {
+        self.bringing.insert(id);
+    }
+
+    /// An Import from DBeaver window opened: the person chooses there what
+    /// comes, so nothing is brought by itself until
+    /// [`Self::release_bringing`]. A later scan brings what waited.
+    pub fn hold_bringing(&mut self) {
+        self.importing += 1;
+    }
+
+    /// The window closed.
+    pub fn release_bringing(&mut self) {
+        self.importing = self.importing.saturating_sub(1);
+    }
+
+    /// The bringing for `id` ended. `tried`: it ran, and is noted whatever
+    /// of it failed (trying again at every scan would bring back what the
+    /// person deleted). Not tried (DBeaver couldn't be read), the next scan
+    /// that finds the connection does it; so after a quit, which notes
+    /// nothing.
+    pub fn brought_done(&mut self, id: Uuid, tried: bool, cx: &mut Context<Self>) {
+        self.bringing.remove(&id);
+        if tried {
+            self.copy_log.forget(id);
+            self.brought.insert(id.to_string());
+            self.brought_unsaved = true;
+            if self.bringing.is_empty() {
+                // The last under way, so the whole run's end.
+                self.write_notes(cx);
             } else {
-                self.save_state();
+                self.write_notes_soon(cx);
             }
+        }
+    }
+
+    /// The scripts (by their path in DBeaver's folder) copied for `id` by a
+    /// bringing not noted as done: not to be copied again, edited or deleted
+    /// since.
+    pub fn copied(&self, id: Uuid) -> HashSet<String> {
+        self.copy_log.copied(id)
+    }
+
+    /// Where a copier notes each script as it lands.
+    pub fn copy_log(&self) -> CopyLog {
+        self.copy_log.clone()
+    }
+
+    /// [`Self::write_notes`] in a [`BATCH`], unless a write is coming.
+    /// Connections end by the hundred: their notes are written together.
+    fn write_notes_soon(&mut self, cx: &mut Context<Self>) {
+        if self.notes.is_none() {
+            self.notes = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BATCH).await;
+                _ = this.update(cx, |this, cx| this.write_notes(cx));
+            }));
+        }
+    }
+
+    /// Writes the state file with the notes so far, off this thread.
+    /// `brought_unsaved` stays: quitting before it lands writes it again.
+    fn write_notes(&mut self, cx: &mut Context<Self>) {
+        self.notes = None;
+        let Some((path, text)) = self.state_file() else { return };
+        let (writes, ticket) = (self.writes.clone(), self.writes.ticket());
+        // With nothing under way, the state file holds all that the copiers'
+        // record does.
+        let record = self.bringing.is_empty().then(|| (self.copy_log.clone(), self.copy_log.lines()));
+        cx.background_spawn(async move {
+            writes.write(ticket, || {
+                if write_state(&path, &text)
+                    && let Some((record, lines)) = record
+                {
+                    record.clear(lines);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// How many of [`Self::missing_scripts`] there are.
+    pub fn scripts_missing(&self) -> usize {
+        self.missed.len()
+    }
+
+    /// DBeaver's scripts that did not come in and are not there yet: the
+    /// connection, the script's path under `Scripts` and its file (both
+    /// empty: the statements of its scripts, for History).
+    pub fn missing_scripts(&self) -> Vec<(Uuid, String, PathBuf)> {
+        self.missed.iter().map(|((id, name), file)| (*id, name.clone(), file.clone())).collect()
+    }
+
+    /// Says on DBeaver's place that these scripts of connection `id` (name
+    /// and file) did not come in, and what brings them.
+    pub fn bringing_missed(&mut self, id: Uuid, scripts: Vec<(String, PathBuf)>, cx: &mut Context<Self>) {
+        self.missed.extend(scripts.into_iter().map(|(name, file)| ((id, name), file)));
+        self.note_missed(cx);
+    }
+
+    /// The scripts `names` of connection `id` need no saying any more: they
+    /// were brought, are there by hand, or DBeaver no longer has them.
+    pub fn scripts_in(&mut self, id: Uuid, names: &[String], cx: &mut Context<Self>) {
+        let before = self.missed.len();
+        for name in names {
+            self.missed.remove(&(id, name.clone()));
+        }
+        if self.missed.len() == before {
+            return;
+        }
+        if self.missed.is_empty()
+            && let Some(place) = self.place_mut("dbeaver")
+        {
+            place.note = None;
+        }
+        self.note_missed(cx);
+    }
+
+    fn note_missed(&mut self, cx: &mut Context<Self>) {
+        self.show_missed();
+        self.brought_unsaved = true;
+        self.write_notes_soon(cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Puts the missing scripts on the DBeaver place, over what a scan says
+    /// there: they are not tried again by themselves.
+    fn show_missed(&mut self) {
+        let missed = self.missed.len();
+        if missed == 0 {
+            return;
+        }
+        let (scripts, them) = if missed == 1 { ("script", "it") } else { ("scripts", "them") };
+        if let Some(place) = self.place_mut("dbeaver") {
+            place.note = Some(format!("{missed} {scripts} missing: Import from DBeaver… brings {them}"));
+        }
+    }
+
+    /// The connections an older version's note of "brought" could be about,
+    /// each with its scripts folder. None when no such note is left.
+    fn older_note_holders(&self, cx: &App) -> Vec<(Uuid, Option<PathBuf>)> {
+        if self.brought.iter().all(|note| Uuid::parse_str(note).is_ok()) {
+            return Vec::new();
+        }
+        let store = ProfileStore::global(cx).read(cx);
+        let noted = |p: &&ConnectionProfile| is_from_dbeaver(p) && older_notes(p).iter().any(|note| self.brought.contains(note));
+        store.profiles().iter().filter(noted).map(|p| (p.id, crate::doors::scripts_folder(p.id, cx))).collect()
+    }
+
+    /// Makes each older note one connection's. An older version noted a key,
+    /// which several can share now, and could note it before the scripts were
+    /// there: it is the note of the connection that has scripts today (the one
+    /// found first, of several), and of no other. All others get theirs
+    /// brought, what is there unchanged left.
+    fn convert_older_notes(&mut self, with_scripts: &HashSet<Uuid>, cx: &App) {
+        let mut owners: HashMap<String, Option<(Option<SystemTime>, Uuid)>> = HashMap::new();
+        for p in ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| is_from_dbeaver(p)) {
+            let this = (p.origin.as_ref().map(|o| o.imported_at), p.id);
+            for note in older_notes(p) {
+                if self.brought.contains(&note) {
+                    let owner = owners.entry(note).or_default();
+                    if with_scripts.contains(&p.id) && owner.is_none_or(|o| this < o) {
+                        *owner = Some(this);
+                    }
+                }
+            }
+        }
+        for (note, owner) in owners {
+            self.brought.remove(&note);
+            if let Some((_, id)) = owner {
+                self.brought.insert(id.to_string());
+            }
+        }
+        self.note_brought();
+    }
+
+    /// The person has had connection `id` in hand (`ProfileStore::take_up`):
+    /// kept, it stays theirs after a restart too.
+    pub(crate) fn taken_up(&mut self, id: Uuid) {
+        if self.hands.insert(id) {
+            self.save_state();
+        }
+    }
+
+    /// Notes that the DBeaver scripts and statements of connection `id` came
+    /// along (the import dialog brought them; kept across launches).
+    pub fn mark_brought(&mut self, id: Uuid) {
+        if self.brought.insert(id.to_string()) {
+            self.note_brought();
+        }
+    }
+
+    fn note_brought(&mut self) {
+        // A scan marks hundreds: written with its batch.
+        if self.progress.running && self.scan.is_some() {
+            self.brought_unsaved = true;
+        } else {
+            self.save_state();
         }
     }
 
@@ -439,6 +738,8 @@ impl Discovery {
         };
         self.progress.total = self.progress.places.len();
         self.seen.clear();
+        self.held.clear();
+        self.touched.clear();
         self.arrived.clear();
         self.scans += 1;
         let mut rx = {
@@ -461,10 +762,12 @@ impl Discovery {
                 }
                 cx.background_executor().timer(TURN_PAUSE).await;
             }
-            // The scanner went away without Finished: settle anyway.
+            // The scanner went away without Finished: settle anyway, cut
+            // short.
             let _ = this.update(cx, |this, cx| {
                 if this.progress.running {
-                    this.apply(ScanEvent::Finished, cx);
+                    this.scan = None;
+                    this.settle(false, cx);
                 }
             });
         })
@@ -695,7 +998,7 @@ impl Discovery {
                 place.state = PlaceState::Stopped;
             }
         }
-        self.settle(cx);
+        self.settle(false, cx);
     }
 
     /// Deletes the found profile `id` and remembers its key, so the next
@@ -703,9 +1006,7 @@ impl Discovery {
     pub fn forget(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let store = ProfileStore::global(cx);
         let Some(profile) = store.read(cx).profile(id).cloned() else { return };
-        let key = profile.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| found::key(&profile));
-        self.forgotten.insert(key);
-        self.save_state();
+        self.remember_deleted(id, found::deletion_note(&profile));
         self.queue.retain(|q| *q != id);
         self.later.retain(|q| *q != id);
         self.asked.remove(&id);
@@ -717,10 +1018,26 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Remembers the key of a connection the user deleted, so the next
-    /// scans skip it ([`ProfileStore::delete`] calls this).
-    pub fn remember_deleted(&mut self, key: String) {
-        if self.forgotten.insert(key) {
+    /// Remembers connection `id`, deleted by the user, so the next scans skip
+    /// it ([`ProfileStore::delete`] calls this): as it is now (`note`,
+    /// [`found::deletion_note`]) and, where they corrected its target, as it
+    /// was found, or the original would come back.
+    pub fn remember_deleted(&mut self, id: Uuid, note: String) {
+        let first = self.found_by.remove(&id);
+        let mut more = first.is_some();
+        for note in first.into_iter().chain([note]) {
+            more |= self.forgotten.insert(note);
+        }
+        if more {
+            self.save_state();
+        }
+    }
+
+    /// Notes what found connection `id` was before the user changed its
+    /// target; the first change says it.
+    pub(crate) fn corrected(&mut self, id: Uuid, was: String) {
+        if !self.found_by.contains_key(&id) {
+            self.found_by.insert(id, was);
             self.save_state();
         }
     }
@@ -747,6 +1064,8 @@ impl Discovery {
         self.progress = Progress { running: true, places: places_now(&opts).into_iter().map(waiting).collect(), ..Progress::default() };
         self.progress.total = self.progress.places.len();
         self.seen.clear();
+        self.held.clear();
+        self.touched.clear();
         self.arrived.clear();
         self.claimed.clear();
         self.scans += 1;
@@ -767,7 +1086,7 @@ impl Discovery {
     pub fn apply(&mut self, event: ScanEvent, cx: &mut Context<Self>) {
         if matches!(event, ScanEvent::Finished) {
             self.scan = None;
-            self.settle(cx);
+            self.settle(true, cx);
             return;
         }
         self.take_in(event, cx);
@@ -809,6 +1128,7 @@ impl Discovery {
                 }
                 if dbeaver {
                     self.show_dbeaver_workspace();
+                    self.show_missed();
                 }
                 self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
                 if self.progress.now.as_deref() == self.progress.places.iter().find(|p| p.id == place).map(|p| p.label) {
@@ -821,11 +1141,17 @@ impl Discovery {
     }
 
     /// Ends the run: not running, the time noted, `scanned_once` saved.
-    fn settle(&mut self, cx: &mut Context<Self>) {
+    /// `whole`: every place was read (not stopped, nor cut short).
+    fn settle(&mut self, whole: bool, cx: &mut Context<Self>) {
         self.progress.running = false;
         self.progress.now = None;
         self.progress.finished_at = Some(SystemTime::now());
         self.scanned_once = true;
+        self.join_held(cx);
+        if whole {
+            self.undecided.clear();
+        }
+        self.announce(cx);
         self.write_batch(cx);
         self.save_state();
         for id in std::mem::take(&mut self.later) {
@@ -837,8 +1163,48 @@ impl Discovery {
         self.check_unchecked(cx);
         // Phase 15e: the found copies of one connection merge.
         cx.defer(Self::merge_pass);
+        cx.emit(DiscoveryEvent::ScanEnded);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
+    }
+
+    /// Says what the run found as it is now that it has ended: the count, and
+    /// each found connection. Not before: an entry may still be taken into
+    /// another, and what is brought along for one ([`DiscoveryEvent::Imported`])
+    /// would stay behind it.
+    fn announce(&mut self, cx: &mut Context<Self>) {
+        let touched = std::mem::take(&mut self.touched);
+        self.progress.found = touched.len();
+        let store = ProfileStore::global(cx).read(cx);
+        // One still undecided (the run was cut short) may yet be taken into
+        // another: nothing is brought for it until then.
+        let decided = |id: &Uuid| !self.undecided.contains_key(id) && store.profile(*id).is_some_and(|p| p.origin.is_some());
+        let found: Vec<Uuid> = touched.into_iter().filter(decided).collect();
+        // Who the older notes of "brought" are about is settled once, before
+        // anything is brought, each folder read once and not on this thread.
+        let holders = self.older_note_holders(cx);
+        if holders.is_empty() {
+            found.into_iter().for_each(|id| cx.emit(DiscoveryEvent::Imported(id)));
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let with_scripts = cx
+                .background_executor()
+                .spawn(async move {
+                    // Really something of theirs, not a hidden file the
+                    // system leaves.
+                    let holds = |folder: &PathBuf| {
+                        std::fs::read_dir(folder).is_ok_and(|found| found.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.')))
+                    };
+                    holders.into_iter().filter(|(_, folder)| folder.as_ref().is_some_and(holds)).map(|(id, _)| id).collect::<HashSet<Uuid>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.convert_older_notes(&with_scripts, cx);
+                found.into_iter().for_each(|id| cx.emit(DiscoveryEvent::Imported(id)));
+            });
+        })
+        .detach();
     }
 
     /// Puts `candidate` in the profile store (written with its batch,
@@ -848,7 +1214,7 @@ impl Discovery {
     /// matches). A profile the user made keeps its settings; the place, its
     /// scripts and history counts go to its `also_in`.
     fn import(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
-        if self.forgotten.contains(&candidate.key) {
+        if found::is_deleted(&self.forgotten, &candidate.profile, &candidate.key) {
             return;
         }
         let first = self.seen.insert(candidate.key.clone());
@@ -857,18 +1223,116 @@ impl Discovery {
         }
         let store = ProfileStore::global(cx);
         let existing = store.read(cx).first_with_target(&candidate.profile).cloned();
+        self.held.retain(|held| held.key != candidate.key);
+        // With none of this target, one that could be a saved connection but
+        // for the way waits until every way found is known.
+        if existing.is_none() && !alike_saved(store.read(cx), &candidate).is_empty() {
+            self.held.push(candidate);
+            return;
+        }
+        self.take(candidate, existing, first, cx);
+    }
+
+    /// Decides about those held back, now that the scan has said every way:
+    /// one joins the saved connection it could be when its way is the only one
+    /// for that connection, found now or saved already; with two or more, none
+    /// does and all are added. Places naming the same way are one candidate. A
+    /// place with no SSH (a .pgpass line) says nothing of a way: it is not
+    /// counted, goes with the one that joins, stays where it was joined
+    /// before, and joins none where there are two ways to guess between.
+    ///
+    /// The strongest way is decided first (jumps, a tunnel without, no SSH),
+    /// and a weaker entry a scan added and no whole scan has decided about,
+    /// untouched since, is decided with them: it moves into the one it could
+    /// be. So the order in which the places are read decides nothing.
+    fn join_held(&mut self, cx: &mut Context<Self>) {
+        let held = std::mem::take(&mut self.held);
+        let store = ProfileStore::global(cx);
+        let jumped: Vec<Candidate> = held.iter().filter(|c| found::way_rank(&c.profile) == 2).cloned().collect();
+        let registry = crate::ConnectionRegistry::try_global(cx);
+        let provisional: Vec<(Uuid, u8)> = self
+            .undecided
+            .iter()
+            .filter_map(|(id, as_added)| {
+                let now = store.read(cx).profile(*id)?;
+                // One with its scripts brought stays: they would be left
+                // behind.
+                let left = !self.hands.contains(id)
+                    && !self.brought.contains(&id.to_string())
+                    && !self.bringing.contains(id)
+                    && fingerprint(now) == *as_added
+                    && registry.as_ref().is_none_or(|r| r.read(cx).status(*id) == crate::ConnStatus::Idle);
+                left.then(|| (*id, found::way_rank(now)))
+            })
+            .collect();
+        for rank in [2, 1, 0] {
+            for candidate in held.iter().filter(|c| found::way_rank(&c.profile) == rank) {
+                let joined = self.joins(candidate, rank, &provisional, &jumped, cx);
+                self.take(candidate.clone(), joined, true, cx);
+            }
+            for (id, _) in provisional.iter().filter(|(_, r)| *r == rank) {
+                let Some(entry) = store.read(cx).profile(*id).and_then(candidate_of) else { continue };
+                if let Some(into) = self.joins(&entry, rank, &provisional, &jumped, cx) {
+                    self.absorb(*id, entry, into, cx);
+                }
+            }
+        }
+    }
+
+    /// The saved connection `candidate`, of `rank`, joins, if it is one:
+    /// `provisional` entries weaker than it are no target, and `jumped` are the
+    /// ways this scan held that count against a target.
+    fn joins(&self, candidate: &Candidate, rank: u8, provisional: &[(Uuid, u8)], jumped: &[Candidate], cx: &App) -> Option<ConnectionProfile> {
+        let store = ProfileStore::global(cx).read(cx);
+        let weaker = |id: Uuid| provisional.iter().any(|(p, r)| *p == id && *r < rank);
+        let itself = |id: Uuid| candidate.profile.id == id;
+        let alike: Vec<(Uuid, bool)> = alike_saved(store, candidate).into_iter().filter(|(id, _)| !weaker(*id) && !itself(*id)).collect();
+        if candidate.profile.ssh.is_none() {
+            let listed = alike.iter().filter_map(|(id, _)| store.profile(*id)).find(|p| found::lists(p, &candidate.sources));
+            if let Some(before) = listed {
+                return Some(before.clone());
+            }
+        }
+        let [(id, true)] = alike.as_slice() else { return None };
+        let target = store.profile(*id)?;
+        let others = store.profiles().iter().filter(|p| p.id != target.id && !itself(p.id));
+        let ways: HashSet<String> = others.chain(jumped.iter().map(|c| &c.profile)).filter_map(|p| found::jumped_way_for(p, target)).collect();
+        (ways.len() <= 1).then(|| target.clone())
+    }
+
+    /// Moves `entry`, the found connection this scan added as `id`, into
+    /// `into`: its places go along, no password does.
+    fn absorb(&mut self, id: Uuid, mut entry: Candidate, into: ConnectionProfile, cx: &mut Context<Self>) {
+        entry.profile.password.clear();
+        ProfileStore::global(cx).update(cx, |s, cx| s.moved_into(id, into.id, cx));
+        self.undecided.remove(&id);
+        self.arrived.remove(&id);
+        self.touched.remove(&id);
+        self.fresh.remove(&id);
+        self.sign_ins.remove(&id);
+        self.queue.retain(|q| *q != id);
+        self.later.retain(|q| *q != id);
+        self.take(entry, Some(into), false, cx);
+    }
+
+    /// [`Self::import`], once it is known which saved connection, if any,
+    /// `candidate` is.
+    fn take(&mut self, candidate: Candidate, existing: Option<ConnectionProfile>, first: bool, cx: &mut Context<Self>) {
+        let store = ProfileStore::global(cx);
         let id = match existing {
             // The user's own: "Already saved · also in SQL Developer".
             Some(mut p) if p.origin.is_none() => {
                 if first {
                     self.progress.already_saved += 1;
                 }
+                self.touched.insert(p.id);
                 if add_also_in(&mut p, &candidate) {
                     store.update(cx, |s, cx| s.save(p, cx));
                 }
                 return;
             }
             Some(mut p) => {
+                self.touched.insert(p.id);
                 let origin = p.origin.as_mut().expect("a found profile");
                 let before = origin.sources.len();
                 for s in candidate.sources {
@@ -881,14 +1345,29 @@ impl Discovery {
                     || origin.history != candidate.history;
                 origin.scripts = origin.scripts.max(candidate.scripts);
                 origin.history = origin.history.max(candidate.history);
-                // A password where the profile had none (never over one).
-                let password = p.password.is_empty() && !candidate.profile.password.is_empty();
+                // A password where the profile had none, only for one never
+                // used or had in hand (what the person chose there is
+                // theirs), and only where the way is exactly the same: joined
+                // otherwise, it could go to another server.
+                let password = p.password.is_empty()
+                    && !candidate.profile.password.is_empty()
+                    && !self.hands.contains(&p.id)
+                    && p.last_used.is_none()
+                    && found::same_target(&p, &candidate.profile);
                 if password {
                     p.password = candidate.profile.password.clone();
+                    // Saved, where "no place had one" had it asked each time.
+                    p.password_source = jnana_db::PasswordSource::Keychain;
                 }
                 let id = p.id;
                 if more || password {
+                    // The scan's own change, not the person's: one still as
+                    // added stays so.
+                    let ours = store.read(cx).profile(id).is_some_and(|was| self.undecided.get(&id) == Some(&fingerprint(was)));
                     store.update(cx, |s, cx| s.save(p, cx));
+                    if ours && let Some(now) = store.read(cx).profile(id) {
+                        self.undecided.insert(id, fingerprint(now));
+                    }
                 }
                 if !password && self.sign_ins.contains_key(&id) && !self.fresh.contains(&id) {
                     return;
@@ -907,8 +1386,14 @@ impl Discovery {
                 });
                 let id = p.id;
                 self.arrived.insert(id);
+                self.touched.insert(id);
                 store.update(cx, |s, cx| s.save(p, cx));
-                cx.emit(DiscoveryEvent::Imported(id));
+                // Kept as added: a way through jumps may still take it in.
+                // Written with the batch, after the profile itself.
+                if let Some(now) = store.read(cx).profile(id).filter(|p| found::way_rank(p) < 2) {
+                    self.undecided.insert(id, fingerprint(now));
+                    self.brought_unsaved = true;
+                }
                 id
             }
         };
@@ -1130,6 +1615,7 @@ impl Discovery {
         self.dbeaver_workspace = Some((workspace, connections));
         self.dbeaver_unread = false;
         self.show_dbeaver_workspace();
+        self.show_missed();
         self.save_state();
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
@@ -1154,8 +1640,17 @@ impl Discovery {
         self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
     }
 
+    /// Writes the state file now, on this thread, after any write before it.
     fn save_state(&self) {
-        let Some(dir) = &self.dir else { return };
+        let Some((path, text)) = self.state_file() else { return };
+        self.writes.write(self.writes.ticket(), || {
+            write_state(&path, &text);
+        });
+    }
+
+    /// Where the state is kept and what it holds now; `None` with no store.
+    fn state_file(&self) -> Option<(PathBuf, String)> {
+        let dir = self.dir.as_ref()?;
         let mut text = String::new();
         if self.scanned_once {
             text.push_str("scanned_once\n");
@@ -1183,10 +1678,32 @@ impl Discovery {
                 }
             }
         }
+        for ((id, script), file) in &self.missed {
+            let file = file.to_string_lossy();
+            text.push_str(&format!("missed\t{id}\t{}\t{}\n", script.replace(['\t', '\n', '\r'], " "), file.replace(['\n', '\r'], " ")));
+        }
         let mut tried: Vec<(&String, &(Uuid, String))> = self.tried.iter().collect();
         tried.sort();
         for (account, (id, mark)) in tried {
             text.push_str(&format!("tried\t{id}\t{account}\t{mark}\n"));
+        }
+        let mut found_by: Vec<(&Uuid, &String)> = self.found_by.iter().collect();
+        found_by.sort();
+        for (id, note) in found_by {
+            text.push_str(&format!("found_by\t{id}\t{note}\n"));
+        }
+        let mut undecided: Vec<(&Uuid, &u64)> = self.undecided.iter().collect();
+        undecided.sort();
+        for (id, as_added) in undecided {
+            text.push_str(&format!("undecided\t{id}\t{as_added:016x}\n"));
+        }
+        let mut hands: Vec<&Uuid> = self.hands.iter().collect();
+        hands.sort();
+        for id in hands {
+            text.push_str(&format!("hand\t{id}\n"));
+        }
+        for (id, script) in self.copy_log.all() {
+            text.push_str(&format!("copied\t{id}\t{script}\n"));
         }
         for (word, set) in [("forget", &self.forgotten), ("brought", &self.brought)] {
             let mut keys: Vec<&String> = set.iter().collect();
@@ -1198,11 +1715,17 @@ impl Discovery {
                 text.push('\n');
             }
         }
-        let path = dir.join(STATE_FILE);
-        if let Err(e) = jnana_db::files::save(&path, state_whole, || jnana_db::files::replace(&path, text.as_bytes())) {
-            log::warn!("discovery: couldn't save its state: {e:#}");
-        }
+        Some((dir.join(STATE_FILE), text))
     }
+}
+
+/// Replaces the state file whole; `false` when it couldn't be.
+fn write_state(path: &std::path::Path, text: &str) -> bool {
+    let saved = jnana_db::files::save(path, state_whole, || jnana_db::files::replace(path, text.as_bytes()));
+    if let Err(e) = &saved {
+        log::warn!("discovery: couldn't save its state: {e:#}");
+    }
+    saved.is_ok()
 }
 
 /// What earlier runs left, one item per line next to the connections
@@ -1219,6 +1742,12 @@ struct State {
     dbeaver_workspace: Option<(PathBuf, usize)>,
     forgotten: HashSet<String>,
     brought: HashSet<String>,
+    found_by: HashMap<Uuid, String>,
+    undecided: HashMap<Uuid, u64>,
+    hands: HashSet<Uuid>,
+    copied: HashMap<Uuid, HashSet<String>>,
+    /// Scripts still missing ([`Discovery::missing_scripts`]).
+    missed: BTreeMap<(Uuid, String), PathBuf>,
     tried: HashMap<String, (Uuid, String)>,
     /// The places of the last run that were not read to their end.
     timed_out: HashSet<String>,
@@ -1230,7 +1759,7 @@ struct State {
 /// Whether every line of the state file is one this version reads.
 fn state_whole(bytes: &[u8]) -> bool {
     const WORDS: [&str; 4] = ["scanned_once", "no_shell_history", "no_project_folders", "dbeaver_unread"];
-    const STARTS: [&str; 7] = ["forget ", "brought ", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
+    const STARTS: [&str; 12] = ["missed\t", "copied\t", "forget ", "brought ","found_by\t", "undecided\t", "hand\t", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
     std::str::from_utf8(bytes).is_ok_and(|text| {
         text.lines().all(|l| l.trim().is_empty() || WORDS.contains(&l) || STARTS.iter().any(|s| l.starts_with(s)))
     })
@@ -1260,6 +1789,13 @@ fn load_state(dir: &std::path::Path) -> State {
                     {
                         state.tried.insert(account.to_string(), (id, mark.to_string()));
                     }
+                } else if let Some(rest) = line.strip_prefix("missed\t") {
+                    let mut parts = rest.splitn(3, '\t');
+                    if let (Some(id), Some(script), Some(file)) = (parts.next(), parts.next(), parts.next())
+                        && let Ok(id) = Uuid::parse_str(id)
+                    {
+                        state.missed.insert((id, script.to_string()), PathBuf::from(file));
+                    }
                 } else if let Some(id) = line.strip_prefix("timed_out ") {
                     state.timed_out.insert(id.to_string());
                 } else if let Some(key) = line.strip_prefix("forget ") {
@@ -1273,6 +1809,26 @@ fn load_state(dir: &std::path::Path) -> State {
                     }
                 } else if let Some(key) = line.strip_prefix("brought ") {
                     state.brought.insert(key.to_string());
+                } else if let Some(rest) = line.strip_prefix("undecided\t") {
+                    if let Some((id, as_added)) = rest.split_once('\t')
+                        && let (Ok(id), Ok(as_added)) = (Uuid::parse_str(id), u64::from_str_radix(as_added, 16))
+                    {
+                        state.undecided.insert(id, as_added);
+                    }
+                } else if let Some(rest) = line.strip_prefix("copied\t") {
+                    if let Some((id, script)) = rest.split_once('\t')
+                        && let Ok(id) = Uuid::parse_str(id)
+                    {
+                        state.copied.entry(id).or_default().insert(script.to_string());
+                    }
+                } else if let Some(id) = line.strip_prefix("hand\t") {
+                    state.hands.extend(Uuid::parse_str(id));
+                } else if let Some(rest) = line.strip_prefix("found_by\t") {
+                    if let Some((id, note)) = rest.split_once('\t')
+                        && let Ok(id) = Uuid::parse_str(id)
+                    {
+                        state.found_by.insert(id, note.to_string());
+                    }
                 } else if let Some(rest) = line.strip_prefix("place ") {
                     // place <id> <found> [note]
                     let mut parts = rest.splitn(3, ' ');
@@ -1512,6 +2068,370 @@ mod tests {
         cx.update(|cx| {
             let d = discovery.read(cx);
             assert!(d.queue.is_empty() && d.trying.is_empty());
+        });
+    }
+
+    /// The first scan after an update adds nothing to connections saved when
+    /// the key held no way; another bastion's private address is added.
+    #[gpui_kit::test]
+    fn a_scan_after_the_way_counted_adds_nothing_twice(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let one = |database: &str, jumps: &[&str], tunnel: Option<&str>, user: &str| {
+            let mut c = candidate("10.0.0.5");
+            c.profile.database = database.into();
+            c.profile.ssh = tunnel.map(|host| {
+                let mut ssh = jnana_db::SshTunnel::new(host, user);
+                ssh.jumps = jumps
+                    .iter()
+                    .map(|j| jnana_db::SshHop {
+                        host: (*j).into(),
+                        port: 22,
+                        port_given: None,
+                        user: user.into(),
+                        auth: jnana_db::SshAuth::Agent,
+                        secret: String::new(),
+                    })
+                    .collect();
+                ssh
+            });
+            c.key = found::key(&c.profile);
+            c
+        };
+        let saved = [
+            one("direct", &[], None, ""),
+            one("one-hop", &[], Some("gate.example.net"), "ops"),
+            one("two-hops", &["jump.example.net"], Some("gate.example.net"), "ops"),
+            one("alias", &[], Some("gate.example.net"), "ops"),
+            one("user", &[], Some("gate.example.net"), "ann"),
+            one("no-way", &[], Some("gate.example.net"), "ops"),
+        ];
+        cx.update(|cx| {
+            for c in &saved {
+                store.update(cx, |s, cx| s.save(c.profile.clone(), cx));
+            }
+        });
+        let count = |cx: &mut TestAppContext| cx.update(|cx| store.read(cx).profiles().len());
+        let found = [
+            one("direct", &[], None, ""),
+            one("one-hop", &[], Some("gate.example.net"), "ops"),
+            one("two-hops", &["jump.example.net"], Some("gate.example.net"), "ops"),
+            // An alias brings the config's jump; a full name doesn't.
+            one("alias", &["jump.example.net"], Some("gate.example.net"), "ops"),
+            one("user", &[], Some("gate.example.net"), "ubuntu"),
+            // A place that names no way at all.
+            one("no-way", &[], None, ""),
+        ];
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                for c in found {
+                    d.apply(ScanEvent::Found(c), cx);
+                }
+                d.apply(ScanEvent::Finished, cx);
+            })
+        });
+        assert_eq!(count(cx), saved.len());
+        let elsewhere = one("one-hop", &[], Some("other-gate.example.net"), "ops");
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(elsewhere), cx)));
+        assert_eq!(count(cx), saved.len() + 1, "two bastions stay two, without waiting");
+        // Saved without SSH and found through a tunnel: another server, unless
+        // that place had been joined to it before.
+        let plain = one("plain", &[], None, "");
+        let mut listed = one("listed", &[], None, "");
+        listed.profile.also_in = Some(jnana_db::found::AlsoIn { sources: listed.sources.clone(), ..Default::default() });
+        cx.update(|cx| {
+            for c in [&plain, &listed] {
+                store.update(cx, |s, cx| s.save(c.profile.clone(), cx));
+            }
+        });
+        let before = count(cx);
+        for (database, more) in [("plain", 1), ("listed", 1)] {
+            let tunnelled = one(database, &[], Some("gate.example.net"), "ops");
+            cx.update(|cx| {
+                discovery.update(cx, |d, cx| {
+                    d.apply(ScanEvent::Found(tunnelled), cx);
+                    d.apply(ScanEvent::Finished, cx);
+                })
+            });
+            assert_eq!(count(cx), before + more, "{database}");
+        }
+    }
+
+    /// A connection saved with no jump takes in one found through a jump only
+    /// while that is the one way a scan finds: with two, both are added, in one
+    /// scan or a later one, in either order.
+    #[gpui_kit::test]
+    fn a_second_jump_makes_both_their_own(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let found = |database: &str, jump: Option<&str>| {
+            let mut c = candidate("10.0.0.5");
+            c.profile.database = database.into();
+            c.profile.password = jump.unwrap_or_default().into();
+            let mut ssh = jnana_db::SshTunnel::new("gate.internal.example", "ops");
+            ssh.jumps.extend(jump.map(|host| jnana_db::SshHop {
+                host: host.into(),
+                port: 22,
+                port_given: None,
+                user: "ops".into(),
+                auth: jnana_db::SshAuth::Agent,
+                secret: String::new(),
+            }));
+            c.profile.ssh = Some(ssh);
+            c.key = found::key(&c.profile);
+            c
+        };
+        let (a, b) = ("jump-a.example.net", "jump-b.example.net");
+        let scan = |cx: &mut TestAppContext, database: &str, jumps: &[&str]| {
+            let all: Vec<Candidate> = jumps.iter().map(|j| found(database, Some(j))).collect();
+            cx.update(|cx| {
+                discovery.update(cx, |d, cx| {
+                    for c in all {
+                        d.apply(ScanEvent::Found(c), cx);
+                    }
+                    d.apply(ScanEvent::Finished, cx);
+                })
+            });
+        };
+        let passwords = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| {
+                let of = store.read(cx).profiles().iter().filter(|p| p.database == database);
+                let mut all = of.map(|p| p.password.clone()).collect::<Vec<_>>();
+                all.sort();
+                all
+            })
+        };
+        for (database, scans) in [
+            ("one-ab", vec![vec![a, b]]),
+            ("one-ba", vec![vec![b, a]]),
+            ("two-ab", vec![vec![a], vec![a, b]]),
+            ("two-ba", vec![vec![b], vec![a, b]]),
+        ] {
+            cx.update(|cx| store.update(cx, |s, cx| s.save(found(database, None).profile, cx)));
+            for (at, jumps) in scans.iter().enumerate() {
+                scan(cx, database, jumps);
+                if at + 1 < scans.len() {
+                    assert_eq!(passwords(cx, database), [""], "{database}: joined, given no password");
+                }
+            }
+            assert_eq!(passwords(cx, database), ["", a, b], "{database}: both added, the saved one as it was");
+        }
+    }
+
+    /// A saved connection's own jump is a way too: with the full name and one
+    /// jump saved, another jump found is a second way, and is added.
+    #[gpui_kit::test]
+    fn a_saved_jump_counts_as_a_way(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        for jump in ["", "jump-a.example.net"] {
+            let p = through(Some(jump), "", "pgpass").profile;
+            cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
+        }
+        scan(cx, &discovery, vec![through(Some("jump-b.example.net"), "of b", "pgpass")]);
+        cx.update(|cx| assert_eq!(store.read(cx).profiles().len(), 3));
+    }
+
+    /// A first scan with nothing saved: a line without SSH and the same
+    /// database through a tunnel are one entry, the tunnelled one, in either
+    /// order and without the line's password; one the person opened stays.
+    #[gpui_kit::test]
+    fn a_line_and_a_tunnel_are_one_in_either_order(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let kept = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let all = store.read(cx).profiles().to_vec();
+                let of = |p: &ConnectionProfile| {
+                    let places = &p.origin.as_ref().expect("found").sources;
+                    let mut places: Vec<&str> = places.iter().map(|s| s.place).collect();
+                    places.sort();
+                    (p.ssh.is_some(), p.password.clone(), places.join(","))
+                };
+                let mut all: Vec<_> = all.iter().map(of).collect();
+                all.sort();
+                all
+            })
+        };
+        let line = || through(None, "of the line", "pgpass");
+        let tunnel = || through(Some("jump-a.example.net"), "", "dbeaver");
+        // What is brought along for a found connection goes by `Imported`: it
+        // says only what is there when the scan has ended.
+        let announced: std::rc::Rc<std::cell::RefCell<Vec<Uuid>>> = Default::default();
+        let heard = announced.clone();
+        cx.update(|cx| {
+            cx.subscribe(&discovery, move |_, event: &DiscoveryEvent, _| {
+                if let DiscoveryEvent::Imported(id) = event {
+                    heard.borrow_mut().push(*id);
+                }
+            })
+            .detach();
+        });
+        for order in [vec![line(), tunnel()], vec![tunnel(), line()]] {
+            for c in &order {
+                cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(c.clone()), cx)));
+            }
+            assert!(announced.borrow().is_empty(), "nothing before the end");
+            let shown: Vec<Uuid> = cx.update(|cx| store.read(cx).profiles().iter().map(|p| p.id).collect());
+            cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
+            assert_eq!(kept(cx), [(true, String::new(), "dbeaver,pgpass".to_string())]);
+            let there: Vec<Uuid> = cx.update(|cx| store.read(cx).profiles().iter().map(|p| p.id).collect());
+            // An id read before the end still leads to what stays.
+            cx.update(|cx| assert!(shown.iter().all(|id| store.read(cx).resolve(*id) == there[0])));
+            assert_eq!(announced.take(), there, "the one taken away is never announced");
+            cx.update(|cx| assert_eq!(discovery.read(cx).progress().found, 1));
+            cx.update(|cx| {
+                let ids: Vec<Uuid> = store.read(cx).profiles().iter().map(|p| p.id).collect();
+                ids.into_iter().for_each(|id| store.update(cx, |s, cx| s.take_back(id, cx)));
+            });
+        }
+        // Opened while the scan ran: it is the person's, and stays.
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(line()), cx)));
+        cx.update(|cx| {
+            let id = store.read(cx).profiles()[0].id;
+            store.update(cx, |s, cx| s.touch(id, cx));
+        });
+        scan(cx, &discovery, vec![tunnel()]);
+        assert_eq!(
+            kept(cx),
+            [(false, "of the line".to_string(), "pgpass".to_string()), (true, String::new(), "dbeaver".to_string())]
+        );
+    }
+
+    /// The ordinary set, a saved full name, the alias with its jump from
+    /// ~/.ssh/config and a .pgpass line, is one connection. Two jumps are
+    /// added, and the line without SSH stays where it was, or is added once.
+    #[gpui_kit::test]
+    fn a_pgpass_line_says_nothing_of_the_way(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        // `None`: the .pgpass line, with no SSH. `Some("")`: the full name.
+        let found = |database: &str, jump: Option<&str>| {
+            let mut c = candidate("10.0.0.5");
+            c.profile.database = database.into();
+            if let Some(jump) = jump {
+                let mut ssh = jnana_db::SshTunnel::new("gate.internal.example", "ops");
+                ssh.jumps.extend((!jump.is_empty()).then(|| jnana_db::SshHop {
+                    host: jump.into(),
+                    port: 22,
+                    port_given: None,
+                    user: "ops".into(),
+                    auth: jnana_db::SshAuth::Agent,
+                    secret: String::new(),
+                }));
+                c.profile.ssh = Some(ssh);
+                c.sources = vec![SourceRef { place: "dbeaver", label: "DBeaver".into(), detail: None, has_password: false }];
+            }
+            c.key = found::key(&c.profile);
+            c
+        };
+        let (a, b, line) = (Some("jump-a.example.net"), Some("jump-b.example.net"), None);
+        let save = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| store.update(cx, |s, cx| s.save(found(database, Some("")).profile, cx)));
+        };
+        let scan = |cx: &mut TestAppContext, database: &str, all: &[Option<&str>]| {
+            let all: Vec<Candidate> = all.iter().map(|jump| found(database, *jump)).collect();
+            cx.update(|cx| {
+                discovery.update(cx, |d, cx| {
+                    for c in all {
+                        d.apply(ScanEvent::Found(c), cx);
+                    }
+                    d.apply(ScanEvent::Finished, cx);
+                })
+            });
+        };
+        let count = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| store.read(cx).profiles().iter().filter(|p| p.database == database).count())
+        };
+        for (database, order) in [("first", [a, line]), ("second", [line, a])] {
+            save(cx, database);
+            scan(cx, database, &order);
+            assert_eq!(count(cx, database), 1, "{database}: one entry");
+        }
+        // The line was joined: two jumps later, it stays there.
+        scan(cx, "first", &[line, a, b]);
+        assert_eq!(count(cx, "first"), 3);
+        // Never joined, with two ways at once: added once, and once only.
+        save(cx, "both");
+        scan(cx, "both", &[a, line, b]);
+        assert_eq!(count(cx, "both"), 4);
+        scan(cx, "both", &[a, line, b]);
+        assert_eq!(count(cx, "both"), 4);
+    }
+
+    /// Two servers behind two jumps, found in one first scan, stay two, each
+    /// with its own password; a password found by another way is not given.
+    #[gpui_kit::test]
+    fn two_jumps_are_two_servers_and_keep_their_passwords(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let found = |database: &str, jump: Option<&str>, password: &str| {
+            let mut c = candidate("10.0.0.5");
+            c.profile.database = database.into();
+            c.profile.password = password.into();
+            let mut ssh = jnana_db::SshTunnel::new("gate.internal.example", "ops");
+            ssh.jumps.extend(jump.map(|host| jnana_db::SshHop {
+                host: host.into(),
+                port: 22,
+                port_given: None,
+                user: "ops".into(),
+                auth: jnana_db::SshAuth::Agent,
+                secret: String::new(),
+            }));
+            c.profile.ssh = Some(ssh);
+            c.key = found::key(&c.profile);
+            c
+        };
+        let apply = |cx: &mut TestAppContext, c: Candidate| {
+            cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(c), cx)));
+        };
+        apply(cx, found("shop", Some("jump-a.example.net"), "of a"));
+        apply(cx, found("shop", Some("jump-b.example.net"), "of b"));
+        let passwords = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| {
+                let of = store.read(cx).profiles().iter().filter(|p| p.database == database);
+                of.map(|p| p.password.clone()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(passwords(cx, "shop"), ["of a", "of b"]);
+        apply(cx, found("join", None, ""));
+        // Its scan ends: what a later one finds joins it as a saved one.
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
+        apply(cx, found("join", Some("jump-a.example.net"), "of the jumped one"));
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
+        assert_eq!(passwords(cx, "join"), [""], "joined, and given no password");
+    }
+
+    /// A private address through `gate`: `None`, no SSH; `Some("")`, no jump.
+    fn through(jump: Option<&str>, password: &str, place: &'static str) -> Candidate {
+        let mut c = candidate("10.0.0.5");
+        c.profile.password = password.into();
+        c.profile.ssh = jump.map(|jump| {
+            let mut ssh = jnana_db::SshTunnel::new("gate.internal.example", "ops");
+            ssh.jumps.extend((!jump.is_empty()).then(|| jnana_db::SshHop {
+                host: jump.into(),
+                port: 22,
+                port_given: None,
+                user: "ops".into(),
+                auth: jnana_db::SshAuth::Agent,
+                secret: String::new(),
+            }));
+            ssh
+        });
+        c.sources = vec![SourceRef { place, label: place.into(), detail: None, has_password: false }];
+        c.key = found::key(&c.profile);
+        c
+    }
+
+    /// One scan that found `all`, in that order, and ended.
+    fn scan(cx: &mut TestAppContext, discovery: &Entity<Discovery>, all: Vec<Candidate>) {
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                for c in all {
+                    d.apply(ScanEvent::Found(c), cx);
+                }
+                d.apply(ScanEvent::Finished, cx);
+            })
         });
     }
 
@@ -1769,7 +2689,7 @@ mod tests {
                 assert!(d.is_shell_history() && d.is_project_folders(), "both on by default");
                 assert!(!d.dbeaver_unread());
                 d.set_shell_history(false, cx);
-                d.mark_brought("postgres://a@localhost:5432/shop".into());
+                d.mark_brought(Uuid::from_u128(7));
                 d.begin_simulated(cx);
                 d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Couldn't read data-sources.json".into()) }, cx);
                 assert!(d.dbeaver_unread(), "no workspace: the import is the way in");
@@ -1778,13 +2698,302 @@ mod tests {
         });
         let state = load_state(&dir);
         assert!(state.no_shell_history && !state.no_project_folders && state.dbeaver_unread);
-        assert!(state.brought.contains("postgres://a@localhost:5432/shop"));
+        assert!(state.brought.contains(&Uuid::from_u128(7).to_string()));
         // Read the next time: the doors go away.
         cx.update(|cx| {
             discovery.update(cx, |d, cx| {
                 d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 3, note: None }, cx);
                 assert!(!d.dbeaver_unread());
             })
+        });
+    }
+
+    /// An older version noted "brought" by a key two connections behind
+    /// different jumps share now: it is the one with scripts that had them,
+    /// and the other's still come.
+    #[gpui_kit::test]
+    fn an_older_note_of_brought_is_one_connections(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let twin = |jump: &str| {
+            let mut p = through(Some(jump), "", "dbeaver").profile;
+            p.origin = Some(found::Origin { key: found::key(&p), sources: vec![SourceRef { place: "dbeaver", label: "DBeaver".into(), detail: None, has_password: false }], imported_at: SystemTime::now(), last_sign_in: None, scripts: 1, history: 0 });
+            p
+        };
+        let (a, b) = (twin("jump-a.example.net"), twin("jump-b.example.net"));
+        std::fs::write(dir.join(STATE_FILE), format!("scanned_once\nbrought {}\n", found::older_keys(&a)[1])).expect("seed the state");
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        for p in [&a, &b] {
+            cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        }
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        // A's folder holds a script; B has none.
+        std::fs::create_dir_all(dir.join(a.id.to_string())).expect("A's folder");
+        std::fs::write(dir.join(a.id.to_string()).join("a.sql"), "select 1").expect("A's script");
+        cx.update(|cx| {
+            cx.set_global(Asked(dir.clone(), Default::default()));
+            crate::doors::set_scripts_folder(folder_of, cx);
+        });
+        scan(cx, &discovery, Vec::new());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.global::<Asked>().1.get(), 2, "each folder asked for once");
+            discovery.update(cx, |d, cx| {
+                // B is asked first: the note is still A's.
+                assert!(d.claim_bringing(b.id, cx), "B's come");
+                assert!(!d.claim_bringing(a.id, cx), "A's are not copied twice");
+                assert!(!d.claim_bringing(b.id, cx), "nor B's");
+                // Cut short (a quit, a failed copy): not noted, brought again.
+                d.brought_done(b.id, false, cx);
+                assert!(d.claim_bringing(b.id, cx), "B's come after all");
+                d.brought_done(b.id, true, cx);
+                assert!(!d.claim_bringing(b.id, cx), "once they are there, no more");
+            })
+        });
+    }
+
+    /// An older version noted "brought" before anything was there: with no
+    /// scripts in any folder, the note says nothing and both are brought.
+    #[gpui_kit::test]
+    fn an_older_note_without_scripts_brings_them(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let mut p = through(Some("jump-a.example.net"), "", "dbeaver").profile;
+        p.origin = Some(found::Origin { key: found::key(&p), sources: vec![SourceRef { place: "dbeaver", label: "DBeaver".into(), detail: None, has_password: false }], imported_at: SystemTime::now(), last_sign_in: None, scripts: 1, history: 0 });
+        std::fs::write(dir.join(STATE_FILE), format!("scanned_once\nbrought {}\n", found::older_keys(&p)[1])).expect("seed the state");
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| {
+            cx.set_global(Asked(dir.clone(), Default::default()));
+            crate::doors::set_scripts_folder(folder_of, cx);
+        });
+        scan(cx, &discovery, Vec::new());
+        cx.run_until_parked();
+        cx.update(|cx| discovery.update(cx, |d, cx| assert!(d.claim_bringing(p.id, cx))));
+    }
+
+    /// What a stopped scan, or one cut short by quitting, added and never
+    /// decided about is decided at the end of the next whole one.
+    #[gpui_kit::test]
+    fn a_cut_short_scan_leaves_no_double(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let line = || through(None, "", "pgpass");
+        let tunnel = || through(Some("jump-a.example.net"), "", "dbeaver");
+        for quit in [false, true] {
+            let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+            cx.update(|cx| {
+                discovery.update(cx, |d, cx| {
+                    d.begin_simulated(cx);
+                    d.apply(ScanEvent::Found(line()), cx);
+                    if quit {
+                        d.flush(cx);
+                    } else {
+                        d.stop(cx);
+                    }
+                })
+            });
+            // Read again, as at the next launch.
+            let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+            scan(cx, &discovery, vec![line(), tunnel()]);
+            cx.update(|cx| {
+                let all = store.read(cx).profiles();
+                assert_eq!(all.len(), 1, "quit: {quit}");
+                assert!(all[0].ssh.is_some(), "the tunnelled one");
+            });
+            cx.update(|cx| {
+                let id = store.read(cx).profiles()[0].id;
+                store.update(cx, |s, cx| s.take_back(id, cx));
+            });
+        }
+    }
+
+    /// At exactly the same way a missing password is filled from any place,
+    /// in one scan or a later one, never over what the person did.
+    #[gpui_kit::test]
+    fn a_missing_password_is_filled_from_a_later_place(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let from = |database: &str, place: &'static str, password: &str| {
+            let mut c = candidate("db.example.com");
+            c.profile.database = database.into();
+            c.profile.password = password.into();
+            c.profile.password_source = if password.is_empty() { jnana_db::PasswordSource::AskEachTime } else { jnana_db::PasswordSource::Keychain };
+            c.sources = vec![SourceRef { place, label: place.into(), detail: None, has_password: !password.is_empty() }];
+            c.key = found::key(&c.profile);
+            c
+        };
+        let of = |cx: &mut TestAppContext, database: &str| {
+            cx.update(|cx| {
+                let p = store.read(cx).profiles().iter().find(|p| p.database == database).cloned().expect("found");
+                (p.password, p.password_source == jnana_db::PasswordSource::Keychain)
+            })
+        };
+        scan(cx, &discovery, vec![from("same-scan", "pg", ""), from("same-scan", "dbeaver", "secret")]);
+        assert_eq!(of(cx, "same-scan"), ("secret".to_string(), true));
+        scan(cx, &discovery, vec![from("later", "pg", "")]);
+        scan(cx, &discovery, vec![from("later", "dbeaver", "secret")]);
+        assert_eq!(of(cx, "later"), ("secret".to_string(), true));
+        // Had in hand (a password box, the form): what is there is theirs.
+        scan(cx, &discovery, vec![from("theirs", "pg", "")]);
+        cx.update(|cx| {
+            let id = store.read(cx).profiles().iter().find(|p| p.database == "theirs").map(|p| p.id).expect("found");
+            store.update(cx, |s, cx| s.take_up(id, cx));
+        });
+        scan(cx, &discovery, vec![from("theirs", "dbeaver", "secret")]);
+        assert_eq!(of(cx, "theirs"), (String::new(), false));
+        // Used since it was found: it stays as the person uses it.
+        scan(cx, &discovery, vec![from("used", "pg", "")]);
+        cx.update(|cx| {
+            let id = store.read(cx).profiles().iter().find(|p| p.database == "used").map(|p| p.id).expect("found");
+            store.update(cx, |s, cx| s.touch(id, cx));
+        });
+        scan(cx, &discovery, vec![from("used", "dbeaver", "secret")]);
+        assert_eq!(of(cx, "used"), (String::new(), false));
+    }
+
+    /// While Import from DBeaver brings for a connection a scan does not; a
+    /// bringing that ran is noted, failed or not; one cut short keeps what it
+    /// had copied, over a restart.
+    #[gpui_kit::test]
+    fn a_bringing_is_noted_once_it_ran(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let p = candidate("db.example.com").profile;
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        let log = cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.under_way(id);
+                assert!(!d.claim_bringing(id, cx), "the import has it");
+                d.copy_log()
+            })
+        });
+        // The copier notes each as it lands, nothing else running; once
+        // Jnana is quitting none is started.
+        for name in ["reports/a.sql", "reports/b.sql"] {
+            assert_eq!(log.copy(id, name, || Ok::<_, ()>(())), Some(Ok(())));
+        }
+        log.stop();
+        assert_eq!(log.copy(id, "reports/c.sql", || Ok::<_, ()>(())), None);
+        // The next launch has them.
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        let other = Uuid::new_v4();
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                assert_eq!(d.copied(id).len(), 2, "not to be copied again");
+                d.under_way(id);
+                d.under_way(other);
+                d.brought_done(id, true, cx);
+                assert!(!d.claim_bringing(id, cx), "noted, not brought at every scan");
+                assert!(d.copied(id).is_empty());
+            })
+        });
+        // With another still under way it waits to be written with what
+        // comes; the last one's end writes at once.
+        cx.run_until_parked();
+        assert!(!load_state(&dir).brought.contains(&id.to_string()));
+        cx.update(|cx| discovery.update(cx, |d, cx| d.brought_done(other, true, cx)));
+        cx.run_until_parked();
+        let state = load_state(&dir);
+        assert!(state.copied.is_empty());
+        assert!([id, other].iter().all(|id| state.brought.contains(&id.to_string())));
+        // The copiers' record is gone with it: nothing comes back from it.
+        let again = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| assert!(again.read(cx).copied(id).is_empty()));
+    }
+
+    /// Scripts that didn't come in are said until an import brings them,
+    /// over restarts and later scans; an Import from DBeaver window holds
+    /// what is brought by itself.
+    #[gpui_kit::test]
+    fn missing_scripts_are_said_until_an_import(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let p = candidate("db.example.com").profile;
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p, cx)));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        let names = ["a.sql".to_string(), "b.sql".to_string()];
+        let missing = names.iter().map(|n| (n.clone(), dir.join(n))).collect();
+        cx.update(|cx| discovery.update(cx, |d, cx| d.bringing_missed(id, missing, cx)));
+        cx.executor().advance_clock(BATCH);
+        cx.run_until_parked();
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        let note = |d: &Discovery| d.progress().places.iter().find(|p| p.id == "dbeaver").and_then(|p| p.note.clone());
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.begin_simulated(cx);
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 4, note: None }, cx);
+                assert_eq!(d.scripts_missing(), 2);
+                // An import clears what it really brought, nothing else.
+                d.note_dbeaver_workspace(dir.clone(), 4, cx);
+                d.scripts_in(id, &names[..1], cx);
+                assert_eq!(d.missing_scripts(), vec![(id, names[1].clone(), dir.join(&names[1]))]);
+                assert_eq!(note(d).as_deref(), Some("1 script missing: Import from DBeaver… brings it"));
+                d.hold_bringing();
+                assert!(!d.claim_bringing(id, cx), "the window has the say");
+                d.release_bringing();
+                assert!(d.claim_bringing(id, cx));
+                d.scripts_in(id, &names[1..], cx);
+                assert_eq!((d.scripts_missing(), note(d)), (0, None));
+            })
+        });
+    }
+
+    /// The test's scripts folders, and how often one was asked for.
+    struct Asked(std::path::PathBuf, std::cell::Cell<usize>);
+
+    impl Global for Asked {}
+
+    fn folder_of(id: Uuid, cx: &App) -> Option<std::path::PathBuf> {
+        let asked = cx.global::<Asked>();
+        asked.1.set(asked.1.get() + 1);
+        Some(asked.0.join(id.to_string()))
+    }
+
+    /// A found connection whose host the user corrected, then deleted: the
+    /// original stays deleted too.
+    #[gpui_kit::test]
+    fn a_corrected_connection_deleted_stays_deleted_as_found(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        scan(cx, &discovery, vec![through(None, "", "pgpass")]);
+        cx.update(|cx| {
+            let mut p = store.read(cx).profiles()[0].clone();
+            p.host = "10.0.0.9".into();
+            store.update(cx, |s, cx| s.save(p, cx));
+        });
+        cx.update(|cx| {
+            let id = store.read(cx).profiles()[0].id;
+            store.update(cx, |s, cx| s.delete(id, cx));
+        });
+        scan(cx, &discovery, vec![through(None, "", "pgpass")]);
+        cx.update(|cx| assert!(store.read(cx).profiles().is_empty(), "the original stays deleted"));
+    }
+
+    /// Deleting one of two connections behind different jumps leaves the other
+    /// to be found: its form names another jump.
+    #[gpui_kit::test]
+    fn the_other_jumps_server_is_still_offered(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let a = || through(Some("jump-a.example.net"), "", "dbeaver");
+        scan(cx, &discovery, vec![a()]);
+        let id = cx.update(|cx| store.read(cx).profiles()[0].id);
+        cx.update(|cx| discovery.update(cx, |d, cx| d.forget(id, cx)));
+        scan(cx, &discovery, vec![a(), through(Some("jump-b.example.net"), "", "dbeaver")]);
+        cx.update(|cx| {
+            let jumps: Vec<String> = store.read(cx).profiles().iter().filter_map(|p| Some(p.ssh.as_ref()?.jumps.first()?.host.clone())).collect();
+            assert_eq!(jumps, ["jump-b.example.net"]);
         });
     }
 

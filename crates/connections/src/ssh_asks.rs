@@ -90,28 +90,33 @@ pub(crate) fn install(cx: &mut App) -> Entity<SshAsks> {
     // A headless test says what waits by hand: the desk is one for the whole
     // process, and so for every test in it.
     if !cx.is_test() {
-        asks.update(cx, |_, cx| {
-            let mut changes = jnana_db::ssh_waiting_changes();
-            cx.spawn(async move |this, cx| {
-                loop {
-                    if this.update(cx, |this, cx| this.follow(jnana_db::ssh_waiting(), cx)).is_err() {
-                        return;
-                    }
-                    // Outside the update: saving a profile asks here what
-                    // waits for it.
-                    let worked = jnana_db::take_ssh_worked();
-                    if !worked.is_empty() {
-                        cx.update(|cx| accept(worked, cx));
-                    }
-                    if changes.changed().await.is_err() {
-                        return;
-                    }
-                }
-            })
-            .detach();
-        });
+        follow_desk(&asks, cx);
     }
     asks
+}
+
+/// Follows what `jnana_db`'s desk has waiting, and keeps what signed in.
+fn follow_desk(asks: &Entity<SshAsks>, cx: &mut App) {
+    asks.update(cx, |_, cx| {
+        let mut changes = jnana_db::ssh_waiting_changes();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, |this, cx| this.follow(jnana_db::ssh_waiting(), cx)).is_err() {
+                    return;
+                }
+                // Outside the update: saving a profile asks here what waits
+                // for it.
+                let worked = jnana_db::take_ssh_worked();
+                if !worked.is_empty() {
+                    cx.update(|cx| accept(worked, cx));
+                }
+                if changes.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    });
 }
 
 impl SshAsks {
@@ -121,6 +126,13 @@ impl SshAsks {
 
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalAsks>().map(|g| g.0.clone())
+    }
+
+    /// For a headless test that signs in to a stand-in SSH host: the real
+    /// desk is followed, as outside tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn follow_desk_for_test(cx: &mut App) {
+        follow_desk(&Self::global(cx), cx);
     }
 
     fn follow(&mut self, waiting: Vec<SshWaiting>, cx: &mut Context<Self>) {

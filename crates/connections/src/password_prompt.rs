@@ -14,7 +14,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::PasswordSource;
+use jnana_db::{PasswordSource, SshAuth};
 use jnana_ui::system::{Answers, DialogWords};
 use uuid::Uuid;
 
@@ -63,6 +63,41 @@ pub fn refused_by_tunnel(id: Uuid, cx: &App) -> bool {
     let crate::ConnStatus::Failed(error) = registry.status(id) else { return false };
     // Of what the tunnel says, what a secret answers.
     ["refused the sign-in", "asks for more than Jnana", "passphrase for the key"].iter().any(|words| error.contains(words))
+}
+
+/// What "Enter password…" leads to after the tunnel refused.
+enum SshWay {
+    /// The saved password or passphrase of this hop was refused: connect
+    /// without it, so the SSH card asks.
+    Ask(usize),
+    /// Nothing typed would help (a key the server refused): the SSH settings.
+    Settings,
+    /// Nothing saved was the refused one: connecting asks what it needs.
+    Connect,
+    /// Which hop refused isn't known: connect with nothing left out and no
+    /// refusal lifted, so nothing refused is sent.
+    Unknown,
+}
+
+fn ssh_way(id: Uuid, cx: &App) -> SshWay {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let crate::ConnStatus::Failed(error) = registry.status(id) else { return SshWay::Connect };
+    if jnana_ui::status::no_password_mends(&error) {
+        return SshWay::Settings;
+    }
+    let Some(ssh) = ProfileStore::global(cx).read(cx).profile(id).and_then(|p| p.ssh.clone()) else { return SshWay::Connect };
+    // A server the SSH config adds on the way has no secret saved here.
+    if jnana_db::ssh_own_words(&error).contains("Through ") {
+        return SshWay::Unknown;
+    }
+    let Some(hop) = registry.failed_hop(id) else { return SshWay::Unknown };
+    let Some(auth) = ssh.hops().get(hop).map(|h| h.auth.clone()) else { return SshWay::Unknown };
+    let refused = match (jnana_db::ssh_reason(&error), auth) {
+        ("Password refused" | "Password or code refused" | "Password expired", SshAuth::Password) => true,
+        ("Wrong passphrase", SshAuth::KeyFile(_)) => true,
+        _ => false,
+    };
+    if refused { SshWay::Ask(hop) } else { SshWay::Connect }
 }
 
 /// Whether only the person can open connection `id` now: its password is
@@ -162,10 +197,23 @@ pub fn ask_password(id: Uuid, window: &mut Window, cx: &mut App, then: impl FnOn
 
 fn ask(id: Uuid, window: &mut Window, cx: &mut App, then: Then, closed: Option<Box<dyn FnOnce(&mut App)>>) {
     let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+    ProfileStore::global(cx).update(cx, |s, cx| s.take_up(id, cx));
     if refused_by_tunnel(id, cx) {
-        // Connecting from here, so that `then` finds it under way and doesn't
-        // come back to ask.
-        ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, crate::Asked::ByPerson, cx));
+        match ssh_way(id, cx) {
+            // No box that couldn't help, and nothing is sent.
+            SshWay::Settings => {
+                crate::open_connection_dialog(crate::Mode::Edit(id, Some(crate::Section::Ssh)), window, cx);
+                if let Some(closed) = closed {
+                    closed(cx);
+                }
+                return;
+            }
+            // Connecting from here, so that `then` finds it under way and
+            // doesn't come back to ask.
+            SshWay::Ask(hop) => ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect_asking(id, hop, cx)),
+            SshWay::Connect => ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, crate::Asked::ByPerson, cx)),
+            SshWay::Unknown => ConnectionRegistry::global(cx).update(cx, |c, cx| c.connect(id, crate::Asked::ByRun, cx)),
+        }
         // Later: the press may come from inside the window shell's own
         // update, which `then` goes back into.
         window.defer(cx, then);

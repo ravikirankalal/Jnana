@@ -1701,3 +1701,28 @@ fn terminal_read_says_a_lost_session_is_not_connected(cx: &mut TestAppContext) {
     let failed = read(cx);
     assert_eq!((failed["connected"].as_bool(), failed["link_state"].as_str()), (Some(false), Some("failed")), "{failed}");
 }
+
+/// A refused sign-in while an agent holds the connection: the agent stands
+/// under the header's buttons, never over Enter password….
+#[gpui_kit::test]
+fn the_agents_badge_never_covers_enter_password(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    agent_with_terminal(&ui, cx);
+    ui.press(cx, "secondary-t");
+    ui.press(cx, "secondary-shift-d");
+    let refused = "password authentication failed for user \"postgres\"";
+    cx.update(|cx| {
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.fail_for_test(id, refused, std::time::SystemTime::now(), cx))
+    });
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("connection-header-connect").label(), Some("Enter password…"));
+        let header = w.find("connection-header").bounds();
+        let button = w.find("connection-header-connect").bounds();
+        let agent = w.find("connection-header-agent").bounds();
+        assert!(button.bottom() <= agent.top(), "the button keeps its place: {button:?}, the agent {agent:?}");
+        assert!(button.right() <= header.right() && agent.right() <= header.right(), "inside the header: {button:?} {agent:?} in {header:?}");
+    });
+}

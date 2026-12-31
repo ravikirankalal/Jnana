@@ -32,6 +32,17 @@ struct Ice {
     on: Mutex<Option<&'static str>>,
     /// Freezes once a chunk of the server's holding this has been passed on.
     after: Mutex<Option<&'static str>>,
+    /// Slow, not frozen: the control session's messages take a second, and a
+    /// cancelled statement's answer ten.
+    slow: AtomicBool,
+    /// The line of a statement with `pg_sleep` in it is dead: what the server
+    /// answers on it is held, while every other line goes on.
+    mute: AtomicBool,
+    /// The connection the next cancel comes on is cut before it gets through:
+    /// a control session that had died unnoticed.
+    cut_lane: AtomicBool,
+    /// How many connections through [`silent_relay`] the client still holds.
+    lines: std::sync::atomic::AtomicUsize,
 }
 
 impl Ice {
@@ -45,15 +56,43 @@ impl Ice {
     }
 }
 
-async fn pass(mut from: tokio::net::tcp::OwnedReadHalf, mut to: tokio::net::tcp::OwnedWriteHalf, ice: Arc<Ice>, client: bool) {
+async fn pass(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    ice: Arc<Ice>,
+    client: bool,
+    // Set once this connection has sent the statement [`Ice::mute`] is about.
+    muted: Arc<AtomicBool>,
+) {
     let mut buf = vec![0u8; 16 * 1024];
+    // The control session, known from its first cancel: its later messages
+    // carry no statement's text.
+    let mut lane = false;
     while let Ok(n) = from.read(&mut buf).await {
         if n == 0 {
+            break;
+        }
+        if ice.slow.load(Ordering::SeqCst) {
+            let holds = |w: &str| buf[..n].windows(w.len()).any(|c| c == w.as_bytes());
+            lane |= client && holds("pg_cancel_backend");
+            if lane {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            } else if !client && holds("canceling statement") {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+        if client && buf[..n].windows("pg_cancel_backend".len()).any(|c| c == b"pg_cancel_backend") && ice.cut_lane.swap(false, Ordering::SeqCst) {
             break;
         }
         let needle = *ice.on.lock();
         if client && needle.is_some_and(|w| buf[..n].windows(w.len()).any(|c| c == w.as_bytes())) {
             ice.freeze();
+        }
+        if ice.mute.load(Ordering::SeqCst) && client && buf[..n].windows("pg_sleep".len()).any(|c| c == b"pg_sleep") {
+            muted.store(true, Ordering::SeqCst);
+        }
+        while !client && muted.load(Ordering::SeqCst) && ice.mute.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         while ice.frozen.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -80,8 +119,9 @@ async fn relay() -> (Arc<Ice>, ConnectionProfile) {
             let Ok(server) = TcpStream::connect("127.0.0.1:5432").await else { continue };
             let (cr, cw) = client.into_split();
             let (sr, sw) = server.into_split();
-            tokio::spawn(pass(cr, sw, shared.clone(), true));
-            tokio::spawn(pass(sr, cw, shared.clone(), false));
+            let muted = Arc::new(AtomicBool::new(false));
+            tokio::spawn(pass(cr, sw, shared.clone(), true, muted.clone()));
+            tokio::spawn(pass(sr, cw, shared.clone(), false, muted));
         }
     });
     let mut p = ConnectionProfile::new(Engine::Postgres);
@@ -276,8 +316,14 @@ async fn silent_relay(engine: Engine) -> (Arc<Ice>, ConnectionProfile, Connectio
             let Ok(server) = TcpStream::connect(("127.0.0.1", port)).await else { continue };
             let (cr, cw) = client.into_split();
             let (sr, sw) = server.into_split();
-            tokio::spawn(pass(cr, sw, shared.clone(), true));
-            tokio::spawn(pass(sr, cw, shared.clone(), false));
+            let muted = Arc::new(AtomicBool::new(false));
+            shared.lines.fetch_add(1, Ordering::SeqCst);
+            let (of, asked) = (shared.clone(), muted.clone());
+            tokio::spawn(async move {
+                pass(cr, sw, of.clone(), true, asked).await;
+                of.lines.fetch_sub(1, Ordering::SeqCst);
+            });
+            tokio::spawn(pass(sr, cw, shared.clone(), false, muted));
         }
     });
     (ice, relayed, direct)
@@ -697,6 +743,372 @@ fn an_agents_stop_after_the_persons_first_keeps_the_change() {
         ice.thaw();
         drop(handle);
         within(30, "close", conn.close()).await;
+    });
+}
+
+/// A slow server is no silent one: presses that queue behind each other on
+/// the control session neither close the connection nor offer to.
+#[test]
+fn further_stops_on_a_slow_server_close_nothing() {
+    run(async {
+        for change in [false, true] {
+            let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+            p.keep_alive = None;
+            let conn = open(p).await;
+            let s1 = if change { with_a_change(&conn).await } else { held(&conn).await };
+            ice.slow.store(true, Ordering::SeqCst);
+            let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut presses = Vec::new();
+            let pressing = async {
+                tokio::pin!(done);
+                loop {
+                    let canceller = handle.canceller();
+                    presses.push(tokio::spawn(async move { canceller.cancel_by(jnana_db::CancelledBy::User).await }));
+                    tokio::select! {
+                        _ = &mut done => break,
+                        () = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    }
+                }
+            };
+            within(40, "the run ends", pressing).await;
+            for press in presses {
+                let answered = within(15, "a press", press).await.expect("the task");
+                assert!(
+                    !matches!(answered, Err(jnana_db::CancelError::Unreached { .. } | jnana_db::CancelError::Refused { .. })),
+                    "change {change}: {answered:?}"
+                );
+            }
+            assert_eq!(s1.snapshot().link, jnana_db::Link::Connected, "change {change}");
+            assert_eq!(s1.snapshot().txn.is_some(), change, "the change is as it was");
+            ice.slow.store(false, Ordering::SeqCst);
+            drop(handle);
+            within(40, "close", conn.close()).await;
+        }
+    });
+}
+
+/// The server took the cancel, and the statement's own line is dead: past the
+/// bound the person is told what closing costs, and the Stop after closes.
+/// An agent's never does.
+#[test]
+fn a_cancel_taken_long_ago_with_no_answer_has_a_way_out() {
+    run(async {
+        let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+        p.keep_alive = None;
+        let conn = open(p).await;
+        let s1 = with_a_change(&conn).await;
+        ice.mute.store(true, Ordering::SeqCst);
+        limits::BREAK_ANSWER.set(Duration::from_secs(3));
+        let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stop = || handle.cancel_by(jnana_db::CancelledBy::User);
+        within(10, "Stop", stop()).await.expect("the server takes it");
+        // Not before the bound.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        within(10, "an early Stop", stop()).await.expect("sent again");
+        assert!(change_is_open(&s1));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // A held key: its first press is told, its repeats do nothing.
+        jnana_db::stop_key_down("Esc");
+        let told = within(10, "a late Stop", stop()).await;
+        assert!(
+            matches!(&told, Err(jnana_db::CancelError::Unanswered { costs: jnana_db::Closing::Undoes })),
+            "{told:?}"
+        );
+        assert!(told.unwrap_err().naming("Esc").contains("may still be rolling back"));
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            jnana_db::stop_key_down("Esc");
+            let _ = within(10, "a repeat", stop()).await;
+        }
+        jnana_db::stop_key_up("Esc");
+        let agents = within(10, "an agent's", handle.cancel_by(jnana_db::CancelledBy::Agent("a".into()))).await;
+        assert!(agents.is_err(), "{agents:?}");
+        assert!(change_is_open(&s1), "nothing closed yet");
+        within(10, "the press that closes", stop()).await.expect("closes");
+        within(10, "the run ends", done).await.expect("ran");
+        assert!(!change_is_open(&s1));
+        limits::BREAK_ANSWER.set(Duration::from_secs(30));
+        ice.mute.store(false, Ordering::SeqCst);
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// A block that swallows the first cancels, the automatic ones too: the Stop
+/// past the bound is told what closing costs and sends one more, which ends
+/// it with the connection and the change kept.
+#[test]
+fn a_late_stop_sends_the_cancel_with_its_words() {
+    run(async {
+        let (_ice, mut p, _) = silent_relay(Engine::Postgres).await;
+        p.keep_alive = None;
+        let conn = open(p).await;
+        let s1 = with_a_change(&conn).await;
+        limits::BREAK_ANSWER.set(Duration::from_secs(8));
+        // One handler for the first cancel and each of the five resends.
+        let block = "DO $$ BEGIN FOR i IN 1..7 LOOP \
+                     BEGIN PERFORM pg_sleep(60); EXCEPTION WHEN query_canceled THEN NULL; END; \
+                     END LOOP; END $$";
+        let (handle, done) = s1.start_script(block, 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stop = || handle.cancel_by(jnana_db::CancelledBy::User);
+        within(10, "Stop", stop()).await.expect("the server takes it");
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        let told = within(10, "a late Stop", stop()).await;
+        assert!(matches!(&told, Err(jnana_db::CancelError::Unanswered { .. })), "{told:?}");
+        within(10, "the block ends", done).await.expect("ran");
+        assert!(change_is_open(&s1), "nothing closed");
+        limits::BREAK_ANSWER.set(Duration::from_secs(30));
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// A held key's first repeat comes later than a double click would: it is
+/// still no further Stop, so one cancel goes out for the whole hold.
+#[test]
+fn a_held_escape_sends_one_cancel() {
+    run(async {
+        let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+        p.keep_alive = None;
+        let log = ActivityLog::default();
+        let conn = within(30, "connect", Connection::open(p, log.clone())).await.expect("connects");
+        let s1 = with_a_change(&conn).await;
+        ice.mute.store(true, Ordering::SeqCst);
+        let (handle, _done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for _ in 0..5 {
+            jnana_db::stop_key_down("Esc");
+            let _ = within(10, "Esc", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        jnana_db::stop_key_up("Esc");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let sent = log.since(0).iter().filter(|e| e.statement_line().contains("pg_cancel_backend")).count();
+        assert_eq!(sent, 1, "the key was pressed once");
+        ice.mute.store(false, Ordering::SeqCst);
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// Once told what closing costs, the confirming press closes at once: it
+/// doesn't wait for a control session to open to a server that says nothing.
+#[test]
+fn the_confirming_press_closes_without_waiting_for_a_control_session() {
+    run(async {
+        let (ice, conn, s1, handle, done) = stuck_with_a_change().await;
+        let first = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+        assert!(matches!(&first, Err(jnana_db::CancelError::Unreached { .. })), "{first:?}");
+        // The control session has been found dead by now.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let pressed = Instant::now();
+        within(10, "the second Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("closes");
+        let _ = within(10, "the run ends", done).await;
+        assert!(pressed.elapsed() < Duration::from_secs(4), "{:?}", pressed.elapsed());
+        assert!(!change_is_open(&s1));
+        ice.thaw();
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// What was told about closing stands only so long: a press after that is a
+/// first one again, and closing wants the words anew.
+#[test]
+fn a_press_long_after_the_words_is_a_first_press_again() {
+    run(async {
+        let (ice, conn, s1, handle, done) = stuck_with_a_change().await;
+        limits::TOLD_STANDS.set(Duration::from_secs(3));
+        let stop = || handle.cancel_by(jnana_db::CancelledBy::User);
+        let unreached = |r: &Result<(), jnana_db::CancelError>| matches!(r, Err(jnana_db::CancelError::Unreached { .. }));
+        let first = within(10, "Stop", stop()).await;
+        assert!(unreached(&first), "{first:?}");
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let again = within(15, "a Stop long after", stop()).await;
+        assert!(unreached(&again), "told anew: {again:?}");
+        assert!(change_is_open(&s1), "nothing closed");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        within(10, "the Stop after the words", stop()).await.expect("closes");
+        let _ = within(10, "the run ends", done).await;
+        assert!(!change_is_open(&s1));
+        limits::TOLD_STANDS.set(Duration::from_secs(30));
+        ice.thaw();
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
+/// A server silent once, the session closed and reconnected: the control
+/// session is back before the next silence, so that one's first Stop says its
+/// words as soon as on a fresh connection.
+#[test]
+fn a_reconnect_opens_the_control_session_again() {
+    run(async {
+        for (engine, sleep, word) in [(Engine::Postgres, "SELECT pg_sleep(60)", "pg_sleep"), (Engine::MySql, "SELECT SLEEP(60)", "SLEEP")] {
+            let (ice, p, _) = silent_relay(engine).await;
+            let conn = open(p).await;
+            let s1 = with_a_change(&conn).await;
+            // Silent: told, then closed; the control session dies meanwhile.
+            *ice.on.lock() = Some(word);
+            let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            within(10, "the second Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("closes");
+            let _ = within(10, "the run ends", done).await;
+            drop(handle);
+            // The server is back.
+            ice.thaw();
+            within(30, "reconnect", s1.reconnect_staged(|_, _| {})).await.expect("reconnects");
+            ran(&s1, "INSERT INTO jnana_tt_silent VALUES (2)").await;
+            assert!(s1.snapshot().txn.is_some(), "{engine:?}: a change is open again");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Silent again.
+            *ice.on.lock() = Some(word);
+            let (handle, _done) = s1.start_script(sleep, 0, RunRequest::default());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let pressed = Instant::now();
+            let told = within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+            assert!(matches!(&told, Err(jnana_db::CancelError::Unreached { .. })), "{engine:?}: {told:?}");
+            assert!(pressed.elapsed() < Duration::from_millis(4500), "{engine:?}: {:?}", pressed.elapsed());
+            ice.thaw();
+            drop(handle);
+            within(30, "close", conn.close()).await;
+        }
+    });
+}
+
+/// A silence long enough that the reconnect fails: however the session comes
+/// back after it (a statement on it, or a new one from the pool in its place),
+/// the control session is back before the next silence.
+#[test]
+fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() {
+    run(async {
+        for (engine, sleep, word) in [(Engine::Postgres, "SELECT pg_sleep(60)", "pg_sleep"), (Engine::MySql, "SELECT SLEEP(60)", "SLEEP")] {
+            for from_pool in [false, true] {
+                let (ice, p, _) = silent_relay(engine).await;
+                let conn = open(p).await;
+                // The tab's lease, as the app holds it: let go, a lost session is closed.
+                let lease = conn.acquire(jnana_db::Borrower(1)).await.expect("the tab's session");
+                let mut s1 = (*lease).clone();
+                ran(&s1, "DROP TABLE jnana_tt_silent").await;
+                ran(&s1, "CREATE TABLE jnana_tt_silent (id int)").await;
+                if let Some(t) = s1.snapshot().txn {
+                    within(30, "commit the table", s1.commit(t.id)).await.expect("commits");
+                }
+                ran(&s1, "INSERT INTO jnana_tt_silent VALUES (1)").await;
+                limits::RECONNECT.set(Duration::from_secs(4));
+                *ice.on.lock() = Some(word);
+                let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                within(10, "the second Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("closes");
+                let _ = within(10, "the run ends", done).await;
+                drop(handle);
+                // Still silent: Jnana's own reconnect fails.
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                limits::RECONNECT.set(Duration::ZERO);
+                assert_ne!(s1.snapshot().link, jnana_db::Link::Connected, "{engine:?}: still lost");
+                ice.thaw();
+                let lease = if from_pool {
+                    drop(lease);
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let lease = conn.acquire(jnana_db::Borrower(1)).await.expect("a session in its place");
+                    assert_ne!(lease.id, s1.id, "{engine:?}");
+                    s1 = (*lease).clone();
+                    lease
+                } else {
+                    // Brings the session back and is not run.
+                    let (handle, done) = s1.start_script("SELECT 1", 0, RunRequest::default());
+                    let _ = within(30, "the statement that reconnects", done).await;
+                    drop(handle);
+                    lease
+                };
+                ran(&s1, "INSERT INTO jnana_tt_silent VALUES (2)").await;
+                assert!(s1.snapshot().txn.is_some(), "{engine:?}: a change is open again");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                // Silent again.
+                *ice.on.lock() = Some(word);
+                let (handle, _done) = s1.start_script(sleep, 0, RunRequest::default());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let pressed = Instant::now();
+                let told = within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
+                assert!(matches!(&told, Err(jnana_db::CancelError::Unreached { .. })), "{engine:?}, {from_pool}: {told:?}");
+                assert!(pressed.elapsed() < Duration::from_millis(4500), "{engine:?}, {from_pool}: {:?}", pressed.elapsed());
+                ice.thaw();
+                drop(handle);
+                drop(lease);
+                within(30, "close", conn.close()).await;
+            }
+        }
+    });
+}
+
+/// A Disconnect right after a reconnect, before the control session is opened
+/// again or while it signs in: nothing of Jnana's stays on the server, and a
+/// connection opened again can Stop.
+#[test]
+fn a_disconnect_right_after_a_reconnect_leaves_no_control_session() {
+    run(async {
+        for (engine, sleep) in [(Engine::Postgres, "SELECT pg_sleep(60)"), (Engine::MySql, "SELECT SLEEP(60)")] {
+            // At once; while the opening waits its round; while it signs in.
+            for after in [0, 100, 260] {
+                let (ice, p, _) = silent_relay(engine).await;
+                let conn = open(p.clone()).await;
+                let s1 = held(&conn).await;
+                // Silent long enough for the control session's ping to give it
+                // up: there is one to open again after the reconnect.
+                let before = ice.lines.load(Ordering::SeqCst);
+                ice.freeze();
+                tokio::time::sleep(Duration::from_secs(9)).await;
+                ice.thaw();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(ice.lines.load(Ordering::SeqCst) < before, "{engine:?}: a session was given up");
+                within(30, "reconnect", s1.reconnect_staged(|_, _| {})).await.expect("reconnects");
+                tokio::time::sleep(Duration::from_millis(after)).await;
+                within(30, "disconnect", conn.close()).await;
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                assert_eq!(ice.lines.load(Ordering::SeqCst), 0, "{engine:?}, {after} ms: a connection is left");
+
+                let conn = open(p).await;
+                let s1 = held(&conn).await;
+                let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("taken");
+                let _ = within(15, "the run ends", done).await;
+                drop(handle);
+                within(30, "close", conn.close()).await;
+            }
+        }
+    });
+}
+
+/// A control session that had died unnoticed says nothing of the server: one
+/// press opens another, and the statement is cancelled with the connection
+/// kept.
+#[test]
+fn a_dead_control_session_is_opened_again_by_the_one_press() {
+    run(async {
+        for change in [false, true] {
+            let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+            p.keep_alive = None;
+            let conn = open(p).await;
+            let s1 = if change { with_a_change(&conn).await } else { held(&conn).await };
+            let (handle, done) = s1.start_script("SELECT pg_sleep(30)", 0, RunRequest::default());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            ice.cut_lane.store(true, Ordering::SeqCst);
+            within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("taken");
+            within(15, "the run ends", done).await.expect("ran");
+            assert!(!ice.cut_lane.load(Ordering::SeqCst), "the control session was cut");
+            assert_eq!(s1.snapshot().link, jnana_db::Link::Connected, "change {change}");
+            assert_eq!(s1.snapshot().txn.is_some(), change, "the change is as it was");
+            drop(handle);
+            within(30, "close", conn.close()).await;
+        }
     });
 }
 

@@ -417,7 +417,7 @@ fn on_oracle_stop_is_offered_only_once_the_break_went_unanswered(cx: &mut TestAp
     wait(cx, 30);
     assert_eq!(
         said(cx).as_deref(),
-        Some("The server hasn’t answered the cancel; it may still be rolling back. Esc again stops waiting.")
+        Some("The server hasn’t answered the cancel; it may still be rolling back. Closing doesn’t make that faster. Esc again stops waiting.")
     );
     esc(cx);
     assert_eq!(stops(&db), 2, "{:?}", db.calls());

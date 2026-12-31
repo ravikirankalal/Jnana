@@ -23,6 +23,10 @@ pub(crate) fn trouble_of(error: &str) -> Trouble {
     if jnana_ui::status::is_not_answering(error) || error.to_lowercase().contains("nothing answers") {
         return Trouble::NotAnswering;
     }
+    // A tunnel's hint speaks of "the key or password" whichever was refused.
+    if jnana_ui::status::no_password_mends(error) {
+        return Trouble::Other;
+    }
     let e = error.to_lowercase();
     let auth = e.contains("ora-01017")
         || e.contains("access denied for user")

@@ -6,7 +6,7 @@
 use crate::common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
-use jnana_db::import::dbeaver::{Imported, PlanRow};
+use jnana_db::import::dbeaver::{Imported, PlanRow, Script};
 use jnana_db::{ConnectionProfile, Engine, Environment};
 use uuid::Uuid;
 
@@ -48,6 +48,66 @@ fn label(ui: &Ui, cx: &mut TestAppContext, id: &'static str) -> String {
     ui.look(cx, |w, _| w.find(id).label().unwrap_or_default().to_string())
 }
 
+/// A bringing cut short before it was noted goes on: what it had copied is
+/// not copied again, though the person has edited it since, and a script that
+/// can't be read is counted and holds up no other.
+#[gpui_kit::test]
+fn what_a_bringing_had_copied_is_not_copied_again(cx: &mut TestAppContext) {
+    let _ui = boot(cx);
+    let mut p = profile().clone();
+    p.id = Uuid::new_v4();
+    p.name = "Shop Scripts".into();
+    let id = p.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    let from = std::env::temp_dir().join(format!("jnana-bring-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&from).expect("DBeaver's folder");
+    std::fs::write(from.join("a.sql"), "select 1;").expect("a script");
+    std::fs::write(from.join("b.sql"), "select 2;").expect("a script");
+    let script = |name: &str| Script { path: from.join(name), relative: name.into(), connection: None, modified: None, bytes: 9 };
+    let bring = |cx: &mut TestAppContext, scripts: Vec<Script>| {
+        let missed: std::rc::Rc<std::cell::Cell<usize>> = Default::default();
+        let said = missed.clone();
+        cx.update(|cx| {
+            let task = jnana::dbeaver::bring(id, Engine::Postgres, scripts, cx);
+            cx.spawn(async move |_| said.set(task.await.missed.len())).detach();
+        });
+        cx.run_until_parked();
+        missed.get()
+    };
+    assert_eq!(bring(cx, vec![script("gone.sql"), script("a.sql")]), 1);
+    let folder = cx.update(|cx| jnana_scripts::Scripts::global(cx).read(cx).jnana_folder(id, cx));
+    std::fs::write(folder.join("a.sql"), "select 'mine';").expect("edited");
+    assert_eq!(bring(cx, vec![script("a.sql"), script("b.sql")]), 0);
+    let mut names: Vec<String> = std::fs::read_dir(&folder).expect("the folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["a.sql", "b.sql"], "no second copy of the edited one");
+    assert_eq!(std::fs::read_to_string(folder.join("a.sql")).expect("a.sql"), "select 'mine';");
+
+    // Said as missing: a scan drops what is in the folder by hand since, and
+    // what a connection that is gone misses. The scan also merges this
+    // connection into its twin, and the file stays in its own folder.
+    let discovery = cx.update(|cx| jnana_connections::Discovery::global(cx));
+    let gone = Uuid::new_v4();
+    cx.update(|cx| {
+        discovery.update(cx, |d, cx| {
+            d.bringing_missed(id, vec![("by-hand.sql".into(), from.join("a.sql"))], cx);
+            d.bringing_missed(gone, vec![("c.sql".into(), from.join("a.sql"))], cx);
+        })
+    });
+    std::fs::write(folder.join("by-hand.sql"), "select 3;").expect("copied by hand");
+    cx.update(|cx| {
+        discovery.update(cx, |d, cx| {
+            d.begin_simulated(cx);
+            d.apply(jnana_db::found::ScanEvent::Finished, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(jnana_connections::ProfileStore::global(cx).read(cx).profile(id).is_none(), "merged away");
+        assert_eq!(discovery.read(cx).missing_scripts(), Vec::new());
+    });
+}
+
 #[gpui_kit::test]
 fn two_rows_for_one_saved_connection_keep_their_own_ticks_and_ids(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -56,6 +116,15 @@ fn two_rows_for_one_saved_connection_keep_their_own_ticks_and_ids(cx: &mut TestA
     let plan = vec![row("Shop", "shop", None), row("ledger-dev", "ledger", Some(saved)), row("Ledger", "ledger", Some(saved)), row("Billing", "billing", None)];
     let view = ui.look(cx, |window, cx| jnana::import_dbeaver::open_plan_for_test(plan, window, cx));
     settle(&ui, cx);
+    // While the window is open a scan brings nothing by itself.
+    let claim = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let id = jnana_connections::ProfileStore::global(cx).read(cx).profiles().first().map(|p| p.id);
+            let discovery = jnana_connections::Discovery::try_global(cx);
+            id.zip(discovery).map(|(id, d)| d.update(cx, |d, cx| d.claim_bringing(id, cx)))
+        })
+    };
+    assert_eq!(claim(cx), Some(false));
     // The user's rule: every row ticked at first, the saved ones too.
     assert_eq!(label(&ui, cx, "import-go"), "Import 4 connections", "every row is ticked");
     assert_eq!(label(&ui, cx, "import-counts"), "4 selected · 2 already saved, their scripts come along · 2 passwords not saved · 0 need you");
@@ -90,4 +159,10 @@ fn two_rows_for_one_saved_connection_keep_their_own_ticks_and_ids(cx: &mut TestA
         assert!(w.find_all(("import-open", 3usize)).is_empty(), "nothing unticked is listed");
     });
     assert_eq!(label(&ui, cx, "import-done-heading"), "Imported 2 connections · scripts added to 1 already saved");
+
+    // Closed: the next scan brings as usual.
+    drop(view);
+    ui.act(cx, |window, cx| gpui_kit::component::WindowExt::close_dialog(window, cx));
+    settle(&ui, cx);
+    assert_eq!(claim(cx), Some(true));
 }

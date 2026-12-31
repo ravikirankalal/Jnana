@@ -127,6 +127,7 @@ pub(crate) fn workspace_of(window: &Window, cx: &App) -> Option<WeakEntity<Works
 impl ImportDialog {
     fn new(workspace: Option<WeakEntity<Workspace>>, cx: &mut Context<Self>) -> Self {
         let mut this = Self::bare(workspace);
+        Self::hold_scans(cx);
         let task = cx.background_spawn(async move { dbeaver::locate::find(&crate::dbeaver::usual_places()) });
         this._task = Some(cx.spawn(async move |this, cx| {
             let (ws, looked) = task.await;
@@ -142,6 +143,14 @@ impl ImportDialog {
             });
         }));
         this
+    }
+
+    /// While the window is open what comes is chosen here: a scan ending
+    /// meanwhile brings no scripts by itself.
+    fn hold_scans(cx: &mut Context<Self>) {
+        let Some(discovery) = Discovery::try_global(cx) else { return };
+        discovery.update(cx, |d, _| d.hold_bringing());
+        cx.on_release(move |_, cx| discovery.update(cx, |d, _| d.release_bringing())).detach();
     }
 
     /// The dialog before it looks anywhere.
@@ -340,7 +349,9 @@ impl ImportDialog {
             record.connections.push(id);
             if let Some(d) = Discovery::try_global(cx) {
                 d.update(cx, |d, cx| {
-                    d.mark_brought(row.key.clone());
+                    // A scan ending meanwhile leaves this one to the import,
+                    // ticked scripts or not.
+                    d.under_way(id);
                     if !matches!(sign_in, SignIn::Untried | SignIn::Trying) && row.existing.is_none() {
                         d.signed_in(id, sign_in.clone(), cx);
                     }
@@ -351,7 +362,16 @@ impl ImportDialog {
             let extra = std::mem::take(&mut unlinked);
             let extra_count = extra.len();
             scripts.extend(extra);
-            tasks.push((imported.len(), crate::dbeaver::bring_with(id, p.engine, scripts, bring.scripts, bring.statements, cx)));
+            let task = crate::dbeaver::bring_with(id, p.engine, scripts, bring.scripts, bring.statements, cx);
+            // Its own task, so that closing the window notes it all the same.
+            let (said, brought) = futures::channel::oneshot::channel();
+            cx.spawn(async move |_, cx| {
+                let outcome = task.await;
+                _ = cx.update(|cx| crate::dbeaver::note_outcome(id, &outcome, cx));
+                _ = said.send(outcome);
+            })
+            .detach();
+            tasks.push((imported.len(), brought));
             let saved_name = row.existing.and_then(|e| store.read(cx).profile(e).map(|s| s.display_name()));
             imported.push(Imported {
                 id,
@@ -374,8 +394,8 @@ impl ImportDialog {
         }
         let history = StatementLog::global(cx).read(cx).history();
         self._task = Some(cx.spawn(async move |this, cx| {
-            for (ix, task) in tasks {
-                let brought = task.await;
+            for (ix, brought) in tasks {
+                let brought = brought.await.unwrap_or_default();
                 record.files.extend(brought.files.iter().cloned());
                 record.roots.extend(brought.root.clone());
                 if let Some(row) = imported.get_mut(ix) {
@@ -784,10 +804,10 @@ impl ImportDialog {
                 if warn {
                     vec![safety_line(s, p, row.environment)]
                 } else {
-                    vec![format!("Already in Jnana as {name}: adds {}", plural(row.scripts, "script"))]
+                    vec![format!("Already in Jnana as {name}: {}", adds_words(ticked, self.bring.scripts, row.scripts))]
                 }
             } else if existing {
-                vec![format!("Already in Jnana: adds {}", plural(row.scripts, "script"))]
+                vec![format!("Already in Jnana: {}", adds_words(ticked, self.bring.scripts, row.scripts))]
             } else if !row.imported.needs_you.is_empty() && p.password.is_empty() {
                 vec!["You’ll set a password".to_string()]
             } else {
@@ -1204,7 +1224,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn open_plan_for_test(plan: Vec<PlanRow>, window: &mut Window, cx: &mut App) -> Entity<ImportDialog> {
-    let view = cx.new(|_| {
+    let view = cx.new(|cx| {
+        ImportDialog::hold_scans(cx);
         let mut d = ImportDialog::bare(None);
         let mut plan = plan;
         sort_rows(&mut plan);
@@ -1281,6 +1302,12 @@ fn show(view: Entity<ImportDialog>, window: &mut Window, cx: &mut App) {
 /// new and saved; a saved one brings its scripts only while ticked.
 fn first_ticks(plan: &[PlanRow]) -> HashSet<usize> {
     (0..plan.len()).collect()
+}
+
+/// What a saved row's scripts add to it: nothing unless it is ticked and
+/// scripts are to be copied.
+fn adds_words(ticked: bool, scripts: bool, n: usize) -> String {
+    if ticked && scripts { format!("adds {}", plural(n, "script")) } else { "adds no scripts".to_string() }
 }
 
 /// Step 2's words for the saved rows: how many, and how many add their

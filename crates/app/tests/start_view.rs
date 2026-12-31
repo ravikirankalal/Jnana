@@ -152,8 +152,11 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the
 
     // The same key again merges, never duplicates.
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Found(candidate.clone()), cx)));
+    // By its own key: tests beside this one share the settings folder, and
+    // what they find is loaded here too.
+    let of_this = |p: &&ConnectionProfile| p.origin.as_ref().is_some_and(|o| o.key == candidate.key);
     cx.update(|cx| {
-        let n = ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.origin.is_some()).count();
+        let n = ProfileStore::global(cx).read(cx).profiles().iter().filter(of_this).count();
         assert_eq!(n, 1);
     });
     cx.update(|cx| {
@@ -169,11 +172,95 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.forget(new, cx)));
     cx.update(|cx| Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Found(found("reports", 5433)), cx)));
     cx.update(|cx| {
-        let any = ProfileStore::global(cx).read(cx).profiles().iter().any(|p| p.origin.is_some());
+        let any = ProfileStore::global(cx).read(cx).profiles().iter().any(|p| of_this(&p));
         assert!(!any, "a forgotten key stays forgotten");
         Discovery::global(cx).update(cx, |d, cx| d.apply(ScanEvent::Finished, cx));
     });
     forget(cx, &[other]);
+}
+
+/// A found entry whose password box is open when the scan ends is not taken
+/// into another: what is typed is saved to it and connects it.
+#[gpui_kit::test]
+fn an_open_password_box_keeps_a_found_entry(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    // A private address from a .pgpass line, then the same through a tunnel.
+    let mut line = found("boxed", 5432);
+    line.profile.host = "10.255.255.1".into();
+    line.profile.database = "boxed".into();
+    line.key = jnana_db::found::key(&line.profile);
+    let id = line.profile.id;
+    let mut tunnel = found("boxed", 5432);
+    tunnel.profile.host = line.profile.host.clone();
+    tunnel.profile.database = "boxed".into();
+    tunnel.profile.ssh = Some(jnana_db::SshTunnel::new("gate.example.net", "ops"));
+    tunnel.sources = vec![SourceRef { place: "env", label: ".env".into(), detail: None, has_password: false }];
+    tunnel.key = jnana_db::found::key(&tunnel.profile);
+    cx.update(|cx| {
+        Discovery::global(cx).update(cx, |d, cx| {
+            d.hold_sign_ins(true);
+            d.begin_simulated(cx);
+            d.apply(ScanEvent::Found(line), cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.act(cx, |window, cx| jnana_connections::password_prompt::enter_password(id, window, cx));
+    cx.update(|cx| {
+        Discovery::global(cx).update(cx, |d, cx| {
+            d.apply(ScanEvent::Found(tunnel), cx);
+            d.apply(ScanEvent::Finished, cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.type_text(cx, "typed");
+    ui.press(cx, "enter");
+    let boxed: Vec<Uuid> = cx.update(|cx| {
+        let p = ProfileStore::global(cx).read(cx).profile(id).cloned().expect("still there");
+        assert_eq!(p.password, "typed");
+        let status = ConnectionRegistry::global(cx).read(cx).status(id);
+        assert!(status != jnana_connections::ConnStatus::Idle, "it connects: {status:?}");
+        ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.database == "boxed").map(|p| p.id).collect()
+    });
+    assert_eq!(boxed.len(), 2, "the tunnelled one is added beside it");
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.cancel_connect(id, cx)));
+    forget(cx, &boxed);
+}
+
+/// A scan that takes an entry into another at its end leaves the keyboard in
+/// the field the person is typing in.
+#[gpui_kit::test]
+fn a_scan_ending_leaves_the_focus_in_the_find_field(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    ui.disconnect(cx, saved);
+    ui.click(cx, "start-find");
+    ui.type_text(cx, "mo");
+    // A line without SSH and the same through a tunnel: the line's entry goes.
+    let mut line = found("moved", 5432);
+    line.profile.host = "10.255.255.2".into();
+    line.profile.database = "moved".into();
+    line.key = jnana_db::found::key(&line.profile);
+    let mut tunnel = found("moved", 5432);
+    tunnel.profile.host = line.profile.host.clone();
+    tunnel.profile.database = "moved".into();
+    tunnel.profile.ssh = Some(jnana_db::SshTunnel::new("gate.example.net", "ops"));
+    tunnel.sources = vec![SourceRef { place: "env", label: ".env".into(), detail: None, has_password: false }];
+    tunnel.key = jnana_db::found::key(&tunnel.profile);
+    cx.update(|cx| {
+        Discovery::global(cx).update(cx, |d, cx| {
+            d.hold_sign_ins(true);
+            d.begin_simulated(cx);
+            d.apply(ScanEvent::Found(line), cx);
+            d.apply(ScanEvent::Found(tunnel), cx);
+            d.apply(ScanEvent::Finished, cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.type_text(cx, "ved");
+    ui.look(cx, |w, _| assert_eq!(w.find("start-find").value(), Some("moved"), "the keys kept arriving"));
+    let moved: Vec<Uuid> = cx.update(|cx| ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.database == "moved").map(|p| p.id).collect());
+    assert_eq!(moved.len(), 1, "one was taken into the other");
+    forget(cx, &moved);
 }
 
 /// The user's report: keys on the first page were slow with many

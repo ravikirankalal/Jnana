@@ -53,7 +53,7 @@ impl EditSchemaTab {
                 return None;
             }
             let at = run.states.iter().position(|state| matches!(state, StepState::Running)).map_or(1, |at| at + 1);
-            let says = format!("Running {at} of {}", run.states.len());
+            let says = run.refused.as_ref().map_or_else(|| format!("Running {at} of {}", run.states.len()), |refused| refused.to_string());
             return Some(DraftStatus::new(ID, says).on_stop(cx.listener(|this, _, _, cx| this.stop(cx))));
         }
         let changes = self.changes();

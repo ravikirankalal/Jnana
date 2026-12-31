@@ -14,7 +14,7 @@ use std::sync::Arc;
 use gpui_kit::{App, EntityId, SharedString};
 use jnana_connections::{ConnectionRegistry, ForeignKeys};
 use jnana_db::alter::{AlterPlan, ApplyEvent, ApplyOutcome, ApplyReport, CheckAnswer, DraftCheck, KeyTarget, NotStarted, StepState, TableSchema};
-use jnana_db::{CancelledBy, Connection, MetaError, MetaRequest, RunCancel, RunRequest, RunSource};
+use jnana_db::{CancelError, CancelPath, CancelUnavailable, CancelledBy, Connection, MetaError, MetaRequest, RunCancel, RunRequest, RunSource};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use uuid::Uuid;
 
@@ -26,14 +26,30 @@ pub(super) type Read<T> = Answer<Result<Arc<T>, MetaError>>;
 pub(super) struct Running {
     pub events: UnboundedReceiver<ApplyEvent>,
     pub report: Answer<ApplyReport>,
-    /// The user's Stop; `false` while nothing has been sent, so that no
-    /// report needs waiting for.
-    pub stop: Rc<dyn Fn(&mut App) -> bool>,
+    /// The user's Stop.
+    pub stop: StopRun,
+}
+
+/// The user's Stop: `None` while nothing has been sent, so that no report
+/// needs waiting for; else what became of the press, once that is known.
+pub(super) type StopRun = Rc<dyn Fn(&mut App) -> Option<Answer<Pressed>>>;
+
+/// What became of one press of Stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Pressed {
+    /// It is being stopped.
+    Stopping,
+    /// Nothing stopped yet: why, and what pressing again would do.
+    Said(String),
+    /// A held key or a double click: it changes nothing.
+    Ignored,
 }
 
 /// The reads are `None` while there is no session to read on.
 pub(super) trait Server {
     fn connected(&self, connection: Uuid, cx: &App) -> bool;
+    /// What to say where this connection can't stop a statement.
+    fn cancel_unavailable(&self, connection: Uuid, cx: &App) -> Option<(String, Vec<String>)>;
     fn table(&self, connection: Uuid, schema: &str, name: &str, cx: &App) -> Option<Read<TableSchema>>;
     fn new_table(&self, connection: Uuid, schema: &str, cx: &App) -> Option<Read<TableSchema>>;
     fn key_targets(&self, connection: Uuid, cx: &App) -> Option<Read<Vec<KeyTarget>>>;
@@ -42,6 +58,17 @@ pub(super) trait Server {
     fn check(&self, connection: Uuid, check: &DraftCheck, cx: &App) -> Option<Read<CheckAnswer>>;
     /// Runs `plan` for `tab`, known in Activity and History by `title`.
     fn apply(&self, connection: Uuid, plan: AlterPlan, tab: EntityId, title: SharedString, cx: &mut App) -> Running;
+}
+
+fn pressed(answer: Result<(), CancelError>) -> Pressed {
+    use CancelError as E;
+    match answer {
+        Err(E::TooSoon { first: false, .. }) => Pressed::Ignored,
+        Err(refused @ (E::Refused { .. } | E::Unreached { .. } | E::Unanswered { .. } | E::NotTaken(_) | E::PersonOnly(_) | E::TooSoon { .. })) => {
+            Pressed::Said(refused.naming("Cancel"))
+        }
+        _ => Pressed::Stopping,
+    }
 }
 
 /// The connections of the window.
@@ -58,6 +85,16 @@ fn session(connection: Uuid, cx: &App) -> Option<Arc<Connection>> {
 impl Server for Live {
     fn connected(&self, connection: Uuid, cx: &App) -> bool {
         session(connection, cx).is_some()
+    }
+
+    fn cancel_unavailable(&self, connection: Uuid, cx: &App) -> Option<(String, Vec<String>)> {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        match &registry.capabilities(connection)?.cancel {
+            // Tried again at the next Stop.
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => None,
+            CancelPath::Unavailable(why) => Some(why.copy(&registry.profile(connection)?.display_name())),
+            _ => None,
+        }
     }
 
     fn table(&self, connection: Uuid, schema: &str, name: &str, cx: &App) -> Option<Read<TableSchema>> {
@@ -114,16 +151,13 @@ impl Server for Live {
             drop((handle, lease));
             report.unwrap_or_else(|_| ended(ApplyOutcome::Unknown { message: "The run ended without an answer.".into() }))
         });
-        let stop = Rc::new(move |cx: &mut App| {
+        let stop: StopRun = Rc::new(move |cx: &mut App| {
             stop_asked.set(true);
-            let Some(cancel) = stop_cancel.borrow().clone() else { return false };
+            let cancel = stop_cancel.borrow().clone()?;
             let press = jnana_db::StopPress::now();
             let request = jnana_ui::on_tokio(cx, press.carried(async move { cancel.cancel_by(CancelledBy::User).await }));
-            cx.spawn(async move |_| {
-                let _ = request.await;
-            })
-            .detach();
-            true
+            let answer: Answer<Pressed> = Box::pin(async move { pressed(request.await) });
+            Some(answer)
         });
         keys.update(cx, |keys, cx| keys.forget(connection, cx));
         Running { events, report, stop }

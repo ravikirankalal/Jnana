@@ -17,8 +17,8 @@ const ALL: &[(&str, &[&str])] = &[
     ("mysql://blog@maria.example.com:3306/blog", &["dbeaver"]),
     ("oracle://sales@ora.example.com:1521/sales", &["dbeaver"]),
     ("postgres://shop_ro@db.example.com:5433/shop", &["dbeaver", "shell_history"]),
-    ("mysql://root@game.example.net:2022~ssh:42069/levels", &["jetbrains"]),
-    ("postgres://orders_ro@orders-db.example.com:5433/orders", &["pgadmin"]),
+    ("mysql://root@game.example.net:2022~ssh:42069/levels?via=game.example.net:2022", &["jetbrains"]),
+    ("postgres://orders_ro@orders-db.example.com:5433/orders?via=bastion.example.com:2222", &["pgadmin"]),
     ("postgres://postgres@localhost:5432/postgres", &["pgadmin", "usql"]),
     ("mysql://root@localhost:3306/", &["mysql", "usql", "workbench"]),
     ("mysql://scoresuser@scores-copy.cluster-example.us-east-1.rds.amazonaws.com:3306/scores", &["workbench"]),
@@ -27,7 +27,7 @@ const ALL: &[(&str, &[&str])] = &[
     ("postgres://postgres@localhost:50000/AutoServiceDb", &["vscode"]),
     ("mysql://booker@localhost:3306/Booker", &["vscode"]),
     ("postgres://booker@db-booker.example.cloud:26257/booker", &["vscode"]),
-    ("postgres://app@10.0.0.5:5432/app", &["vscode"]),
+    ("postgres://app@10.0.0.5:5432/app?via=bastion.example.com:2222", &["vscode"]),
     ("postgres://postgres@db:5432/postgres", &["pg"]),
     ("postgres://reader@reports.example.com:6432/reports", &["pg"]),
     ("postgres://jnana@localhost:5432/shop", &["pg"]),
@@ -62,9 +62,9 @@ const ALL: &[(&str, &[&str])] = &[
     ("postgres://postgres@localhost:5432/shop_development", &["projects"]),
     ("postgres://postgres@localhost:5432/shop_test", &["projects"]),
     ("postgres://shop@localhost:5432/shop_production", &["projects"]),
-    ("postgres://postgres@db.internal.example.com:5432/postgres", &["ssh"]),
-    ("mysql://root@bastion.example.com:2222~ssh:3306/", &["ssh"]),
-    ("postgres://postgres@warehouse.internal.example.com:5433/postgres", &["ssh"]),
+    ("postgres://postgres@db.internal.example.com:5432/postgres?via=jump.example.com:22,bastion.example.com:2222", &["ssh"]),
+    ("mysql://root@bastion.example.com:2222~ssh:3306/?via=jump.example.com:22,bastion.example.com:2222", &["ssh"]),
+    ("postgres://postgres@warehouse.internal.example.com:5433/postgres?via=analytics-gw.example.com:22", &["ssh"]),
 ];
 
 /// The tools a case can give the computer, as the scan names its places.

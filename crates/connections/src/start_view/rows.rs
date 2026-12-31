@@ -83,7 +83,7 @@ impl State {
                 let first = error.lines().next().unwrap_or_default().trim_end_matches('.').to_string();
                 if jnana_ui::status::is_not_answering(error) {
                     if *answers_now { State::NotConnected } else { State::Away(first) }
-                } else if jnana_ui::status::is_refused_sign_in(error) {
+                } else if jnana_ui::status::is_refused_sign_in(error) && !jnana_ui::status::no_password_mends(error) {
                     State::Refused
                 } else if asks {
                     State::NoPassword

@@ -96,6 +96,16 @@ impl Shared {
         self.registry.read().iter().filter_map(std::sync::Weak::upgrade).find(|s| s.id == id)
     }
 
+    /// Whether a session of this connection is lost and not yet back. One
+    /// being closed (the pool lets a lost one go) is not coming back.
+    pub(crate) fn any_lost(&self) -> bool {
+        self.registry
+            .read()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .any(|s| !s.is_closing() && s.snapshot().link != Link::Connected)
+    }
+
     pub(crate) fn lane_target(&self) -> control::LaneTarget {
         let t = self.transport.read();
         control::LaneTarget { profile: t.resolved.clone(), endpoint: t.endpoint.clone() }
@@ -111,6 +121,21 @@ impl Shared {
         if *c != caps {
             *c = caps.clone();
             self.fanout.publish(ConnectionEvent::Capabilities(caps));
+        }
+    }
+
+    /// Opens the control lane where it has no session ([`control::ControlLane::ensure_open`]),
+    /// publishing the capabilities that follow. `false`: it couldn't.
+    pub(crate) async fn open_lane(&self, tracer: &Tracer) -> bool {
+        let to = self.lane_target();
+        match self.control.ensure_open(&to, tracer).await {
+            Ok(false) => true,
+            opened => {
+                let cancel = self.control.path();
+                let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel, session_limit: self.pool_limit() };
+                self.set_capabilities(caps);
+                opened.is_ok()
+            }
         }
     }
 
@@ -300,6 +325,8 @@ impl Shared {
         // Nobody else's session is closed for a new one.
         if let Some(tunnel) = old.tunnel {
             tunnel.retire();
+            // The control session went through it.
+            self.control.drop_session();
         }
         Ok(())
     }
@@ -1023,6 +1050,8 @@ impl Connection {
             self.shared.registry.write().push(Arc::downgrade(&user));
         }
         session::start_upkeep(&user);
+        // A session opened in a lost one's place is a session come back.
+        user.open_lane_again();
         Ok(user)
     }
 

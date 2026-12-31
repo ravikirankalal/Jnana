@@ -313,6 +313,7 @@ impl SessionCore {
     /// `unpin`: nothing of them is left on the server session.
     pub fn forget_settings(&mut self, sent: &[String], unpin: bool) {
         self.settings.retain(|s| !sent.contains(s));
+        self.not_restored.retain(|s| !sent.contains(s));
         if unpin {
             self.state_pin = None;
         }
@@ -1360,6 +1361,21 @@ mod tests {
     }
 
     #[test]
+    fn set_password_and_set_default_role_commit_the_open_transaction() {
+        let engine = Engine::MySql;
+        for sql in ["SET PASSWORD = 'x'", "SET PASSWORD FOR u = 'x'", "SET DEFAULT ROLE r TO u", "SET DEFAULT ROLE NONE"] {
+            assert_eq!(TxnStep::of(sql, engine), TxnStep::Commits, "{sql}");
+            assert_eq!(crate::safety::classify(sql, engine), StatementClass::Write, "{sql}: no session setting");
+            let mut h = Harness::new();
+            h.checked("START TRANSACTION", engine, true, 0, ServerTxn::None);
+            let t = h.txn();
+            h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+            let e = h.checked(sql, engine, true, 0, ServerTxn::None);
+            assert_eq!(e, [SessionEvent::TxnCommitted(t.id)], "{sql}");
+        }
+    }
+
+    #[test]
     fn a_prepared_transaction_is_told_as_prepared() {
         let engine = Engine::Postgres;
         let mut h = Harness::new();
@@ -1730,6 +1746,16 @@ mod tests {
             // NO CHAIN leaves none.
             assert_eq!(h.user("COMMIT AND NO CHAIN", engine, 0), [SessionEvent::TxnCommitted(c)]);
             assert!(h.core.snapshot().txn.is_none());
+            // PostgreSQL's other spellings chain too.
+            if engine == Engine::Postgres {
+                h.user("BEGIN", engine, 0);
+                let d = h.txn().id;
+                let e = h.user("END AND CHAIN", engine, 0);
+                let f = h.txn().id;
+                assert_eq!(e, [SessionEvent::TxnCommitted(d), SessionEvent::TxnOpened(f)]);
+                let e = h.user("ABORT AND CHAIN", engine, 0);
+                assert_eq!(e, [rolled_back(f, RollbackCause::User, 0, 0), SessionEvent::TxnOpened(h.txn().id)]);
+            }
         }
     }
 

@@ -384,18 +384,121 @@ pub struct AlsoIn {
 ///
 /// The tunnel host is what `~/.ssh/config` makes of it, so that an alias and
 /// the full name are one; its port is part of it when it isn't 22.
+/// - Behind a tunnel, the whole way is part of it (every hop's host and port,
+///   `?via=…`): a private address behind one jump host is another server
+///   behind another. Who signs in to a hop is not.
 pub fn key(p: &ConnectionProfile) -> String {
     key_in(p, dirs::home_dir().as_deref())
 }
 
 /// [`key`] with the SSH config of the home a scan reads.
 pub(crate) fn key_in(p: &ConnectionProfile, home: Option<&std::path::Path>) -> String {
-    key_with(p, home, true)
+    key_with(p, home, true, true)
 }
 
-/// [`key_with`] without the tunnel's port: the form of a key stored before
-/// the port was part of it (a deleted found connection is remembered by it).
-pub(crate) fn key_with(p: &ConnectionProfile, home: Option<&std::path::Path>, tunnel_port: bool) -> String {
+/// `key` as a deleted target is remembered by: of the way only its last host,
+/// so a jump that `~/.ssh/config` gains or loses doesn't bring it back, and
+/// another bastion's server is still another.
+pub fn remembered(key: &str) -> String {
+    match key.split_once("?via=") {
+        Some((target, way)) => format!("{target}?last={}", way.rsplit(',').next().unwrap_or(way)),
+        None => key.to_string(),
+    }
+}
+
+/// What is remembered of `p`, deleted: [`remembered`], and the jumps its own
+/// form names, which tell it from the same address behind other ones.
+pub fn deletion_note(p: &ConnectionProfile) -> String {
+    let note = remembered(&key(p));
+    match own_jumps(p) {
+        Some(jumps) => format!("{note}&jumps={jumps}"),
+        None => note,
+    }
+}
+
+/// Whether `p`, of the target `key`, is one of the `forgotten`
+/// ([`deletion_note`]s). Where the deleted one and this one both name jumps in
+/// their forms and the jumps differ, it is another server.
+pub fn is_deleted(forgotten: &std::collections::HashSet<String>, p: &ConnectionProfile, key: &str) -> bool {
+    let target = remembered(key);
+    let own = own_jumps(p);
+    forgotten.iter().any(|note| {
+        let (of, jumps) = note.split_once("&jumps=").map_or((note.as_str(), None), |(of, jumps)| (of, Some(jumps)));
+        of == target && jumps.zip(own.as_deref()).is_none_or(|(deleted, this)| deleted == this)
+    })
+}
+
+/// The jump hosts `p`'s form names, as written there.
+fn own_jumps(p: &ConnectionProfile) -> Option<String> {
+    let jumps = &p.ssh.as_ref()?.jumps;
+    let named: Vec<String> = jumps.iter().map(|j| format!("{}:{}", j.host.trim().to_ascii_lowercase(), j.port)).collect();
+    (!named.is_empty()).then(|| named.join(","))
+}
+
+/// Whether `found`, a connection a scan has with no saved one of its own
+/// target, could be `saved` all the same; `places`, where it was found. `None`:
+/// no. `Some`: its way is one of those to count for `saved`, and whether it may
+/// join it when it is the only one. An older version's key called them the
+/// same, and then:
+/// - both tunnelled: the same last host, and one way names no jump (an alias
+///   brings the config's, the full name doesn't). Jumps that differ are two
+///   servers. It may join.
+/// - saved through a tunnel, found with no way at all: it may join.
+/// - saved without one, found through a tunnel: it may join only where `saved`
+///   already lists that place, having been joined before.
+pub fn same_but_for_the_way(saved: &ConnectionProfile, found: &ConnectionProfile, places: &[SourceRef]) -> Option<bool> {
+    let home = dirs::home_dir();
+    let old = |p: &ConnectionProfile| key_with(p, home.as_deref(), true, false);
+    if old(saved) != old(found) {
+        return None;
+    }
+    match (&saved.ssh, &found.ssh) {
+        (Some(x), Some(y)) => {
+            let (x, y) = (crate::ssh::way(x, home.as_deref()), crate::ssh::way(y, home.as_deref()));
+            (x.rsplit(',').next() == y.rsplit(',').next() && (!x.contains(',') || !y.contains(','))).then_some(true)
+        }
+        (Some(_), None) => Some(true),
+        (None, Some(_)) => Some(lists(saved, places)),
+        (None, None) => None,
+    }
+}
+
+/// How much `p` says of the way there: 0 no SSH, 1 a tunnel that names no
+/// jump, 2 through jump hosts.
+pub fn way_rank(p: &ConnectionProfile) -> u8 {
+    p.ssh.as_ref().map_or(0, |ssh| 1 + u8::from(crate::ssh::way(ssh, dirs::home_dir().as_deref()).contains(',')))
+}
+
+/// The way of `other` through jump hosts, when it is one to count against
+/// `saved`: an older version's key called them the same and, where `saved`
+/// tunnels too, both end at the same host.
+pub fn jumped_way_for(other: &ConnectionProfile, saved: &ConnectionProfile) -> Option<String> {
+    let home = dirs::home_dir();
+    let way = crate::ssh::way(other.ssh.as_ref()?, home.as_deref());
+    let old = |p: &ConnectionProfile| key_with(p, home.as_deref(), true, false);
+    let ends_there = saved.ssh.as_ref().is_none_or(|ssh| crate::ssh::way(ssh, home.as_deref()).rsplit(',').next() == way.rsplit(',').next());
+    (way.contains(',') && ends_there && old(other) == old(saved)).then_some(way)
+}
+
+/// Whether `saved` already lists one of `places` as where it is found.
+pub fn lists(saved: &ConnectionProfile, places: &[SourceRef]) -> bool {
+    let listed = saved.also_in.iter().flat_map(|a| &a.sources).chain(saved.origin.iter().flat_map(|o| &o.sources));
+    listed.into_iter().any(|s| places.iter().any(|p| p.place == s.place && p.label == s.label))
+}
+
+/// The forms older versions gave [`key`]: what was remembered by one of them
+/// (a deleted connection, scripts already brought) still counts.
+pub fn older_keys(p: &ConnectionProfile) -> [String; 2] {
+    older_keys_in(p, dirs::home_dir().as_deref())
+}
+
+pub(crate) fn older_keys_in(p: &ConnectionProfile, home: Option<&std::path::Path>) -> [String; 2] {
+    [false, true].map(|tunnel_port| key_with(p, home, tunnel_port, false))
+}
+
+/// [`key_in`], or as older versions formed it: without the way (`way`) or also
+/// without the tunnel's port (`tunnel_port`).
+pub(crate) fn key_with(p: &ConnectionProfile, home: Option<&std::path::Path>, tunnel_port: bool, way: bool) -> String {
     KEYS_BUILT.with(|n| n.set(n.get() + 1));
     let loopback = |h: &str| matches!(h, "" | "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal") || h.starts_with("127.");
     let host = p.host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
@@ -427,7 +530,11 @@ pub(crate) fn key_with(p: &ConnectionProfile, home: Option<&std::path::Path>, tu
         }
         Engine::Postgres | Engine::MySql => (p.user.trim().to_string(), p.database.trim().to_string()),
     };
-    format!("{engine}://{user}@{host}:{}/{database}", p.port)
+    let via = match &p.ssh {
+        Some(ssh) if way => format!("?via={}", crate::ssh::way(ssh, home).replace(['\t', '\n', '\r'], " ")),
+        _ => String::new(),
+    };
+    format!("{engine}://{user}@{host}:{}/{database}{via}", p.port)
 }
 
 /// Oracle's case rule for a name: lower-cased outside double quotes, kept

@@ -66,7 +66,7 @@ impl Offline {
             Offline::SessionLost
         } else if jnana_ui::status::is_not_answering(error) {
             Offline::NotAnswering
-        } else if jnana_ui::status::is_refused_sign_in(error) {
+        } else if jnana_ui::status::is_refused_sign_in(error) && !jnana_ui::status::no_password_mends(error) {
             Offline::PasswordRefused
         } else {
             Offline::Other

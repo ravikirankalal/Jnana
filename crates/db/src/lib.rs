@@ -112,7 +112,8 @@ pub use store::{
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Speaker, Stage, StageState, connection_report, without_secrets};
 pub use safety::{CheckKind, StatementClass, check_kind};
-pub use commits::commits_implicitly;
+pub use commits::{Irreversible, commits_implicitly, irreversible};
+pub(crate) use commits::commits_nothing_on;
 pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEnd, SessionEvent, SessionEvents, SessionSnapshot, commit_cut_by,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes,
@@ -120,8 +121,10 @@ pub use session::{
 pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 #[cfg(any(test, feature = "test-support"))]
 pub use session::ManualClock;
-pub use refused::send_again;
-pub use ssh::{HopResult, ssh_reason, test_tunnel, test_tunnel_to};
+pub use refused::{send_again, was_refused};
+pub use ssh::{HopResult, ssh_own_words, ssh_reason, test_tunnel, test_tunnel_to};
+#[cfg(any(test, feature = "test-support"))]
+pub use ssh::fake_ssh;
 pub use ssh::{
     AllowedProgram, SshAnswer, SshAnswerError, SshAnswered, SshChangedKey, SshPrompt, SshQuestion, SshSecret, SshServer, SshStep,
     SshStepState, SshWaiting, allowed_programs, answer_ssh, by_person, dismiss_ssh, forget_program, ssh_changed_key, ssh_waiting,
@@ -134,7 +137,7 @@ pub use ssh::{SshWorked, end_ssh_programs, keep_ssh_secret, ssh_program_said, ss
 pub const TUNNEL_SILENT: &str = "The SSH tunnel isn’t answering. Nothing was closed or sent again: it goes on by itself if the far end answers, and the user’s Reconnect closes it.";
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, MoreResult, Notice, StreamEvent, StreamOutcome, StreamSummary};
-pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing, PRESS_NOT_COUNTED};
+pub use control::{BlockedBy, CancelError, CancelPath, CancelUnavailable, Capabilities, Closing, PRESS_NOT_COUNTED, shows_statement};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::{FAKE_LOST, FakeMeta};

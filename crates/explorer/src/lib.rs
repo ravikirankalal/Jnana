@@ -960,8 +960,8 @@ impl Explorer {
         let conns = self.connections.clone();
         // Enter password… asks the database's, or, for the tunnel, its own
         // question (`password_prompt`); Edit opens the page at fault.
-        let section = (trouble == failure::Trouble::PasswordRefused)
-            .then_some(if by_ssh { jnana_connections::Section::Ssh } else { jnana_connections::Section::Password });
+        let asks = trouble == failure::Trouble::PasswordRefused;
+        let section = if by_ssh { Some(jnana_connections::Section::Ssh) } else { asks.then_some(jnana_connections::Section::Password) };
         let tip = error.clone();
         v_flex()
             .px_2()
@@ -1008,7 +1008,7 @@ impl Explorer {
                                 .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, jnana_connections::Asked::ByPerson, cx))),
                         )
                     })
-                    .when(section.is_some(), |row| {
+                    .when(asks, |row| {
                         row.child(
                             Button::new("explorer-enter-password")
                                 .ghost()

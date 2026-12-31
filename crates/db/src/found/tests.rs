@@ -144,6 +144,52 @@ fn same_target_ssh_tns_and_what_does_not_count() {
     assert!(!same_target(&direct, &my));
 }
 
+/// A private address behind one jump host is another server behind another:
+/// every hop's host and port is part of the target, who signs in is not.
+#[test]
+fn the_way_there_is_part_of_the_target() {
+    let through = |jump: &str, port: u16, user: &str, last: &str| {
+        let mut p = at(Engine::Postgres, "10.0.0.5", "jnana", "shop");
+        let mut tunnel = SshTunnel::new("gate.internal.example", last);
+        let hop = crate::SshHop { host: jump.into(), port, port_given: None, user: user.into(), auth: SshAuth::Agent, secret: String::new() };
+        tunnel.jumps.push(hop);
+        p.ssh = Some(tunnel);
+        p
+    };
+    let one = through("jump-a.example.net", 22, "ann", "ops");
+    assert!(same_target(&one, &through("JUMP-A.example.net", 22, "ann", "ops")));
+    // ops and root on one bastion are one.
+    assert!(same_target(&one, &through("jump-a.example.net", 22, "bob", "root")));
+    for other in [through("jump-b.example.net", 22, "ann", "ops"), through("jump-a.example.net", 2222, "ann", "ops")] {
+        assert!(!same_target(&one, &other), "{}", key(&other));
+    }
+    let direct = at(Engine::Postgres, "10.0.0.5", "jnana", "shop");
+    assert!(!same_target(&one, &direct), "through a jump host isn't directly");
+}
+
+/// A ProxyCommand may hold a secret: only the program's name and the host it
+/// reaches are part of the way.
+#[test]
+fn a_programs_arguments_are_no_part_of_the_way() {
+    let way = |command: &str, host: &str| {
+        let home = Home::new("way-program");
+        home.write(".ssh/config", &format!("Host gate\n  HostName {host}\n  ProxyCommand {command}\n"));
+        let mut p = at(Engine::Postgres, "10.0.0.5", "jnana", "shop");
+        p.ssh = Some(SshTunnel::new("gate", "ops"));
+        super::key_in(&p, Some(&home.0))
+    };
+    let one = way("/usr/bin/sshpass -p first ssh -W %h:%p hop", "gate.example.net");
+    assert_eq!(one, way("sshpass -p second ssh -W %h:%p hop", "gate.example.net"));
+    assert_ne!(one, way("sshpass -p first ssh -W %h:%p hop", "other.example.net"));
+    assert_ne!(one, way("connect-proxy %h %p", "gate.example.net"));
+    // The bastion of `ssh -W` is: another one is another way.
+    assert_ne!(one, way("sshpass -p first ssh -W %h:%p other-hop", "gate.example.net"));
+    assert_eq!(one, way("sshpass -p first ssh -p 2200 -W %h:%p ann@HOP", "gate.example.net"));
+    // Options standing together, or with their value on them.
+    assert_eq!(one, way("sshpass -p first ssh -qW %h:%p hop", "gate.example.net"));
+    assert_eq!(one, way("sshpass -p first ssh -p2200 -W%h:%p -q hop", "gate.example.net"));
+}
+
 #[test]
 fn tls_is_not_identity_but_differs() {
     let pg = Engine::Postgres;
@@ -322,6 +368,54 @@ fn merging_by_key_keeps_every_source_and_the_first_password() {
     // Forgotten keys never come back.
     let mut m = Merge::new([c.key.clone()].into_iter().collect(), None);
     assert!(m.add(pg_hit("pg", "x"), false).is_none());
+}
+
+/// Older versions remembered a deleted connection by a key without the way
+/// there (and, older still, without the tunnel's port): it stays deleted.
+#[test]
+fn a_tunnelled_connection_deleted_before_the_way_counted_stays_deleted() {
+    let hit = |host: &str, tunnel: &str, port: u16| {
+        let mut p = at(Engine::Postgres, host, "jnana", "shop");
+        let mut ssh = SshTunnel::new(tunnel, "ops");
+        ssh.port = port;
+        p.ssh = Some(ssh);
+        util::hit("dbeaver", "DBeaver", None, p)
+    };
+    let remembered = [
+        // A private address: the key never named the tunnel.
+        "postgres://jnana@10.0.0.5:5432/shop",
+        // The tunnel host's own loopback, with its port and before the port.
+        "postgres://jnana@gate.example.net:2222~ssh:5432/shop",
+        "postgres://jnana@old.example.net~ssh:5432/shop",
+    ];
+    let mut m = Merge::new(remembered.iter().map(|k| k.to_string()).collect(), None);
+    assert!(m.add(hit("10.0.0.5", "gate.example.net", 22), false).is_none());
+    assert!(m.add(hit("localhost", "gate.example.net", 2222), false).is_none());
+    assert!(m.add(hit("localhost", "old.example.net", 2200), false).is_none());
+    assert!(m.add(hit("10.0.0.6", "gate.example.net", 22), false).is_some(), "another server is found");
+    // Deleted from now on: it stays deleted though the way reads differently
+    // (~/.ssh/config gained a ProxyJump).
+    let gone = m.add(hit("10.0.0.7", "a.example.net", 22), false).expect("found").key;
+    assert!(gone.contains("?via="), "{gone}");
+    let mut m = Merge::new([gone].into_iter().collect(), None);
+    assert!(m.add(hit("10.0.0.7", "a.example.net", 22), false).is_none());
+    let mut jumped = hit("10.0.0.7", "a.example.net", 22);
+    let hop = crate::SshHop { host: "jump.example.net".into(), port: 22, port_given: None, user: "ops".into(), auth: SshAuth::Agent, secret: String::new() };
+    jumped.profile.ssh.as_mut().expect("tunnelled").jumps.push(hop);
+    assert!(m.add(jumped, false).is_none(), "a jump gained");
+    assert!(m.add(hit("10.0.0.7", "b.example.net", 22), false).is_some(), "another bastion's server");
+    // Where both forms name jumps and they differ, it is another server too.
+    let through = |jump: Option<&str>| {
+        let mut h = hit("10.0.0.8", "a.example.net", 22);
+        let hop = |host: &str| crate::SshHop { host: host.into(), port: 22, port_given: None, user: "ops".into(), auth: SshAuth::Agent, secret: String::new() };
+        h.profile.ssh.as_mut().expect("tunnelled").jumps.extend(jump.map(hop));
+        h
+    };
+    let note = deletion_note(&through(Some("jump-a.example.net")).profile);
+    let mut m = Merge::new([note].into_iter().collect(), None);
+    assert!(m.add(through(Some("jump-a.example.net")), false).is_none());
+    assert!(m.add(through(None), false).is_none(), "no jump named: it could be the one deleted");
+    assert!(m.add(through(Some("jump-b.example.net")), false).is_some());
 }
 
 // ---------------------------------------------------------------------------

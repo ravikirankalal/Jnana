@@ -9,7 +9,7 @@ use gpui_kit::{AsyncApp, Entity};
 use jnana_terminal::TerminalTab;
 use serde_json::{Value, json};
 
-use super::{last_ending, no_open_transaction, nothing_to_end, say_committed, since_word, transaction_in};
+use super::{last_ending, no_open_transaction, nothing_to_end, say_at_once, say_committed, since_word, transaction_in};
 
 /// A write that waits for Commit isn't saved: say so, or "approved" reads as
 /// done. `open_before` is the transaction open before the run, and
@@ -58,11 +58,22 @@ pub(in crate::agents) fn say_transaction(out: &mut Value, tab: &Entity<TerminalT
         })
     };
     let wrote = ran_one(&|s| jnana_db::safety::is_write(s, engine));
-    let implicit = ran_one(&|s| jnana_db::commits_implicitly(s, engine));
+    // PostgreSQL's VACUUM and the like commit nothing with them: said as
+    // taking effect at once.
+    let implicit = ran_one(&|s| matches!(jnana_db::irreversible(s, engine), Some(jnana_db::Irreversible::Commits(_))));
     if (wrote || implicit) && out.get("transaction").is_none_or(Value::is_null) {
         out["transaction"] = no_open_transaction();
     }
     say_committed(out, implicit);
+    let ran: Vec<String> = out["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["status"] == "ok")
+        .flat_map(|b| b["statements"].as_array().into_iter().flatten())
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .collect();
+    say_at_once(out, engine, ran.iter().map(String::as_str));
     nothing_ended
 }
 

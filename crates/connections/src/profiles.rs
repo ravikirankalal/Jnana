@@ -165,19 +165,19 @@ struct Loading {
 /// whose number is below the last written is skipped (a newer save already
 /// wrote the whole list).
 #[derive(Default)]
-struct SaveOrder {
+pub(crate) struct SaveOrder {
     next: std::sync::atomic::AtomicU64,
     written: std::sync::Mutex<u64>,
 }
 
 impl SaveOrder {
-    fn ticket(&self) -> u64 {
+    pub(crate) fn ticket(&self) -> u64 {
         self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
     }
 
     /// Runs `save` for `ticket` unless a newer one was written; `None` when
     /// skipped.
-    fn write<T>(&self, ticket: u64, save: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn write<T>(&self, ticket: u64, save: impl FnOnce() -> T) -> Option<T> {
         let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
         if *written > ticket {
             return None;
@@ -348,6 +348,16 @@ impl ProfileStore {
         }
         if let Some(old) = self.profile(profile.id) {
             let clears = secret_clears(old, &profile);
+            // A found connection's target corrected: deleting it later must
+            // not bring the original back.
+            if old.origin.is_some() && jnana_db::found::key(old) != jnana_db::found::key(&profile) {
+                let (id, was) = (old.id, jnana_db::found::deletion_note(old));
+                cx.defer(move |cx| {
+                    if let Some(d) = crate::Discovery::try_global(cx) {
+                        d.update(cx, |d, _| d.corrected(id, was));
+                    }
+                });
+            }
             if old.password != profile.password || old.password_source != profile.password_source {
                 self.password_changed.insert(profile.id, std::time::SystemTime::now());
             }
@@ -432,6 +442,33 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// The store, for reading a connection's saved secrets again off the
+    /// main thread.
+    pub(crate) fn secrets_reader(&self) -> Option<Store> {
+        self.store.clone()
+    }
+
+    /// Puts the secrets `fresh` was read with from the keychain on `profile`
+    /// and on the saved one: nothing is written, and a password typed for
+    /// this run stays (what the keychain holds for it is an older one).
+    pub fn take_secrets(&mut self, profile: &mut ConnectionProfile, fresh: &ConnectionProfile, cx: &mut Context<Self>) {
+        let typed = self.session_passwords.contains(&fresh.id);
+        let take = |p: &mut ConnectionProfile| {
+            if !typed {
+                p.password.clone_from(&fresh.password);
+            }
+            if let (Some(ssh), Some(from)) = (&mut p.ssh, &fresh.ssh) {
+                ssh.take_secrets(from);
+            }
+        };
+        take(profile);
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == fresh.id) {
+            take(p);
+            cx.emit(ProfileEvent::Changed);
+            cx.notify();
+        }
+    }
+
     /// When the user last changed `id`'s password this run.
     pub fn password_changed_at(&self, id: Uuid) -> Option<std::time::SystemTime> {
         self.password_changed.get(&id).copied()
@@ -494,11 +531,11 @@ impl ProfileStore {
     /// Discovery forgets its key, so the next scan doesn't bring it back.
     pub fn delete(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if let Some(p) = self.profile(id) {
-            let key = p.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| jnana_db::found::key(p));
+            let note = jnana_db::found::deletion_note(p);
             // Later: `delete` may run inside Discovery's own update.
             cx.defer(move |cx| {
                 if let Some(d) = crate::Discovery::try_global(cx) {
-                    d.update(cx, |d, _| d.remember_deleted(key));
+                    d.update(cx, |d, _| d.remember_deleted(id, note));
                 }
             });
         }
@@ -715,6 +752,17 @@ impl ProfileStore {
     pub fn delete_by_user(&mut self, id: Uuid, keep_scratch: bool, cx: &mut Context<Self>) {
         self.delete(id, cx);
         cx.emit(ProfileEvent::Deleted { id, keep_scratch });
+    }
+
+    /// Notes that the person has connection `id` in hand (its password box,
+    /// its form): Discovery keeps it (no scan takes it into another, or fills
+    /// its password, after that).
+    pub(crate) fn take_up(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        cx.defer(move |cx| {
+            if let Some(d) = crate::Discovery::try_global(cx) {
+                d.update(cx, |d, _| d.taken_up(id));
+            }
+        });
     }
 
     /// What the profile `id`, deleted this run, was called.
@@ -978,6 +1026,28 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         cx.update(|cx| store.update(cx, |s, cx| s.use_password_this_session(id, "typed".into(), cx)));
         assert!(cx.update(|cx| store.read(cx).password_changed_at(id)).is_some_and(|t| t > saved), "typed for this run");
+    }
+
+    /// What the keychain still holds for a password typed for this run is an
+    /// older one: it is neither taken nor sent.
+    #[gpui_kit::test]
+    fn a_password_typed_for_this_run_outlives_a_read_of_the_keychain(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| install(cx, None));
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.password = "saved".into();
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        for (typed, expected) in [(false, "read"), (true, "typed")] {
+            if typed {
+                cx.update(|cx| store.update(cx, |s, cx| s.use_password_this_session(id, "typed".into(), cx)));
+            }
+            let mut connecting = cx.update(|cx| store.read(cx).profile(id).cloned()).expect("saved");
+            let mut fresh = connecting.clone();
+            fresh.password = "read".into();
+            cx.update(|cx| store.update(cx, |s, cx| s.take_secrets(&mut connecting, &fresh, cx)));
+            assert_eq!(connecting.password, expected);
+            assert_eq!(cx.update(|cx| store.read(cx).profile(id).map(|p| p.password.clone())).as_deref(), Some(expected));
+        }
     }
 
     /// `insert_for_test` adds or replaces in memory only, and announces it.

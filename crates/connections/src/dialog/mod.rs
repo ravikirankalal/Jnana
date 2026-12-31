@@ -182,6 +182,9 @@ impl Entry {
 /// Opens the dialog at `entry`; `connect` starts connecting at once (Enter on
 /// a typed string in the first-run window).
 pub(crate) fn open_with(mode: Mode, entry: Entry, connect: bool, window: &mut Window, cx: &mut App) -> Entity<ConnectionDialog> {
+    if let Mode::Edit(id, _) = mode {
+        ProfileStore::global(cx).update(cx, |s, cx| s.take_up(id, cx));
+    }
     let dialog_view = cx.new(|cx| {
         let mut this = ConnectionDialog::new(mode, entry, window, cx);
         if connect && this.step == Step::Form {

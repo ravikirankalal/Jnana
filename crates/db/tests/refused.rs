@@ -76,7 +76,10 @@ fn a_changed_password_goes_at_once_and_try_again_sends_once_more() {
     p.password = "changed".into();
     open(&p);
     assert_eq!(asked.load(Ordering::SeqCst), 2, "a changed secret");
+    // What asks the keychain again before Try again sends.
+    assert!(jnana_db::was_refused(&p));
     send_again(&p);
+    assert!(!jnana_db::was_refused(&p));
     open(&p);
     open(&p);
     assert_eq!(asked.load(Ordering::SeqCst), 3, "once more, exactly once");

@@ -15,6 +15,9 @@ pub(super) const PING: &str = "-- keep-alive ping";
 /// What is said while something waits behind an answer that hasn't come.
 const SILENT: &str = "The server isn’t answering. This will run when it does.";
 
+/// What is said once a sent cancel has brought no answer within its bound.
+const STOP_UNANSWERED: &str = "The cancel was sent; the server may still be rolling back. Closing doesn’t make that faster.";
+
 /// The statement given up on and still at the server.
 pub(super) struct Outstanding {
     sql: String,
@@ -64,7 +67,7 @@ impl UserSession {
         let text = sql.to_string();
         let mut task = crate::runtime().spawn(async move {
             let mut sink = stream::Sink::collect(rows);
-            let done = backend.execute(&text, &[], &mut sink, None).await;
+            let done = backend.execute_own(&text, &mut sink).await;
             (done, sink)
         });
         match tokio::time::timeout(limits::SESSION_STEP.get(), &mut task).await {
@@ -112,7 +115,22 @@ impl UserSession {
 
     /// Why a run waits, while the server hasn't answered.
     pub fn server_silent(&self) -> Option<Arc<str>> {
-        (self.read_unanswered() && self.actor.usable()).then(|| SILENT.into())
+        if !self.actor.usable() {
+            return None;
+        }
+        // A statement under a cancel runs or rolls back: it is not "waiting".
+        if self.read_unanswered() {
+            return Some(SILENT.into());
+        }
+        self.unanswered_stop().is_some().then(|| STOP_UNANSWERED.into())
+    }
+
+    /// The run on this session whose Stop has brought no answer within its
+    /// bound.
+    pub(super) fn unanswered_stop(&self) -> Option<Arc<crate::run::RunShared>> {
+        let stoppable = self.stoppable.lock().clone();
+        let runs = self.runs.lock();
+        runs.iter().filter_map(std::sync::Weak::upgrade).chain(stoppable).find(|r| r.stop_unanswered())
     }
 
     /// What to say beside a run that is waiting or running on: its time limit

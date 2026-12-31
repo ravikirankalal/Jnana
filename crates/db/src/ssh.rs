@@ -5,12 +5,17 @@
 //! [`config`] (that file), [`known_hosts`] (host keys), [`auth`] (signing
 //! in), [`agent`] (the agent's keys and ssh's own), [`keys`] (key files),
 //! [`tokens`] (paths as the config writes them), [`reason`] (a failure in a
-//! few words), [`watched`] (seeing a server close while it isn't read).
+//! few words), [`watched`] (seeing a server close while it isn't read), and
+//! `fake` (a stand-in host for tests elsewhere).
 //! Not here: what the dialog shows of any of it (`jnana-connections`).
 
 mod agent;
 pub(crate) mod ask;
 mod auth;
+#[cfg(any(test, feature = "test-support"))]
+mod fake;
+#[cfg(any(test, feature = "test-support"))]
+pub use fake::fake_ssh;
 mod program;
 mod steps;
 mod trust;
@@ -39,7 +44,7 @@ use tokio::net::TcpListener;
 
 use super::{SshAuth, SshHop, SshTunnel};
 use known_hosts::{KnownHosts, Verdict};
-pub use reason::ssh_reason;
+pub use reason::{ssh_own_words, ssh_reason};
 pub(crate) use reason::{Why, tunnel_trouble};
 use crate::refused::Sent;
 use reason::{COULD_NOT_REACH, server_said};
@@ -763,6 +768,20 @@ const CONFIG_KEPT: Duration = Duration::from_secs(2);
 /// saved changes. Asked for many profiles at a time, so the file is read at
 /// most every [`CONFIG_KEPT`]; a config that can't be read says nothing.
 pub(crate) fn identity(ssh: &SshTunnel, home: Option<&std::path::Path>) -> (String, u16) {
+    let hop = ssh.hops().pop().expect("the tunnel's own host");
+    let (address, _) = route::address(&hop, &config_kept(home));
+    (address.host, address.port)
+}
+
+/// Every host on the way there, as `host:port` in order: what makes two
+/// tunnels two ways to two places, though the address at the far end reads the
+/// same.
+pub(crate) fn way(ssh: &SshTunnel, home: Option<&std::path::Path>) -> String {
+    route::way(ssh, &config_kept(home)).join(",")
+}
+
+/// The SSH config of `home`, read at most every [`CONFIG_KEPT`].
+fn config_kept(home: Option<&std::path::Path>) -> Arc<config::SshConfig> {
     type Kept = (PathBuf, Instant, Arc<config::SshConfig>);
     static LAST: Mutex<Option<Kept>> = Mutex::new(None);
     let config = home.map(|home| {
@@ -776,9 +795,7 @@ pub(crate) fn identity(ssh: &SshTunnel, home: Option<&std::path::Path>) -> (Stri
             }
         }
     });
-    let hop = ssh.hops().pop().expect("the tunnel's own host");
-    let (address, _) = route::address(&hop, &config.unwrap_or_default());
-    (address.host, address.port)
+    config.unwrap_or_default()
 }
 
 /// The server ended the connection while signing in, saying `why`.

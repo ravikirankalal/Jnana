@@ -1147,7 +1147,10 @@ impl TerminalTab {
     /// only that step's (and Jnana's own, such as its COMMIT after it).
     /// Answers pick their blocks here, by id, never "the latest block".
     pub fn call_blocks_since(&self, since: u64, step: Option<u32>) -> Vec<&Block> {
-        self.blocks.iter().filter(|b| b.since(since) && call_block(b, step)).collect()
+        // A COMMIT of this call's that joined an earlier call's write block
+        // brings that block along: the COMMIT has no other.
+        let ended = |b: &Block| b.by() != block::RunBy::You && b.folded.iter().any(|folded| *folded > since);
+        self.blocks.iter().filter(|b| b.since(since) && (call_block(b, step) || ended(b))).collect()
     }
 
     /// Block `id`, or the block it was folded into (canvas P12–P14): every

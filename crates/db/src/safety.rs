@@ -643,6 +643,9 @@ mod tests {
         assert!(implicit_commit("TRUNCATE TABLE t", Engine::Oracle));
         assert!(implicit_commit("LOCK TABLES t WRITE", Engine::MySql));
         assert!(!implicit_commit("INSERT INTO t VALUES (1)", Engine::MySql));
+        for sql in ["CLONE LOCAL DATA DIRECTORY = '/tmp/c'", "IMPORT TABLE FROM '/tmp/t.sdi'", "SET DEFAULT ROLE r TO u", "BACKUP STAGE START"] {
+            assert!(implicit_commit(sql, Engine::MySql), "{sql}");
+        }
         let script = "INSERT INTO t VALUES (1);\nALTER TABLE t ADD c INT;\nDELETE FROM t;";
         assert!(script_writes(script, Engine::MySql));
         assert!(!script_writes("SELECT 1; SHOW TABLES", Engine::MySql));

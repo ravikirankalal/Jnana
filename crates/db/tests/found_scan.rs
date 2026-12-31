@@ -214,8 +214,8 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
         ("mysql://blog@maria.example.com:3306/blog", &["dbeaver"]),
         ("oracle://sales@ora.example.com:1521/sales", &["dbeaver"]),
         ("postgres://shop_ro@db.example.com:5433/shop", &["dbeaver", "shell_history"]),
-        ("mysql://root@game.example.net:2022~ssh:42069/levels", &["jetbrains"]),
-        ("postgres://orders_ro@orders-db.example.com:5433/orders", &["pgadmin"]),
+        ("mysql://root@game.example.net:2022~ssh:42069/levels?via=game.example.net:2022", &["jetbrains"]),
+        ("postgres://orders_ro@orders-db.example.com:5433/orders?via=bastion.example.com:2222", &["pgadmin"]),
         ("postgres://postgres@localhost:5432/postgres", &["pgadmin", "usql"]),
         ("mysql://root@localhost:3306/", &["mysql", "usql", "workbench"]),
         ("mysql://scoresuser@scores-copy.cluster-example.us-east-1.rds.amazonaws.com:3306/scores", &["workbench"]),
@@ -224,7 +224,7 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
         ("postgres://postgres@localhost:50000/AutoServiceDb", &["vscode"]),
         ("mysql://booker@localhost:3306/Booker", &["vscode"]),
         ("postgres://booker@db-booker.example.cloud:26257/booker", &["vscode"]),
-        ("postgres://app@10.0.0.5:5432/app", &["vscode"]),
+        ("postgres://app@10.0.0.5:5432/app?via=bastion.example.com:2222", &["vscode"]),
         ("postgres://postgres@db:5432/postgres", &["pg"]),
         ("postgres://reader@reports.example.com:6432/reports", &["pg"]),
         ("postgres://jnana@localhost:5432/shop", &["pg"]),
@@ -261,10 +261,10 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
         ("postgres://postgres@localhost:5432/shop_development", &["projects"]),
         ("postgres://postgres@localhost:5432/shop_test", &["projects"]),
         ("postgres://shop@localhost:5432/shop_production", &["projects"]),
-        ("postgres://postgres@db.internal.example.com:5432/postgres", &["ssh"]),
+        ("postgres://postgres@db.internal.example.com:5432/postgres?via=jump.example.com:22,bastion.example.com:2222", &["ssh"]),
         // The alias `bastion`, as the host and port the config gives it.
-        ("mysql://root@bastion.example.com:2222~ssh:3306/", &["ssh"]),
-        ("postgres://postgres@warehouse.internal.example.com:5433/postgres", &["ssh"]),
+        ("mysql://root@bastion.example.com:2222~ssh:3306/?via=jump.example.com:22,bastion.example.com:2222", &["ssh"]),
+        ("postgres://postgres@warehouse.internal.example.com:5433/postgres?via=analytics-gw.example.com:22", &["ssh"]),
     ];
     let got: BTreeMap<String, Vec<&str>> = found
         .iter()
@@ -291,13 +291,13 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     assert_eq!(shop.profile.password, "fixture-pw");
     assert_eq!(shop.history, 6, "twice in each of three shells");
     // pgAdmin: group, TLS and tunnel.
-    let orders = p("postgres://orders_ro@orders-db.example.com:5433/orders");
+    let orders = p("postgres://orders_ro@orders-db.example.com:5433/orders?via=bastion.example.com:2222");
     assert_eq!((orders.name.as_str(), orders.group.as_deref(), orders.tls_mode), ("orders (eu)", Some("Clients-EU"), TlsMode::VerifyFull));
     let t = orders.ssh.as_ref().unwrap();
     assert_eq!((t.host.as_str(), t.port, t.user.as_str()), ("bastion.example.com", 2222, "ops"));
     assert_eq!(t.auth, SshAuth::KeyFile("/home/someone/.ssh/id_ed25519".into()));
     // DataGrip: the IDE's SSH configuration.
-    let game = p("mysql://root@game.example.net:2022~ssh:42069/levels");
+    let game = p("mysql://root@game.example.net:2022~ssh:42069/levels?via=game.example.net:2022");
     assert_eq!((game.name.as_str(), game.ssh.as_ref().unwrap().port), ("game-db", 2022));
     // mysql_config_editor's file, quoted password with a space and a `#`.
     assert_eq!(p("mysql://app@db-staging.example.com:3307/").password, "fixture#pw with space");
@@ -322,11 +322,11 @@ fn one_home_gives_each_database_once_with_where_it_was_found() {
     assert!(p("postgres://shop@localhost:5432/shop_production").password.is_empty(), "ERB is not evaluated");
     // SSH forwards, the included file's too: the name the config declares and
     // nothing set, so how it is reached stays the config's to say at connect.
-    let pg = p("postgres://postgres@db.internal.example.com:5432/postgres").ssh.as_ref().unwrap().clone();
+    let pg = p("postgres://postgres@db.internal.example.com:5432/postgres?via=jump.example.com:22,bastion.example.com:2222").ssh.as_ref().unwrap().clone();
     assert_eq!((pg.host.as_str(), pg.port_given, pg.user.as_str()), ("bastion", Some(false), ""));
     assert_eq!(pg.auth, SshAuth::Agent);
     assert!(pg.jumps.is_empty());
-    assert_eq!(p("postgres://postgres@warehouse.internal.example.com:5433/postgres").ssh.as_ref().unwrap().host, "analytics");
+    assert_eq!(p("postgres://postgres@warehouse.internal.example.com:5433/postgres?via=analytics-gw.example.com:22").ssh.as_ref().unwrap().host, "analytics");
     // A password typed on a command line is never kept.
     for key in ["postgres://me@localhost:5434/shop_dev", "mysql://crm@crm-db.example.com:3307/crm", "oracle://hr@ora-hr.example.com:1521/hr"] {
         assert!(p(key).password.is_empty(), "{key}");

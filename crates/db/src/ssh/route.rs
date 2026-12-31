@@ -196,6 +196,89 @@ pub(super) fn address(hop: &SshHop, config: &SshConfig) -> (Address, HostConfig)
     (Address { typed, host, port, alias }, found)
 }
 
+/// Every host on the way `ssh` takes, in order, as the `host:port` the config
+/// makes of each, its own jumps included; a first host reached through a
+/// program says which. Which servers, not who signs in to them. Nothing is
+/// read but the config.
+pub(super) fn way(ssh: &SshTunnel, config: &SshConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    for (at, hop) in ssh.hops().iter().enumerate() {
+        if at == 0 {
+            lead_way(hop, config, 0, &mut out);
+        } else {
+            out.push(stop(hop, config).0);
+        }
+    }
+    out
+}
+
+/// [`lead_to`] for [`way`].
+fn lead_way(hop: &SshHop, config: &SshConfig, depth: usize, out: &mut Vec<String>) {
+    let (text, address, found) = stop(hop, config);
+    match &found.proxy_jump {
+        Some(jumps) if depth < MAX_JUMPS => {
+            for (at, spec) in jumps.split(',').enumerate() {
+                let jump = parse_jump(spec.trim());
+                if at == 0 {
+                    lead_way(&jump, config, depth + 1, out);
+                } else {
+                    out.push(stop(&jump, config).0);
+                }
+            }
+        }
+        _ => {
+            if let Some(line) = &found.proxy_command {
+                // The program's name and the host alone: the rest may hold a
+                // secret, and even a digest of one could be guessed from the
+                // disk.
+                let program = format!("{} {} {}", program_name(line), address.host.to_ascii_lowercase(), ssh_destination(line));
+                let digest = program.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+                out.push(format!("program-{digest:016x}"));
+            }
+        }
+    }
+    out.push(text);
+}
+
+/// The program a command line runs, without its folder: past `exec` and the
+/// variables set for it.
+fn program_name(line: &str) -> &str {
+    let word = line.split_whitespace().find(|w| *w != "exec" && !w.contains('=')).unwrap_or_default();
+    file_name(word)
+}
+
+fn file_name(word: &str) -> &str {
+    let word = word.trim_matches(['"', '\'']);
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+/// The host an `ssh` in the command line goes to (`ssh -W %h:%p bastion`),
+/// without its user: the bastion, where the line has one.
+fn ssh_destination(line: &str) -> String {
+    let mut words = line.split_whitespace().skip_while(|w| file_name(w) != "ssh").skip(1);
+    while let Some(word) = words.next() {
+        match word.strip_prefix('-') {
+            // Options may stand together (`-qW`): the first that takes a value
+            // takes the rest of the word, or the next one (`-p 22`, `-p22`).
+            Some(options) => {
+                if options.find(|c: char| "BbcDEeFIiJLlmOopQRSWw".contains(c)).is_some_and(|at| at + 1 == options.len()) {
+                    words.next();
+                }
+            }
+            None => {
+                let word = word.trim_matches(['"', '\'']);
+                return word.rsplit('@').next().unwrap_or(word).to_ascii_lowercase();
+            }
+        }
+    }
+    String::new()
+}
+
+fn stop(hop: &SshHop, config: &SshConfig) -> (String, Address, HostConfig) {
+    let (address, found) = address(hop, config);
+    (crate::connect::host_port(&address.host.to_ascii_lowercase(), address.port), address, found)
+}
+
 fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: &Env) -> (Hop, HostConfig) {
     let (Address { typed, host, port, alias }, found) = address(hop, config);
     // Likewise the user: a saved sign-in without one went as this computer's.

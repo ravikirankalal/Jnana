@@ -26,26 +26,34 @@ pub struct Script {
     pub bytes: u64,
 }
 
-/// The scripts of the project in `dir`.
-pub fn read_project(dir: &Path) -> Vec<Script> {
+/// The scripts of the project in `dir`, and whether a folder of them
+/// couldn't be read.
+pub fn read_project(dir: &Path) -> (Vec<Script>, bool) {
     let scripts_dir = dir.join("Scripts");
     let links = links(&dir.join(".dbeaver/project-metadata.json"));
     let mut out = Vec::new();
-    walk(&scripts_dir, &scripts_dir, 0, &mut out);
+    let mut unread = false;
+    walk(&scripts_dir, &scripts_dir, 0, &mut out, &mut unread);
     for s in &mut out {
         let key = Path::new("Scripts").join(&s.relative);
         let key = key.to_string_lossy().replace('\\', "/");
         s.connection = links.get(&key).cloned();
     }
     out.sort_by(|a, b| a.relative.cmp(&b.relative));
-    out
+    (out, unread)
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Script>) {
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Script>, unread: &mut bool) {
     if depth > MAX_DEPTH || out.len() >= MAX_SCRIPTS {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            *unread |= e.kind() != std::io::ErrorKind::NotFound;
+            return;
+        }
+    };
     for e in entries.flatten() {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
@@ -54,7 +62,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Script>) {
         }
         let Ok(meta) = e.metadata() else { continue };
         if meta.is_dir() {
-            walk(root, &path, depth + 1, out);
+            walk(root, &path, depth + 1, out, unread);
         } else if name.to_lowercase().ends_with(".sql") && meta.len() <= MAX_BYTES && out.len() < MAX_SCRIPTS {
             let relative = path.strip_prefix(root).map(Path::to_path_buf).unwrap_or_else(|_| PathBuf::from(&name));
             out.push(Script { path, relative, connection: None, modified: meta.modified().ok(), bytes: meta.len() });

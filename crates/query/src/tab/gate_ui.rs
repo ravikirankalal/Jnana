@@ -151,10 +151,19 @@ impl QueryTab {
                     .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(txn::connection_label))
                     .unwrap_or_default();
                 let (fire, cancel) = (fire.clone(), cancel.clone());
+                // What is open on the session the run goes to, else what the
+                // script will have opened by then.
+                let open = self.session_key(cx).and_then(|key| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.writes.len(), t.uncounted())));
+                let open = open.or_else(|| {
+                    let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection(cx)?)?.confirms_commits();
+                    let statements = jnana_db::sql::split_statements_in(self.last_script.as_deref()?, *engine, self.server_settings(cx));
+                    jnana_db::gate::open_when_asked(None, &statements, *engine, confirms, verb)
+                });
                 txn::confirm_implicit_commit_or_cancel(
                     verb,
                     *engine,
                     &label,
+                    open,
                     window,
                     cx,
                     move |window, cx| fire(window, cx),
