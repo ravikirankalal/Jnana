@@ -185,6 +185,8 @@ pub struct UserSession {
     /// The statement running now and whether a change was open before it:
     /// what [`Self::commits_itself`] reads, only where a Stop asks.
     last_sent: parking_lot::Mutex<(Arc<str>, bool)>,
+    /// The run whose cancel is being sent again.
+    resending: parking_lot::Mutex<Option<session::RunId>>,
     /// MySQL: autocommit is off on the session as Jnana set it up for
     /// Confirm commits (at connect, or since [`Self::follow_confirm_commits`]).
     confirm_applied: AtomicBool,
@@ -350,6 +352,7 @@ impl UserSession {
             commit_note: parking_lot::Mutex::new(None),
             writing: AtomicBool::new(false),
             last_sent: parking_lot::Mutex::new(("".into(), false)),
+            resending: Default::default(),
             confirm_applied: AtomicBool::new(shared_confirm_off),
             manual_commit: AtomicBool::new(false),
             output_enabled: AtomicBool::new(false),

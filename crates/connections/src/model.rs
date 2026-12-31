@@ -1217,6 +1217,22 @@ impl ConnectionRegistry {
                 None => {
                     // Here, where the password is the loaded one.
                     if asked == Asked::ByPerson {
+                        // Refused once, and another program may have changed
+                        // it in the keychain since: it is read again before
+                        // anything is sent.
+                        if jnana_db::was_refused(&profile)
+                            && let Some(store) = cx.update(|cx| ProfileStore::global(cx).read(cx).secrets_reader())
+                        {
+                            let mut fresh = profile.clone();
+                            profile = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    store.read_secrets_again(&mut fresh);
+                                    fresh
+                                })
+                                .await;
+                            cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.take_secrets(&profile, cx)));
+                        }
                         jnana_db::send_again(&profile);
                     }
                     let engine = profile.engine;

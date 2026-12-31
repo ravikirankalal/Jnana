@@ -33,7 +33,7 @@ use crate::ssh::Why;
 type Told = Option<(Option<Why>, String)>;
 
 /// What is added to a refusal's words when it is given again without a try.
-const HELD: &str = "Jnana hasn’t sent it again: change it, or press Try again.";
+const HELD: &str = "Jnana hasn’t sent it again: change it, or connect again yourself (Try again or Reconnect).";
 
 /// How long a sign-in its caller gave up on is still waited for.
 const FINISH: Duration = Duration::from_secs(60);
@@ -259,11 +259,20 @@ pub(crate) async fn heard_out<R: Send + 'static>(turn: Option<Turn>, attempt: Bo
     Attempt { under_way: Some((attempt, turn)), limits: crate::ssh::ask::limits() }.await
 }
 
+fn hashes_of(profile: &ConnectionProfile) -> Vec<u64> {
+    let hops = profile.ssh.iter().flat_map(|ssh| ssh.hops());
+    std::iter::once(profile.password.clone()).chain(hops.map(|h| h.secret)).map(|s| HASHER.hash_one(s.as_str())).collect()
+}
+
+/// Whether a server refused one of `profile`'s secrets this run.
+pub fn was_refused(profile: &ConnectionProfile) -> bool {
+    let secrets = hashes_of(profile);
+    MEMORY.lock().refused.values().any(|r| secrets.contains(&r.secret))
+}
+
 /// The person asked for `profile` again themselves: what was refused of its
 /// secrets may be sent once more.
 pub fn send_again(profile: &ConnectionProfile) {
-    let hops = profile.ssh.iter().flat_map(|ssh| ssh.hops());
-    let secrets: Vec<u64> =
-        std::iter::once(profile.password.clone()).chain(hops.map(|h| h.secret)).map(|s| HASHER.hash_one(s.as_str())).collect();
+    let secrets = hashes_of(profile);
     MEMORY.lock().refused.retain(|_, r| !secrets.contains(&r.secret));
 }

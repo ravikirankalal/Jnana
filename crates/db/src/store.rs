@@ -381,6 +381,19 @@ pub mod vault {
             }
         }
 
+        /// Reads the item again, for what another program changed in it. A
+        /// read that fails or can't be parsed leaves what is held.
+        pub fn read_again(&self) {
+            self.load();
+            let mut state = self.state.lock();
+            let State::Loaded { secrets, .. } = &mut *state else { return };
+            if let Ok(Some(json)) = self.store.get(VAULT_ACCOUNT)
+                && let Ok(contents) = serde_json::from_str::<Contents>(&json)
+            {
+                *secrets = contents.secrets;
+            }
+        }
+
         pub fn get(&self, key: &str) -> Option<String> {
             self.load();
             match &*self.state.lock() {
@@ -1128,6 +1141,29 @@ mod tests {
         store.delete_profile(p.id).unwrap();
         let vault = kc.items.lock().get(vault::VAULT_ACCOUNT).cloned().unwrap();
         assert!(!vault.contains("sshpw") && !vault.contains(&p.id.to_string()), "{vault}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A password another program changed in the keychain is read when the
+    /// person asks for the connection again.
+    #[test]
+    fn a_secret_changed_in_the_keychain_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("jnana-vault-test-{}", uuid::Uuid::new_v4().simple()));
+        let kc = std::sync::Arc::new(MockKeychain::default());
+        let store = keychain_store(&dir, &kc);
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.password = "old-pw".into();
+        store.upsert_profile(p.clone()).unwrap();
+        let mut loaded = store.load_profiles().unwrap().remove(0);
+        {
+            let mut items = kc.items.lock();
+            let changed = items[vault::VAULT_ACCOUNT].replace("old-pw", "new-pw");
+            items.insert(vault::VAULT_ACCOUNT.into(), changed);
+        }
+        assert_eq!(store.password(p.id).as_deref(), Some("old-pw"), "held until asked");
+        store.read_secrets_again(&mut loaded);
+        assert_eq!(loaded.password, "new-pw");
+        assert_eq!(store.password(p.id).as_deref(), Some("new-pw"));
         fs::remove_dir_all(&dir).unwrap();
     }
 

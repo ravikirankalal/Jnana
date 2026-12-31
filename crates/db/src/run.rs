@@ -923,9 +923,14 @@ impl RunCancel {
         if repeats {
             return Ok(());
         }
-        match session.cancel_running(run).await {
-            Ok(()) if !person => {}
-            Ok(()) | Err(CancelError::NotRunning) => return Ok(()),
+        match session.cancel_again(run).await {
+            Ok(true) if !person => {}
+            Ok(true) | Err(CancelError::NotRunning) => return Ok(()),
+            Ok(false) => {
+                return Err(CancelError::NotTaken(
+                    "The server doesn’t show this statement under this session’s id, so the cancel wasn’t sent again".into(),
+                ));
+            }
             Err(e) => return Err(e),
         }
         tokio::select! {

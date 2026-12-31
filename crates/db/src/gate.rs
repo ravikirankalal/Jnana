@@ -573,6 +573,26 @@ pub(crate) fn needs_copy_protocol(stmt: &str) -> bool {
         && words.windows(2).any(|w| matches!((w[0].as_str(), w[1].as_str()), ("FROM", "STDIN") | ("TO", "STDOUT")))
 }
 
+/// Below PostgreSQL 12 `ALTER TYPE … ADD VALUE` is refused inside a
+/// transaction, one the script opens included ([`evaluate`] leaves it to the
+/// server, not knowing its version).
+pub fn refused_below_postgres_12(mode: Mode, state: GateState, source: Source, statements: &[String], connection_name: &str) -> Option<Refusal> {
+    if !matches!(source, Source::Typed | Source::Generated) {
+        return None;
+    }
+    let adds_begin = mode.confirm_commits && !mode.read_only;
+    let mut in_txn = state.txn.is_some();
+    for stmt in statements {
+        if in_txn
+            && let Some(verb) = safety::outside_transaction_verb(stmt, Engine::Postgres).filter(|verb| verb.starts_with("ALTER TYPE"))
+        {
+            return Some(refusal(RefuseReason::OutsideTransaction { verb }, stmt, connection_name));
+        }
+        in_txn = fold(in_txn, stmt, Engine::Postgres, adds_begin);
+    }
+    None
+}
+
 /// The refusal for one statement now, if any (also re-checked by `exec`
 /// right before the statement is sent, as defence in depth).
 pub fn refusal_for(
@@ -1665,6 +1685,11 @@ mod tests {
         // runs it in a transaction, where it waits for COMMIT.
         let added = "ALTER TYPE mood ADD VALUE 'ok'";
         assert_eq!(eval_in(CC, Postgres, in_txn(), Source::Typed, added), Verdict::Allow);
+        // Below PostgreSQL 12 it is refused there, and outside one it isn't.
+        let script = ["UPDATE t SET a = 1".to_string(), added.to_string()];
+        let r = refused_below_postgres_12(CC, idle(), Source::Typed, &script, NAME).expect("refused");
+        assert!(matches!(r.reason, RefuseReason::OutsideTransaction { .. }) && r.statement == added, "{r:?}");
+        assert!(refused_below_postgres_12(CC, idle(), Source::Typed, &script[1..], NAME).is_none());
         assert_eq!(open_after(Some((1, false)), added, Postgres, true).map(|(writes, _)| writes), Some(2));
         assert_eq!(open_after(None, "UPDATE t SET a = 1", Postgres, true), Some((1, false)));
         assert_eq!(open_after(None, "UPDATE t SET a = 1", Postgres, false), None);

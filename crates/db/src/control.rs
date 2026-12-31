@@ -368,6 +368,20 @@ impl BlockedBy {
     }
 }
 
+/// What the server keeps of a statement's text is never less than this
+/// (PostgreSQL's smallest `track_activity_query_size`, less a character cut
+/// in two).
+const SHOWN_AT_LEAST: usize = 96;
+
+/// Whether the statement a server shows for a session is the one `sent` on
+/// it: the same text, or its beginning where the server cut it. Behind a
+/// pooler the session's id may serve somebody else by now.
+pub fn shows_statement(shown: &str, sent: &str) -> bool {
+    let trimmed = |s: &str| s.trim().trim_end_matches(';').trim_end().to_string();
+    let (shown, sent) = (trimmed(shown), trimmed(sent));
+    !shown.is_empty() && (shown == sent || shown.len() >= SHOWN_AT_LEAST && sent.starts_with(&shown))
+}
+
 /// How long the look right before a Stop may take, lane and query together:
 /// well inside the time the cancel has to be delivered.
 const LOOK_BEFORE_STOP: Duration = Duration::from_millis(500);
@@ -712,6 +726,26 @@ impl ControlLane {
         }
     }
 
+    /// PostgreSQL, MySQL: the text the server shows running under `id`;
+    /// `None` where it shows none or doesn't answer in [`LOOK_BEFORE_STOP`].
+    pub(crate) async fn running_statement(&self, id: i64) -> Option<String> {
+        let sql = match self.engine {
+            Engine::Postgres => format!("SELECT query FROM pg_stat_activity WHERE pid = {id} AND state = 'active'"),
+            Engine::MySql => format!("SELECT INFO FROM information_schema.PROCESSLIST WHERE ID = {id}"),
+            Engine::Oracle => return None,
+        };
+        let by = tokio::time::Instant::now() + LOOK_BEFORE_STOP;
+        let mut conn = tokio::time::timeout_at(by, self.conn.lock()).await.ok()?;
+        let c = conn.as_mut()?;
+        match tokio::time::timeout_at(by, c.texts(&sql)).await {
+            Ok(rows) => rows.ok()?.into_iter().next().flatten(),
+            Err(_) => {
+                conn.take();
+                None
+            }
+        }
+    }
+
     /// The lane's keep-alive (from the connection's upkeep). A dead lane is
     /// reopened on the next cancel.
     pub(crate) async fn ping(&self) {
@@ -798,6 +832,19 @@ mod tests {
         let words = CancelError::Unreached { costs: Closing::RunsOnSaving }.naming("Cancel");
         assert!(words.ends_with("It may still run, and it commits by itself, your open changes with it: check before you run it again."), "{words}");
         assert!(!words.contains("COMMIT"), "{words}");
+    }
+
+    /// A pid that shows another query gets no resent cancel.
+    #[test]
+    fn only_the_statement_that_was_sent_is_recognised() {
+        let ours = "SELECT pg_sleep(60);";
+        assert!(shows_statement("SELECT pg_sleep(60)", ours));
+        assert!(!shows_statement("SELECT pg_sleep(61)", ours), "somebody else's");
+        assert!(!shows_statement("SELECT", ours), "a short beginning could be anyone's");
+        assert!(!shows_statement("", ours));
+        let long = format!("UPDATE orders SET note = '{}' WHERE id = 1", "x".repeat(2000));
+        assert!(shows_statement(&long[..1023], &long), "cut by the server");
+        assert!(!shows_statement(&long, &long[..1023]));
     }
 
     #[test]

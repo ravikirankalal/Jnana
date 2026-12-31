@@ -432,6 +432,25 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// The store, for reading a connection's saved secrets again off the
+    /// main thread.
+    pub(crate) fn secrets_reader(&self) -> Option<Store> {
+        self.store.clone()
+    }
+
+    /// Takes the secrets `fresh` was read with from the keychain: nothing is
+    /// saved, and a password typed for this run stays.
+    pub(crate) fn take_secrets(&mut self, fresh: &ConnectionProfile, cx: &mut Context<Self>) {
+        let typed = self.session_passwords.contains(&fresh.id);
+        let Some(p) = self.profiles.iter_mut().find(|p| p.id == fresh.id) else { return };
+        if !typed {
+            p.password = fresh.password.clone();
+        }
+        p.ssh = fresh.ssh.clone();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
     /// When the user last changed `id`'s password this run.
     pub fn password_changed_at(&self, id: Uuid) -> Option<std::time::SystemTime> {
         self.password_changed.get(&id).copied()
