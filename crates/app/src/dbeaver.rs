@@ -290,7 +290,7 @@ fn auto_bring(id: Uuid, cx: &mut App) {
     }
     let key = origin.key.clone();
     let Some(discovery) = Discovery::try_global(cx) else { return };
-    if discovery.read(cx).is_brought(&key) {
+    if discovery.read(cx).was_brought(&profile) {
         return;
     }
     discovery.update(cx, |d, _| d.mark_brought(key.clone()));

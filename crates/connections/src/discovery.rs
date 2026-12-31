@@ -390,13 +390,19 @@ impl Discovery {
 
     /// Whether `key`'s DBeaver scripts and statements were brought already.
     pub fn is_brought(&self, key: &str) -> bool {
-        self.brought.contains(key)
+        self.brought.contains(found::without_way(key))
+    }
+
+    /// [`Self::is_brought`] of `p`, by its key or the one an older version
+    /// noted: bringing again would copy scripts and statements twice.
+    pub fn was_brought(&self, p: &ConnectionProfile) -> bool {
+        p.origin.as_ref().is_some_and(|o| self.is_brought(&o.key)) || found::older_keys(p).iter().any(|key| self.is_brought(key))
     }
 
     /// Notes that `key`'s DBeaver scripts and statements came along (once
     /// per key; kept across launches).
     pub fn mark_brought(&mut self, key: String) {
-        if self.brought.insert(key) {
+        if self.brought.insert(found::without_way(&key).to_string()) {
             // A scan marks hundreds: written with its batch.
             if self.progress.running && self.scan.is_some() {
                 self.brought_unsaved = true;
@@ -704,7 +710,7 @@ impl Discovery {
         let store = ProfileStore::global(cx);
         let Some(profile) = store.read(cx).profile(id).cloned() else { return };
         let key = profile.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| found::key(&profile));
-        self.forgotten.insert(key);
+        self.forgotten.insert(found::without_way(&key).to_string());
         self.save_state();
         self.queue.retain(|q| *q != id);
         self.later.retain(|q| *q != id);
@@ -720,7 +726,7 @@ impl Discovery {
     /// Remembers the key of a connection the user deleted, so the next
     /// scans skip it ([`ProfileStore::delete`] calls this).
     pub fn remember_deleted(&mut self, key: String) {
-        if self.forgotten.insert(key) {
+        if self.forgotten.insert(found::without_way(&key).to_string()) {
             self.save_state();
         }
     }
@@ -848,7 +854,7 @@ impl Discovery {
     /// matches). A profile the user made keeps its settings; the place, its
     /// scripts and history counts go to its `also_in`.
     fn import(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
-        if self.forgotten.contains(&candidate.key) {
+        if self.forgotten.contains(found::without_way(&candidate.key)) {
             return;
         }
         let first = self.seen.insert(candidate.key.clone());
@@ -856,7 +862,15 @@ impl Discovery {
             self.progress.found += 1;
         }
         let store = ProfileStore::global(cx);
-        let existing = store.read(cx).first_with_target(&candidate.profile).cloned();
+        // With none of this target: the one saved connection an older version
+        // would have called the same, ending at the same host, is it (saved
+        // with a jump more or less than this place says).
+        let existing = store.read(cx).first_with_target(&candidate.profile).cloned().or_else(|| {
+            let saved = store.read(cx).profiles().iter();
+            let mut alike = saved.filter(|p| found::same_but_for_the_way(p, &candidate.profile));
+            let one = alike.next()?.clone();
+            alike.next().is_none().then_some(one)
+        });
         let id = match existing {
             // The user's own: "Already saved · also in SQL Developer".
             Some(mut p) if p.origin.is_none() => {
@@ -1515,6 +1529,67 @@ mod tests {
         });
     }
 
+    /// The first scan after an update adds nothing to connections saved when
+    /// the key held no way; another bastion's private address is added.
+    #[gpui_kit::test]
+    fn a_scan_after_the_way_counted_adds_nothing_twice(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let one = |database: &str, jumps: &[&str], tunnel: Option<&str>, user: &str| {
+            let mut c = candidate("10.0.0.5");
+            c.profile.database = database.into();
+            c.profile.ssh = tunnel.map(|host| {
+                let mut ssh = jnana_db::SshTunnel::new(host, user);
+                ssh.jumps = jumps
+                    .iter()
+                    .map(|j| jnana_db::SshHop {
+                        host: (*j).into(),
+                        port: 22,
+                        port_given: None,
+                        user: user.into(),
+                        auth: jnana_db::SshAuth::Agent,
+                        secret: String::new(),
+                    })
+                    .collect();
+                ssh
+            });
+            c.key = found::key(&c.profile);
+            c
+        };
+        let saved = [
+            one("direct", &[], None, ""),
+            one("one-hop", &[], Some("gate.example.net"), "ops"),
+            one("two-hops", &["jump.example.net"], Some("gate.example.net"), "ops"),
+            one("alias", &[], Some("gate.example.net"), "ops"),
+            one("user", &[], Some("gate.example.net"), "ann"),
+        ];
+        cx.update(|cx| {
+            for c in &saved {
+                store.update(cx, |s, cx| s.save(c.profile.clone(), cx));
+            }
+        });
+        let count = |cx: &mut TestAppContext| cx.update(|cx| store.read(cx).profiles().len());
+        let found = [
+            one("direct", &[], None, ""),
+            one("one-hop", &[], Some("gate.example.net"), "ops"),
+            one("two-hops", &["jump.example.net"], Some("gate.example.net"), "ops"),
+            // An alias brings the config's jump; a full name doesn't.
+            one("alias", &["jump.example.net"], Some("gate.example.net"), "ops"),
+            one("user", &[], Some("gate.example.net"), "ubuntu"),
+        ];
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                for c in found {
+                    d.apply(ScanEvent::Found(c), cx);
+                }
+            })
+        });
+        assert_eq!(count(cx), saved.len());
+        let elsewhere = one("one-hop", &[], Some("other-gate.example.net"), "ops");
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(elsewhere), cx)));
+        assert_eq!(count(cx), saved.len() + 1, "two bastions stay two");
+    }
+
     struct Blank;
 
     impl gpui_kit::Render for Blank {
@@ -1779,6 +1854,18 @@ mod tests {
         let state = load_state(&dir);
         assert!(state.no_shell_history && !state.no_project_folders && state.dbeaver_unread);
         assert!(state.brought.contains("postgres://a@localhost:5432/shop"));
+        // Noted by a version whose key held no way there: still brought.
+        let mut tunnelled = candidate("10.0.0.5").profile;
+        tunnelled.ssh = Some(jnana_db::SshTunnel::new("bastion.example.net", "ops"));
+        let old = found::older_keys(&tunnelled)[1].clone();
+        assert!(!old.contains("?via=") && found::key(&tunnelled).contains("?via="), "{old}");
+        cx.update(|cx| {
+            discovery.update(cx, |d, _| {
+                assert!(!d.was_brought(&tunnelled));
+                d.mark_brought(old.clone());
+                assert!(d.was_brought(&tunnelled));
+            })
+        });
         // Read the next time: the doors go away.
         cx.update(|cx| {
             discovery.update(cx, |d, cx| {

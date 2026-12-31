@@ -773,12 +773,11 @@ pub(crate) fn identity(ssh: &SshTunnel, home: Option<&std::path::Path>) -> (Stri
     (address.host, address.port)
 }
 
-/// Every host on the way there, as `user@host:port` in order: what makes two
+/// Every host on the way there, as `host:port` in order: what makes two
 /// tunnels two ways to two places, though the address at the far end reads the
 /// same.
 pub(crate) fn way(ssh: &SshTunnel, home: Option<&std::path::Path>) -> String {
-    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-    route::way(ssh, &config_kept(home), &user).join(",")
+    route::way(ssh, &config_kept(home)).join(",")
 }
 
 /// The SSH config of `home`, read at most every [`CONFIG_KEPT`].

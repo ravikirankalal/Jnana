@@ -384,9 +384,9 @@ pub struct AlsoIn {
 ///
 /// The tunnel host is what `~/.ssh/config` makes of it, so that an alias and
 /// the full name are one; its port is part of it when it isn't 22.
-/// - Behind a tunnel, the whole way is part of it (every hop's user, host and
-///   port, `?via=…`): a private address behind one jump host is another server
-///   behind another.
+/// - Behind a tunnel, the whole way is part of it (every hop's host and port,
+///   `?via=…`): a private address behind one jump host is another server
+///   behind another. Who signs in to a hop is not.
 pub fn key(p: &ConnectionProfile) -> String {
     key_in(p, dirs::home_dir().as_deref())
 }
@@ -396,9 +396,40 @@ pub(crate) fn key_in(p: &ConnectionProfile, home: Option<&std::path::Path>) -> S
     key_with(p, home, true, true)
 }
 
-/// [`key_in`] as older versions formed it, without the way (`way`) or also
-/// without the tunnel's port (`tunnel_port`): a found connection deleted then
-/// is remembered by that.
+/// `key` without the way there. What is remembered of a target (deleted,
+/// scripts brought) goes by this: an edit of `~/.ssh/config`, a new ProxyJump,
+/// must not bring it back.
+pub fn without_way(key: &str) -> &str {
+    key.split("?via=").next().unwrap_or(key)
+}
+
+/// Whether `a` and `b` are one target but for the way to the same last host:
+/// what an older version's key called one.
+pub fn same_but_for_the_way(a: &ConnectionProfile, b: &ConnectionProfile) -> bool {
+    let home = dirs::home_dir();
+    let old = |p: &ConnectionProfile| key_with(p, home.as_deref(), true, false);
+    let last = |ssh: &crate::SshTunnel| {
+        let (host, port) = crate::ssh::identity(ssh, home.as_deref());
+        (host.to_ascii_lowercase(), port)
+    };
+    match (&a.ssh, &b.ssh) {
+        (Some(x), Some(y)) => last(x) == last(y) && old(a) == old(b),
+        _ => false,
+    }
+}
+
+/// The forms older versions gave [`key`]: what was remembered by one of them
+/// (a deleted connection, scripts already brought) still counts.
+pub fn older_keys(p: &ConnectionProfile) -> [String; 2] {
+    older_keys_in(p, dirs::home_dir().as_deref())
+}
+
+pub(crate) fn older_keys_in(p: &ConnectionProfile, home: Option<&std::path::Path>) -> [String; 2] {
+    [false, true].map(|tunnel_port| key_with(p, home, tunnel_port, false))
+}
+
+/// [`key_in`], or as older versions formed it: without the way (`way`) or also
+/// without the tunnel's port (`tunnel_port`).
 pub(crate) fn key_with(p: &ConnectionProfile, home: Option<&std::path::Path>, tunnel_port: bool, way: bool) -> String {
     KEYS_BUILT.with(|n| n.set(n.get() + 1));
     let loopback = |h: &str| matches!(h, "" | "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal") || h.starts_with("127.");

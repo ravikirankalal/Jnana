@@ -8,7 +8,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 
 use super::readers::{self, Hit, Kind, Read, Reader};
-use super::{Candidate, Origin, ScanEvent, ScanOptions, key_in, key_with};
+use super::{Candidate, Origin, ScanEvent, ScanOptions, key_in, older_keys_in, without_way};
 use crate::{Engine, Environment};
 
 /// Places read at the same time.
@@ -154,6 +154,7 @@ pub(crate) struct Merge {
 
 impl Merge {
     pub(crate) fn new(forgotten: HashSet<String>, home: Option<std::path::PathBuf>) -> Self {
+        let forgotten = forgotten.iter().map(|k| without_way(k).to_string()).collect();
         Self { by_key: HashMap::new(), forgotten, home }
     }
 
@@ -170,12 +171,13 @@ impl Merge {
             p.name = p.suggested_name();
         }
         let mut k = key_in(&p, self.home.as_deref());
-        // Deleted when the key had no way, or no tunnel port: still deleted.
-        let before = [false, true].map(|tunnel_port| key_with(&p, self.home.as_deref(), tunnel_port, false));
+        // Deletions go without the way, and may be from before the tunnel's
+        // port was part of it.
+        let before = older_keys_in(&p, self.home.as_deref());
         if weak && let Some(existing) = self.by_key.values().find(|c| same_server(c, p.engine, p.port)) {
             k = existing.key.clone();
         }
-        if self.forgotten.contains(&k) || before.iter().any(|k| self.forgotten.contains(k)) {
+        if self.forgotten.contains(without_way(&k)) || before.iter().any(|k| self.forgotten.contains(k)) {
             return None;
         }
         let c = self.by_key.entry(k.clone()).or_insert_with(|| Candidate {

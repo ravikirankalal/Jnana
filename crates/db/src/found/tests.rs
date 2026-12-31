@@ -145,7 +145,7 @@ fn same_target_ssh_tns_and_what_does_not_count() {
 }
 
 /// A private address behind one jump host is another server behind another:
-/// every hop's host, port and user is part of the target.
+/// every hop's host and port is part of the target, who signs in is not.
 #[test]
 fn the_way_there_is_part_of_the_target() {
     let through = |jump: &str, port: u16, user: &str, last: &str| {
@@ -158,16 +158,30 @@ fn the_way_there_is_part_of_the_target() {
     };
     let one = through("jump-a.example.net", 22, "ann", "ops");
     assert!(same_target(&one, &through("JUMP-A.example.net", 22, "ann", "ops")));
-    for other in [
-        through("jump-b.example.net", 22, "ann", "ops"),
-        through("jump-a.example.net", 2222, "ann", "ops"),
-        through("jump-a.example.net", 22, "bob", "ops"),
-        through("jump-a.example.net", 22, "ann", "root"),
-    ] {
+    // ops and root on one bastion are one.
+    assert!(same_target(&one, &through("jump-a.example.net", 22, "bob", "root")));
+    for other in [through("jump-b.example.net", 22, "ann", "ops"), through("jump-a.example.net", 2222, "ann", "ops")] {
         assert!(!same_target(&one, &other), "{}", key(&other));
     }
     let direct = at(Engine::Postgres, "10.0.0.5", "jnana", "shop");
     assert!(!same_target(&one, &direct), "through a jump host isn't directly");
+}
+
+/// A ProxyCommand may hold a secret: only the program's name and the host it
+/// reaches are part of the way.
+#[test]
+fn a_programs_arguments_are_no_part_of_the_way() {
+    let way = |command: &str, host: &str| {
+        let home = Home::new("way-program");
+        home.write(".ssh/config", &format!("Host gate\n  HostName {host}\n  ProxyCommand {command}\n"));
+        let mut p = at(Engine::Postgres, "10.0.0.5", "jnana", "shop");
+        p.ssh = Some(SshTunnel::new("gate", "ops"));
+        super::key_in(&p, Some(&home.0))
+    };
+    let one = way("/usr/bin/sshpass -p first ssh -W %h:%p hop", "gate.example.net");
+    assert_eq!(one, way("sshpass -p second ssh -W %h:%p hop", "gate.example.net"));
+    assert_ne!(one, way("sshpass -p first ssh -W %h:%p hop", "other.example.net"));
+    assert_ne!(one, way("connect-proxy %h %p", "gate.example.net"));
 }
 
 #[test]
@@ -348,6 +362,38 @@ fn merging_by_key_keeps_every_source_and_the_first_password() {
     // Forgotten keys never come back.
     let mut m = Merge::new([c.key.clone()].into_iter().collect(), None);
     assert!(m.add(pg_hit("pg", "x"), false).is_none());
+}
+
+/// Older versions remembered a deleted connection by a key without the way
+/// there (and, older still, without the tunnel's port): it stays deleted.
+#[test]
+fn a_tunnelled_connection_deleted_before_the_way_counted_stays_deleted() {
+    let hit = |host: &str, tunnel: &str, port: u16| {
+        let mut p = at(Engine::Postgres, host, "jnana", "shop");
+        let mut ssh = SshTunnel::new(tunnel, "ops");
+        ssh.port = port;
+        p.ssh = Some(ssh);
+        util::hit("dbeaver", "DBeaver", None, p)
+    };
+    let remembered = [
+        // A private address: the key never named the tunnel.
+        "postgres://jnana@10.0.0.5:5432/shop",
+        // The tunnel host's own loopback, with its port and before the port.
+        "postgres://jnana@gate.example.net:2222~ssh:5432/shop",
+        "postgres://jnana@old.example.net~ssh:5432/shop",
+    ];
+    let mut m = Merge::new(remembered.iter().map(|k| k.to_string()).collect(), None);
+    assert!(m.add(hit("10.0.0.5", "gate.example.net", 22), false).is_none());
+    assert!(m.add(hit("localhost", "gate.example.net", 2222), false).is_none());
+    assert!(m.add(hit("localhost", "old.example.net", 2200), false).is_none());
+    assert!(m.add(hit("10.0.0.6", "gate.example.net", 22), false).is_some(), "another server is found");
+    // Deleted from now on: it stays deleted though the way reads differently
+    // (~/.ssh/config gained a ProxyJump).
+    let gone = m.add(hit("10.0.0.7", "a.example.net", 22), false).expect("found").key;
+    assert!(gone.contains("?via="), "{gone}");
+    let mut m = Merge::new([gone].into_iter().collect(), None);
+    assert!(m.add(hit("10.0.0.7", "a.example.net", 22), false).is_none());
+    assert!(m.add(hit("10.0.0.7", "b.example.net", 22), false).is_none());
 }
 
 // ---------------------------------------------------------------------------

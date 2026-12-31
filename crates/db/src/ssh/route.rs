@@ -196,51 +196,42 @@ pub(super) fn address(hop: &SshHop, config: &SshConfig) -> (Address, HostConfig)
     (Address { typed, host, port, alias }, found)
 }
 
-/// Who signs in to `hop`: a saved sign-in without a user went as this
-/// computer's.
-fn user_of(hop: &SshHop, found: &HostConfig, alias: bool, os_user: &str) -> String {
-    match (&hop.user, &found.user) {
-        (typed, _) if !typed.is_empty() => typed.clone(),
-        (_, Some(user)) if alias || hop.port_given.is_some() => user.clone(),
-        _ => os_user.to_string(),
-    }
-}
-
-/// Every host on the way `ssh` takes, in order, as `user@host:port` the way
-/// the config makes each, its own jumps included; a first host reached
-/// through a program says which. What tells one way from another: nothing is
+/// Every host on the way `ssh` takes, in order, as the `host:port` the config
+/// makes of each, its own jumps included; a first host reached through a
+/// program says which. Which servers, not who signs in to them. Nothing is
 /// read but the config.
-pub(super) fn way(ssh: &SshTunnel, config: &SshConfig, os_user: &str) -> Vec<String> {
+pub(super) fn way(ssh: &SshTunnel, config: &SshConfig) -> Vec<String> {
     let mut out = Vec::new();
     for (at, hop) in ssh.hops().iter().enumerate() {
         if at == 0 {
-            lead_way(hop, config, os_user, 0, &mut out);
+            lead_way(hop, config, 0, &mut out);
         } else {
-            out.push(stop(hop, config, os_user).0);
+            out.push(stop(hop, config).0);
         }
     }
     out
 }
 
 /// [`lead_to`] for [`way`].
-fn lead_way(hop: &SshHop, config: &SshConfig, os_user: &str, depth: usize, out: &mut Vec<String>) {
-    let (text, found) = stop(hop, config, os_user);
+fn lead_way(hop: &SshHop, config: &SshConfig, depth: usize, out: &mut Vec<String>) {
+    let (text, address, found) = stop(hop, config);
     match &found.proxy_jump {
         Some(jumps) if depth < MAX_JUMPS => {
             for (at, spec) in jumps.split(',').enumerate() {
                 let jump = parse_jump(spec.trim());
                 if at == 0 {
-                    lead_way(&jump, config, os_user, depth + 1, out);
+                    lead_way(&jump, config, depth + 1, out);
                 } else {
-                    out.push(stop(&jump, config, os_user).0);
+                    out.push(stop(&jump, config).0);
                 }
             }
         }
         _ => {
             if let Some(line) = &found.proxy_command {
-                // Not the command itself: it may hold a secret, and the way is
-                // written down.
-                let program = format!("{} {line}", hop.host.trim());
+                // The program's name and the host alone: the rest may hold a
+                // secret, and even a digest of one could be guessed from the
+                // disk.
+                let program = format!("{} {}", program_name(line), address.host.to_ascii_lowercase());
                 let digest = program.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
                 out.push(format!("program-{digest:016x}"));
             }
@@ -249,15 +240,27 @@ fn lead_way(hop: &SshHop, config: &SshConfig, os_user: &str, depth: usize, out: 
     out.push(text);
 }
 
-fn stop(hop: &SshHop, config: &SshConfig, os_user: &str) -> (String, HostConfig) {
-    let (Address { host, port, alias, .. }, found) = address(hop, config);
-    let user = user_of(hop, &found, alias, os_user);
-    (format!("{user}@{}", crate::connect::host_port(&host.to_ascii_lowercase(), port)), found)
+/// The program a command line runs, without its folder: past `exec` and the
+/// variables set for it.
+fn program_name(line: &str) -> &str {
+    let word = line.split_whitespace().find(|w| *w != "exec" && !w.contains('=')).unwrap_or_default();
+    let word = word.trim_matches(['"', '\'']);
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+fn stop(hop: &SshHop, config: &SshConfig) -> (String, Address, HostConfig) {
+    let (address, found) = address(hop, config);
+    (crate::connect::host_port(&address.host.to_ascii_lowercase(), address.port), address, found)
 }
 
 fn resolve(hop: &SshHop, declared: usize, added: bool, config: &SshConfig, env: &Env) -> (Hop, HostConfig) {
     let (Address { typed, host, port, alias }, found) = address(hop, config);
-    let user = user_of(hop, &found, alias, &env.user);
+    // Likewise the user: a saved sign-in without one went as this computer's.
+    let user = match (&hop.user, &found.user) {
+        (typed, _) if !typed.is_empty() => typed.clone(),
+        (_, Some(user)) if alias || hop.port_given.is_some() => user.clone(),
+        _ => env.user.clone(),
+    };
     let home = env.home.clone().unwrap_or_default();
     let known_as = found.host_key_alias.clone().unwrap_or_else(|| host.clone());
     let known_port = if found.host_key_alias.is_some() { 22 } else { port };
