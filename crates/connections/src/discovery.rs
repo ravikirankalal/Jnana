@@ -506,7 +506,12 @@ impl Discovery {
             self.copied.remove(&id);
             self.brought.insert(id.to_string());
             self.brought_unsaved = true;
-            self.write_notes(cx);
+            if self.bringing.is_empty() {
+                // The last under way, so the whole run's end.
+                self.write_notes(cx);
+            } else {
+                self.write_notes_soon(cx);
+            }
         }
     }
 
@@ -517,12 +522,17 @@ impl Discovery {
         self.copied.get(&id).cloned().unwrap_or_default()
     }
 
-    /// Notes that `scripts` are in for `id` ([`Self::copied`]). Scripts land
-    /// by the hundred: written together, about once a [`BATCH`], and when the
-    /// connection's bringing ends.
+    /// Notes that `scripts` are in for `id` ([`Self::copied`]). Scripts and
+    /// connections come by the hundred: their notes are written together,
+    /// about once a [`BATCH`], and at once when the last bringing ends.
     pub fn note_copied(&mut self, id: Uuid, scripts: Vec<String>, cx: &mut Context<Self>) {
         self.copied.entry(id).or_default().extend(scripts);
         self.brought_unsaved = true;
+        self.write_notes_soon(cx);
+    }
+
+    /// [`Self::write_notes`] in a [`BATCH`], unless a write is coming.
+    fn write_notes_soon(&mut self, cx: &mut Context<Self>) {
         if self.notes.is_none() {
             self.notes = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(BATCH).await;
@@ -553,7 +563,7 @@ impl Discovery {
             place.note = Some(format!("{missed} {scripts} couldn’t be brought: Import from DBeaver… brings them"));
         }
         self.brought_unsaved = true;
-        self.write_notes(cx);
+        self.write_notes_soon(cx);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
     }
@@ -2779,17 +2789,24 @@ mod tests {
         cx.executor().advance_clock(BATCH);
         cx.run_until_parked();
         assert_eq!(load_state(&dir).copied.get(&id).map(|c| c.len()), Some(2), "kept for after a quit");
+        let other = Uuid::new_v4();
         cx.update(|cx| {
             discovery.update(cx, |d, cx| {
+                d.under_way(other);
                 d.brought_done(id, true, cx);
                 assert!(!d.claim_bringing(id, cx), "noted, not brought at every scan");
                 assert!(d.copied(id).is_empty());
             })
         });
-        // And at once when the bringing ends.
+        // With another still under way it waits to be written with what
+        // comes; the last one's end writes at once.
+        cx.run_until_parked();
+        assert!(!load_state(&dir).brought.contains(&id.to_string()));
+        cx.update(|cx| discovery.update(cx, |d, cx| d.brought_done(other, true, cx)));
         cx.run_until_parked();
         let state = load_state(&dir);
-        assert!(state.copied.is_empty() && state.brought.contains(&id.to_string()));
+        assert!(state.copied.is_empty());
+        assert!([id, other].iter().all(|id| state.brought.contains(&id.to_string())));
     }
 
     /// The test's scripts folders, and how often one was asked for.
