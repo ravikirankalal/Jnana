@@ -197,6 +197,7 @@ pub fn ask_password(id: Uuid, window: &mut Window, cx: &mut App, then: impl FnOn
 
 fn ask(id: Uuid, window: &mut Window, cx: &mut App, then: Then, closed: Option<Box<dyn FnOnce(&mut App)>>) {
     let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+    ProfileStore::global(cx).update(cx, |s, _| s.take_up(id));
     if refused_by_tunnel(id, cx) {
         match ssh_way(id, cx) {
             // No box that couldn't help, and nothing is sent.

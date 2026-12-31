@@ -176,6 +176,53 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_under_the
     forget(cx, &[other]);
 }
 
+/// A found entry whose password box is open when the scan ends is not taken
+/// into another: what is typed is saved to it and connects it.
+#[gpui_kit::test]
+fn an_open_password_box_keeps_a_found_entry(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    // A private address from a .pgpass line, then the same through a tunnel.
+    let mut line = found("boxed", 5432);
+    line.profile.host = "10.255.255.1".into();
+    line.profile.database = "boxed".into();
+    line.key = jnana_db::found::key(&line.profile);
+    let id = line.profile.id;
+    let mut tunnel = found("boxed", 5432);
+    tunnel.profile.host = line.profile.host.clone();
+    tunnel.profile.database = "boxed".into();
+    tunnel.profile.ssh = Some(jnana_db::SshTunnel::new("gate.example.net", "ops"));
+    tunnel.sources = vec![SourceRef { place: "env", label: ".env".into(), detail: None, has_password: false }];
+    tunnel.key = jnana_db::found::key(&tunnel.profile);
+    cx.update(|cx| {
+        Discovery::global(cx).update(cx, |d, cx| {
+            d.hold_sign_ins(true);
+            d.begin_simulated(cx);
+            d.apply(ScanEvent::Found(line), cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.act(cx, |window, cx| jnana_connections::password_prompt::enter_password(id, window, cx));
+    cx.update(|cx| {
+        Discovery::global(cx).update(cx, |d, cx| {
+            d.apply(ScanEvent::Found(tunnel), cx);
+            d.apply(ScanEvent::Finished, cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.type_text(cx, "typed");
+    ui.press(cx, "enter");
+    let boxed: Vec<Uuid> = cx.update(|cx| {
+        let p = ProfileStore::global(cx).read(cx).profile(id).cloned().expect("still there");
+        assert_eq!(p.password, "typed");
+        let status = ConnectionRegistry::global(cx).read(cx).status(id);
+        assert!(status != jnana_connections::ConnStatus::Idle, "it connects: {status:?}");
+        ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.database == "boxed").map(|p| p.id).collect()
+    });
+    assert_eq!(boxed.len(), 2, "the tunnelled one is added beside it");
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.cancel_connect(id, cx)));
+    forget(cx, &boxed);
+}
+
 /// The user's report: keys on the first page were slow with many
 /// connections. The panel beside it is not built again for them.
 #[gpui_kit::test]

@@ -148,6 +148,25 @@ impl ProfileStore {
         Some(undo)
     }
 
+    /// An entry a scan added, and nobody took up, goes into `into`: told as a
+    /// merge, so that its id leads there from now on (an agent that has just
+    /// read it). No Undo: the scan adds it again if the places still say so.
+    pub(crate) fn moved_into(&mut self, id: Uuid, into: Uuid, cx: &mut Context<Self>) {
+        if id == into || self.profile(id).is_none() {
+            return;
+        }
+        self.links.add_merged(id, into);
+        self.save_links();
+        self.profiles.retain(|p| p.id != id);
+        self.forget_secrets.push(id);
+        self.told.removed.insert(id);
+        self.sync_groups();
+        self.persist(cx);
+        cx.emit(ProfileEvent::Merged { kept: into, dropped: id });
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
     /// The Undo kept for the newest merge into `kept` this run.
     pub fn undo_for(&self, kept: Uuid) -> Option<&MergeUndo> {
         self.undos.iter().rev().find(|u| u.kept() == kept)

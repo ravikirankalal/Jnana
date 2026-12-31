@@ -107,6 +107,9 @@ pub struct ProfileStore {
     store_error: Option<SharedString>,
     /// What the profiles deleted this run were called.
     deleted: Vec<(Uuid, String)>,
+    /// Connections the person has had a password box or a form of open this
+    /// run ([`Self::take_up`]).
+    in_hand: HashSet<Uuid>,
     /// Passwords typed for this run only (the sign-in prompt with "Save it
     /// in the keychain" unticked): used, never written.
     session_passwords: HashSet<Uuid>,
@@ -287,6 +290,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         store_error: None,
         told: Default::default(),
         deleted: Vec::new(),
+        in_hand: HashSet::new(),
         groups,
         folded,
         groups_written: None,
@@ -742,6 +746,18 @@ impl ProfileStore {
     pub fn delete_by_user(&mut self, id: Uuid, keep_scratch: bool, cx: &mut Context<Self>) {
         self.delete(id, cx);
         cx.emit(ProfileEvent::Deleted { id, keep_scratch });
+    }
+
+    /// Notes that the person has connection `id` in hand (its password box,
+    /// its form): a scan no longer takes it into another, so what they type
+    /// stays with what they see.
+    pub(crate) fn take_up(&mut self, id: Uuid) {
+        self.in_hand.insert(id);
+    }
+
+    /// Whether [`Self::take_up`] was said of `id` this run.
+    pub(crate) fn taken_up(&self, id: Uuid) -> bool {
+        self.in_hand.contains(&id)
     }
 
     /// What the profile `id`, deleted this run, was called.

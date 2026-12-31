@@ -55,7 +55,8 @@ fn candidate_of(p: &ConnectionProfile) -> Option<Candidate> {
 }
 
 /// Whether the person has left `now`, added `as_added`, alone: not edited,
-/// opened or connected. (What a sign-in noted on it is not theirs.)
+/// opened or connected (nor in hand, `ProfileStore::taken_up`). What a
+/// sign-in noted on it is not theirs.
 fn untouched(now: &ConnectionProfile, as_added: &ConnectionProfile, cx: &App) -> bool {
     let mut same = now.clone();
     same.origin = as_added.origin.clone();
@@ -953,7 +954,10 @@ impl Discovery {
         let added = std::mem::take(&mut self.added);
         let provisional: Vec<(Uuid, u8)> = added
             .iter()
-            .filter(|(id, as_added)| store.read(cx).profile(**id).is_some_and(|now| untouched(now, as_added, cx)))
+            .filter(|(id, as_added)| {
+                let saved = store.read(cx);
+                !saved.taken_up(**id) && saved.profile(**id).is_some_and(|now| untouched(now, as_added, cx))
+            })
             .map(|(id, as_added)| (*id, found::way_rank(as_added)))
             .collect();
         for rank in [2, 1, 0] {
@@ -997,7 +1001,7 @@ impl Discovery {
     /// `into`: its places go along, no password does.
     fn absorb(&mut self, id: Uuid, mut entry: Candidate, into: ConnectionProfile, cx: &mut Context<Self>) {
         entry.profile.password.clear();
-        ProfileStore::global(cx).update(cx, |s, cx| s.take_back(id, cx));
+        ProfileStore::global(cx).update(cx, |s, cx| s.moved_into(id, into.id, cx));
         self.arrived.remove(&id);
         self.touched.remove(&id);
         self.fresh.remove(&id);
@@ -1882,9 +1886,12 @@ mod tests {
                 cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Found(c.clone()), cx)));
             }
             assert!(announced.borrow().is_empty(), "nothing before the end");
+            let shown: Vec<Uuid> = cx.update(|cx| store.read(cx).profiles().iter().map(|p| p.id).collect());
             cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
             assert_eq!(kept(cx), [(true, String::new(), "dbeaver,pgpass".to_string())]);
             let there: Vec<Uuid> = cx.update(|cx| store.read(cx).profiles().iter().map(|p| p.id).collect());
+            // An id read before the end still leads to what stays.
+            cx.update(|cx| assert!(shown.iter().all(|id| store.read(cx).resolve(*id) == there[0])));
             assert_eq!(announced.take(), there, "the one taken away is never announced");
             cx.update(|cx| assert_eq!(discovery.read(cx).progress().found, 1));
             cx.update(|cx| {
