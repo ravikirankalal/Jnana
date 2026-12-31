@@ -271,6 +271,10 @@ impl RunState {
 /// answers the statement itself, however long it takes.
 pub(crate) const CANCEL_DELIVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// A server that took a cancel of the statement this long before a further
+/// Stop is not called out of reach.
+const TAKEN_LATELY: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// What tests watch on a test handle.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
@@ -926,6 +930,7 @@ impl RunCancel {
             return Ok(());
         }
         let person = !matches!(by, Some(CancelledBy::Agent(_) | CancelledBy::Jnana));
+        let pressed = std::time::Instant::now();
         // A task of its own: a silent server's answer is not cut off halfway.
         let on = session.clone();
         let mut request = crate::runtime().spawn(async move { on.cancel_running(run).await });
@@ -933,6 +938,12 @@ impl RunCancel {
             r = &mut request => Some(r.unwrap_or_else(|e| Err(CancelError::Failed(e.to_string())))),
             () = self.shared.ended(run) => return Ok(()),
             () = tokio::time::sleep(CANCEL_DELIVERY) => None,
+        };
+        // Behind other cancels in the queue, or while the lane opens anew: a
+        // server that took one of this statement just now is there.
+        let sent = match sent {
+            None if session.cancel_taken_lately(run, pressed, TAKEN_LATELY) => Some(Ok(())),
+            sent => sent,
         };
         match sent {
             Some(Ok(())) if !person => {}

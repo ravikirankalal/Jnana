@@ -186,6 +186,9 @@ impl UserSession {
             // It ended on the way there: the fetch loop has been told.
             Err(CancelError::NotRunning | CancelError::NotTaken(_)) if self.actor.is_running(run) && between_calls() => Ok(()),
             result => {
+                if result.is_ok() {
+                    *self.cancel_taken.lock() = Some((run, Instant::now()));
+                }
                 if result.is_ok() && self.engine() != Engine::Oracle {
                     self.send_again_while_running(run);
                 }
@@ -240,7 +243,17 @@ impl UserSession {
             }
         }
         let target = self.address.read().clone();
-        self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await
+        let result = self.shared.cancel_with(&target, &self.tracer, &still, &self.cancels).await;
+        if result.is_ok() {
+            *self.cancel_taken.lock() = Some((run, Instant::now()));
+        }
+        result
+    }
+
+    /// Whether the server took a cancel of `run` within `lately` before `at`,
+    /// or since: it is there, however many more wait their turn.
+    pub(crate) fn cancel_taken_lately(&self, run: session::RunId, at: Instant, lately: Duration) -> bool {
+        self.cancel_taken.lock().is_some_and(|(of, when)| of == run && when + lately >= at)
     }
 
     /// Has `run`'s fetch loop, where it has one (Oracle: PostgreSQL's and

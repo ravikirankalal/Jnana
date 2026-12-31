@@ -1220,14 +1220,14 @@ fn live_mysql_a_stopped_alter_claims_nothing_it_cannot_prove() {
     block_on(async {
         let conn = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
         let other = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
-        apply(&conn, "DROP TABLE IF EXISTS jnana_alter_a, jnana_alter_b").await;
-        apply(&conn, "CREATE TABLE jnana_alter_a (a int)").await;
+        apply(&conn, "DROP TABLE IF EXISTS jnana_stop_a, jnana_alter_b").await;
+        apply(&conn, "CREATE TABLE jnana_stop_a (a int)").await;
         apply(&conn, "CREATE TABLE jnana_alter_b (a int)").await;
         // Holds the metadata lock the ALTER waits for.
         one(&other, "START TRANSACTION", 10).await;
         one(&other, "SELECT * FROM jnana_alter_b", 10).await;
         one(&conn, "START TRANSACTION", 10).await;
-        one(&conn, "INSERT INTO jnana_alter_a VALUES (1)", 10).await;
+        one(&conn, "INSERT INTO jnana_stop_a VALUES (1)", 10).await;
         // It commits the open transaction by itself, so it asks first.
         let alter = "ALTER TABLE jnana_alter_b ADD c int";
         let Gated::NeedsConfirmation(asked) = gated(&conn, alter).await else { panic!("the ALTER asks first") };
@@ -1240,10 +1240,10 @@ fn live_mysql_a_stopped_alter_claims_nothing_it_cannot_prove() {
         assert!(!said.contains("were committed") && !said.contains("rolled"), "{said}");
         assert!(!conn.in_transaction());
         commit_open(&other).await;
-        let r = one(&other, "SELECT count(*) FROM jnana_alter_a", 10).await;
+        let r = one(&other, "SELECT count(*) FROM jnana_stop_a", 10).await;
         assert_eq!(rows(&r).cell(0, 0), Some("1"));
         commit_open(&other).await;
-        apply(&conn, "DROP TABLE jnana_alter_a, jnana_alter_b").await;
+        apply(&conn, "DROP TABLE jnana_stop_a, jnana_alter_b").await;
         step("close", conn.close()).await;
         step("close", other.close()).await;
     });

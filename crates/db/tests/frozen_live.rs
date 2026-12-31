@@ -32,6 +32,9 @@ struct Ice {
     on: Mutex<Option<&'static str>>,
     /// Freezes once a chunk of the server's holding this has been passed on.
     after: Mutex<Option<&'static str>>,
+    /// Slow, not frozen: the control session's messages take a second, and a
+    /// cancelled statement's answer ten.
+    slow: AtomicBool,
 }
 
 impl Ice {
@@ -47,9 +50,21 @@ impl Ice {
 
 async fn pass(mut from: tokio::net::tcp::OwnedReadHalf, mut to: tokio::net::tcp::OwnedWriteHalf, ice: Arc<Ice>, client: bool) {
     let mut buf = vec![0u8; 16 * 1024];
+    // The control session, known from its first cancel: its later messages
+    // carry no statement's text.
+    let mut lane = false;
     while let Ok(n) = from.read(&mut buf).await {
         if n == 0 {
             break;
+        }
+        if ice.slow.load(Ordering::SeqCst) {
+            let holds = |w: &str| buf[..n].windows(w.len()).any(|c| c == w.as_bytes());
+            lane |= client && holds("pg_cancel_backend");
+            if lane {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            } else if !client && holds("canceling statement") {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
         }
         let needle = *ice.on.lock();
         if client && needle.is_some_and(|w| buf[..n].windows(w.len()).any(|c| c == w.as_bytes())) {
@@ -697,6 +712,48 @@ fn an_agents_stop_after_the_persons_first_keeps_the_change() {
         ice.thaw();
         drop(handle);
         within(30, "close", conn.close()).await;
+    });
+}
+
+/// A slow server is no silent one: presses that queue behind each other on
+/// the control session neither close the connection nor offer to.
+#[test]
+fn further_stops_on_a_slow_server_close_nothing() {
+    run(async {
+        for change in [false, true] {
+            let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
+            p.keep_alive = None;
+            let conn = open(p).await;
+            let s1 = if change { with_a_change(&conn).await } else { held(&conn).await };
+            ice.slow.store(true, Ordering::SeqCst);
+            let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut presses = Vec::new();
+            let pressing = async {
+                tokio::pin!(done);
+                loop {
+                    let canceller = handle.canceller();
+                    presses.push(tokio::spawn(async move { canceller.cancel_by(jnana_db::CancelledBy::User).await }));
+                    tokio::select! {
+                        _ = &mut done => break,
+                        () = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    }
+                }
+            };
+            within(40, "the run ends", pressing).await;
+            for press in presses {
+                let answered = within(15, "a press", press).await.expect("the task");
+                assert!(
+                    !matches!(answered, Err(jnana_db::CancelError::Unreached { .. } | jnana_db::CancelError::Refused { .. })),
+                    "change {change}: {answered:?}"
+                );
+            }
+            assert_eq!(s1.snapshot().link, jnana_db::Link::Connected, "change {change}");
+            assert_eq!(s1.snapshot().txn.is_some(), change, "the change is as it was");
+            ice.slow.store(false, Ordering::SeqCst);
+            drop(handle);
+            within(40, "close", conn.close()).await;
+        }
     });
 }
 

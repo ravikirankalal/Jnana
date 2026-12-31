@@ -187,6 +187,8 @@ pub struct UserSession {
     last_sent: parking_lot::Mutex<(Arc<str>, bool, Instant)>,
     /// The run whose cancel is being sent again.
     resending: parking_lot::Mutex<Option<session::RunId>>,
+    /// When the server last took a cancel, and of which run.
+    cancel_taken: parking_lot::Mutex<Option<(session::RunId, Instant)>>,
     /// MySQL: autocommit is off on the session as Jnana set it up for
     /// Confirm commits (at connect, or since [`Self::follow_confirm_commits`]).
     confirm_applied: AtomicBool,
@@ -353,6 +355,7 @@ impl UserSession {
             writing: AtomicBool::new(false),
             last_sent: parking_lot::Mutex::new(("".into(), false, Instant::now())),
             resending: Default::default(),
+            cancel_taken: Default::default(),
             confirm_applied: AtomicBool::new(shared_confirm_off),
             manual_commit: AtomicBool::new(false),
             output_enabled: AtomicBool::new(false),
