@@ -80,6 +80,11 @@ pub static RECONNECT: Limit = Limit::secs(0);
 /// about its arriving.
 pub static BREAK_ANSWER: Limit = Limit::secs(30);
 
+/// How long after the person was told what closing costs their next Stop may
+/// still close. Later the server may have recovered: that Stop is a first one
+/// again, with the cancel sent and the words said anew.
+pub static TOLD_STANDS: Limit = Limit::secs(30);
+
 /// One statement of a grid edit on Oracle, whose server stops none by
 /// itself, when the profile sets no statement timeout. It changes a row by
 /// its key, so an answer this late means a row another session holds locked,

@@ -248,6 +248,12 @@ impl RunState {
 
     /// A second Stop at `now`: a break for the statement on the server has
     /// gone unanswered long enough to stop waiting.
+    /// Whether what `run`'s person was last told about closing still stands
+    /// ([`crate::limits::TOLD_STANDS`]).
+    fn told_stands(&self, run: RunId) -> bool {
+        self.told_at.is_some_and(|(told, at)| told == run && at.elapsed() < crate::limits::TOLD_STANDS.get())
+    }
+
     pub(crate) fn second_stop(&mut self, now: std::time::Instant) -> bool {
         let Some((run, at)) = self.broke.filter(|(r, _)| self.running == Some(*r)) else { return false };
         let due = now >= at + crate::limits::BREAK_ANSWER.get();
@@ -376,7 +382,8 @@ impl RunShared {
     /// `confirmed`: the person was told what closing costs and pressed again,
     /// so no control session is waited for to open.
     async fn deliver_cancel(self: &Arc<Self>, session: &UserSession, run: RunId, confirmed: bool) -> Result<(), CancelError> {
-        if confirmed && !session.cancels_by_break() && session.lane_is_empty().await {
+        // Gone, or busy with a request nothing has answered: silent either way.
+        if confirmed && !session.cancels_by_break() && session.lane_has_session() != Some(true) {
             // The wait ends now, as for a cancel that didn't arrive.
             self.stop_by(run, std::time::Instant::now());
             return Ok(());
@@ -386,7 +393,7 @@ impl RunShared {
         let mut r = session.cancel_running(run).await;
         // The control session itself had died, unnoticed until now: that
         // says nothing of the server. It is opened anew and asked once more.
-        if matches!(r, Err(CancelError::Failed(_))) && session.engine() != crate::Engine::Oracle && session.lane_is_empty().await {
+        if matches!(r, Err(CancelError::Failed(_))) && session.engine() != crate::Engine::Oracle && session.lane_has_session() == Some(false) {
             self.stop_not_needed(run);
             if lane_open(session).await {
                 self.stop_by(run, std::time::Instant::now() + CANCEL_DELIVERY);
@@ -867,7 +874,7 @@ impl RunCancel {
             let again = {
                 let mut s = self.shared.state.lock();
                 let Some(run) = s.running else { return Err(CancelError::NotRunning) };
-                let again = s.told_cannot == Some(run);
+                let again = s.told_cannot == Some(run) && s.told_stands(run);
                 // An agent or Jnana hears it, and its Stop counts for
                 // nothing.
                 if person && !again {
@@ -904,7 +911,11 @@ impl RunCancel {
             crate::runtime().spawn(async move { on.cancel_running(run).await });
             // These words first, also where an earlier Stop was told that the
             // cancel hadn't arrived and it then did.
-            if self.shared.state.lock().told_unanswered != Some(run) {
+            let stands = {
+                let s = self.shared.state.lock();
+                s.told_unanswered == Some(run) && s.told_stands(run)
+            };
+            if !stands {
                 let mut s = self.shared.state.lock();
                 (s.told_unanswered, s.told_cannot) = (Some(run), Some(run));
                 s.told_at = Some((run, std::time::Instant::now()));
@@ -926,7 +937,10 @@ impl RunCancel {
         if let Some(run) = running
             && session.change_was_open()
         {
-            let told = self.shared.state.lock().told_cannot == Some(run);
+            let told = {
+                let s = self.shared.state.lock();
+                s.told_cannot == Some(run) && s.told_stands(run)
+            };
             let (Some(press), true) = (press, told) else {
                 return self.stop_keeping_change(&session, run, by, press.is_some_and(Press::repeats)).await;
             };
@@ -1083,7 +1097,7 @@ impl RunCancel {
                 // asked once more.
                 if matches!(answered, Some(Ok(Err(CancelError::Failed(_)))))
                     && session.engine() != crate::Engine::Oracle
-                    && session.lane_is_empty().await
+                    && session.lane_has_session() == Some(false)
                     && lane_open(session).await
                 {
                     let on = session.clone();
@@ -1118,7 +1132,7 @@ impl RunCancel {
         }
         {
             let mut s = self.shared.state.lock();
-            if s.told_cannot != Some(run) {
+            if s.told_cannot != Some(run) || !s.told_stands(run) {
                 s.told_cannot = Some(run);
                 s.told_at = Some((run, std::time::Instant::now()));
             }

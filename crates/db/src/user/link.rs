@@ -272,9 +272,10 @@ impl UserSession {
         crate::runtime().spawn(async move { shared.open_lane(&tracer).await }).await.unwrap_or(false)
     }
 
-    /// Whether the control session is gone (see [`control::ControlLane`]).
-    pub(crate) async fn lane_is_empty(&self) -> bool {
-        self.shared.control.is_empty().await
+    /// Whether the control session is there (see [`control::ControlLane`]);
+    /// `None`: busy with a request.
+    pub(crate) fn lane_has_session(&self) -> Option<bool> {
+        self.shared.control.has_session()
     }
 
     /// Whether the server took a cancel of `run` within `lately` before `at`,

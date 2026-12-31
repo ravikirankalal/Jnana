@@ -908,6 +908,32 @@ fn the_confirming_press_closes_without_waiting_for_a_control_session() {
     });
 }
 
+/// What was told about closing stands only so long: a press after that is a
+/// first one again, and closing wants the words anew.
+#[test]
+fn a_press_long_after_the_words_is_a_first_press_again() {
+    run(async {
+        let (ice, conn, s1, handle, done) = stuck_with_a_change().await;
+        limits::TOLD_STANDS.set(Duration::from_secs(3));
+        let stop = || handle.cancel_by(jnana_db::CancelledBy::User);
+        let unreached = |r: &Result<(), jnana_db::CancelError>| matches!(r, Err(jnana_db::CancelError::Unreached { .. }));
+        let first = within(10, "Stop", stop()).await;
+        assert!(unreached(&first), "{first:?}");
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let again = within(15, "a Stop long after", stop()).await;
+        assert!(unreached(&again), "told anew: {again:?}");
+        assert!(change_is_open(&s1), "nothing closed");
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        within(10, "the Stop after the words", stop()).await.expect("closes");
+        within(10, "the run ends", done).await.expect("ran");
+        assert!(!change_is_open(&s1));
+        limits::TOLD_STANDS.set(Duration::from_secs(30));
+        ice.thaw();
+        drop(handle);
+        within(30, "close", conn.close()).await;
+    });
+}
+
 /// A control session that had died unnoticed says nothing of the server: one
 /// press opens another, and the statement is cancelled with the connection
 /// kept.

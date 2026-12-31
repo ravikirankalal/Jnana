@@ -193,6 +193,23 @@ impl CancelUnavailable {
     }
 }
 
+/// The statement that cancels `target`, sent as text: its ids are numbers.
+pub(crate) fn cancel_sql(target: &Target, user: &str) -> Result<String, CancelError> {
+    Ok(match target {
+        // The driver reads 0 where the server gave no number for it.
+        Target::Pid(pid) if *pid <= 0 => {
+            return Err(CancelError::Failed("The server didn’t give this session’s process id as a number, so no cancel can be sent.".into()));
+        }
+        Target::Pid(pid) => format!("SELECT pg_cancel_backend({pid})"),
+        Target::Thread(id) => format!("KILL QUERY {id}"),
+        Target::OracleSidSerial(s, _) if s.is_empty() => {
+            return Err(CancelError::Unavailable(CancelUnavailable::SessionIdUnknown { user: user.to_string() }));
+        }
+        // Oracle 18c+; requires ALTER SYSTEM.
+        Target::OracleSidSerial(s, _) => crate::engine::oracle::cancel_statement(s),
+    })
+}
+
 /// Why this user's Stop can't reach the server.
 pub(crate) fn cannot(why: &CancelUnavailable) -> String {
     match why {
@@ -530,9 +547,10 @@ impl ControlLane {
         *self.path.write() = path;
     }
 
-    /// Whether the lane has no session: it failed, or was found dead.
-    pub(crate) async fn is_empty(&self) -> bool {
-        self.conn.lock().await.is_none()
+    /// Whether the lane has a session, without waiting for it: `None` while
+    /// a request that hasn't answered holds it.
+    pub(crate) fn has_session(&self) -> Option<bool> {
+        self.conn.try_lock().ok().map(|conn| conn.is_some())
     }
 
     /// Opens the lane's session anew where it has none: it failed, or its
@@ -587,16 +605,7 @@ impl ControlLane {
             CancelPath::Unavailable(u) if !matches!(u, CancelUnavailable::LaneFailed { .. }) => return Err(CancelError::Unavailable(u)),
             CancelPath::Unavailable(_) | CancelPath::ControlSession => {}
         }
-        let sql = match target {
-            Target::Pid(pid) => format!("SELECT pg_cancel_backend({pid})"),
-            Target::Thread(id) => format!("KILL QUERY {id}"),
-            Target::OracleSidSerial(s, _) if s.is_empty() => {
-                let user = to.profile.user.clone();
-                return Err(CancelError::Unavailable(CancelUnavailable::SessionIdUnknown { user }));
-            }
-            // Oracle 18c+; requires ALTER SYSTEM.
-            Target::OracleSidSerial(s, _) => crate::engine::oracle::cancel_statement(s),
-        };
+        let sql = cancel_sql(target, &to.profile.user)?;
         let reopened = self.ensure_open(to, tracer).await.map_err(CancelError::Unavailable)?;
         let mut sql = sql;
         let mut conn = self.conn.lock().await;
@@ -894,6 +903,14 @@ mod tests {
         assert!(shows_statement(ours, age + Duration::from_secs(2), ours, age));
         assert!(!shows_statement(ours, Duration::from_secs(90), ours, age), "started long before");
         assert!(shows_statement(ours, Duration::from_secs(1), ours, age), "ours was late there");
+    }
+
+    /// A session whose id the server gave as no number gets no cancel.
+    #[test]
+    fn a_pid_that_is_no_number_is_never_sent() {
+        assert_eq!(cancel_sql(&Target::Pid(42), "u"), Ok("SELECT pg_cancel_backend(42)".to_string()));
+        let none = cancel_sql(&Target::Pid(0), "u");
+        assert!(matches!(&none, Err(CancelError::Failed(words)) if words.contains("no cancel can be sent")), "{none:?}");
     }
 
     #[test]
