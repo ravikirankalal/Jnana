@@ -281,6 +281,9 @@ pub struct ConnectionRegistry {
     reconnect_errors: HashMap<Uuid, (String, jnana_db::Speaker)>,
     /// Whose words each failed connect's status carries.
     failed_by: HashMap<Uuid, jnana_db::Speaker>,
+    /// The hop of the tunnel the last failed connect stopped at
+    /// ([`Self::failed_hop`]).
+    failed_hop: HashMap<Uuid, usize>,
     /// The SSH tunnel's steps of each connect ([`Self::connect_steps`]).
     connect_steps: HashMap<Uuid, Vec<SshStep>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -339,6 +342,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             keychain_waits: Default::default(),
             reconnect_errors: HashMap::new(),
             failed_by: HashMap::new(),
+            failed_hop: HashMap::new(),
             connect_steps: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             silent_for_test: Default::default(),
@@ -405,6 +409,14 @@ pub fn init(cx: &mut App) {
             this.active = Some(id);
             this.connect(id, Asked::ByItself, cx);
         });
+    }
+}
+
+/// The hop a failed tunnel stopped at.
+fn refused_hop(error: &jnana_db::ConnectError) -> Option<usize> {
+    match error.kind {
+        jnana_db::ConnectErrorKind::TunnelFailed { hop } => Some(hop),
+        _ => None,
     }
 }
 
@@ -749,6 +761,19 @@ impl ConnectionRegistry {
     /// Whose words the failed connect of `id` ([`ConnStatus::Failed`]) carries.
     pub fn failed_by(&self, id: Uuid) -> jnana_db::Speaker {
         self.failed_by.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Which hop of its tunnel (jumps first) the last failed connect of `id`
+    /// stopped at, when the tunnel is what failed.
+    pub fn failed_hop(&self, id: Uuid) -> Option<usize> {
+        self.failed_hop.get(&id).copied()
+    }
+
+    fn note_hop(&mut self, id: Uuid, hop: Option<usize>) {
+        match hop {
+            Some(hop) => self.failed_hop.insert(id, hop),
+            None => self.failed_hop.remove(&id),
+        };
     }
 
     /// When `id` last failed to connect.
@@ -1149,6 +1174,17 @@ impl ConnectionRegistry {
     }
 
     pub fn connect(&mut self, id: Uuid, asked: Asked, cx: &mut Context<Self>) {
+        self.connect_leaving(id, asked, None, cx);
+    }
+
+    /// The person's connect after the tunnel refused `hop`'s saved password
+    /// or passphrase: that one is left out, so the card asks for it and only
+    /// what they type is sent. The refused one stays held back.
+    pub(crate) fn connect_asking(&mut self, id: Uuid, hop: usize, cx: &mut Context<Self>) {
+        self.connect_leaving(id, Asked::ByPerson, Some(hop), cx);
+    }
+
+    fn connect_leaving(&mut self, id: Uuid, asked: Asked, leave_out: Option<usize>, cx: &mut Context<Self>) {
         self.sync_profiles(cx);
         let Some(profile) = self.profile(id).cloned() else { return };
         if matches!(self.sessions.get(&id), Some(Session::Connecting)) {
@@ -1233,6 +1269,15 @@ impl ConnectionRegistry {
                                 .await;
                             cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.take_secrets(&mut profile, &fresh, cx)));
                         }
+                    }
+                    // After the reading above, which would bring it back.
+                    if let Some((ssh, hop)) = profile.ssh.as_mut().zip(leave_out) {
+                        match ssh.jumps.get_mut(hop) {
+                            Some(jump) => jump.secret.clear(),
+                            None => ssh.secret.clear(),
+                        }
+                    }
+                    if asked == Asked::ByPerson {
                         jnana_db::send_again(&profile);
                     }
                     let engine = profile.engine;
@@ -1288,6 +1333,7 @@ impl ConnectionRegistry {
                     Err(e) => {
                         let by = if ours { jnana_db::Speaker::Jnana } else { jnana_db::Speaker::of(&e) };
                         this.failed_by.insert(id, by);
+                        this.note_hop(id, e.downcast_ref::<jnana_db::ConnectError>().and_then(refused_hop));
                         Session::Failed(jnana_db::error::without_position(&format!("{e:#}")).into_owned())
                     }
                 };
@@ -1568,7 +1614,7 @@ impl ConnectionRegistry {
                 return Ok(());
             }
             let done = conn.reconnect_giving_up(&seen).await;
-            done.map_err(|e| (format!("{e:#}"), e.by))
+            done.map_err(|e| (format!("{e:#}"), e.by, refused_hop(&e)))
         };
         let fut = if asked == Asked::ByPerson { futures::future::Either::Left(on_tokio(cx, jnana_db::by_person(again))) } else { futures::future::Either::Right(on_tokio(cx, again)) };
         cx.spawn(async move |this, cx| {
@@ -1581,13 +1627,14 @@ impl ConnectionRegistry {
                 // A session that could not come back stays lost (Reconnect
                 // again); the connection fails only when none is left alive.
                 let any_alive = this.sessions(id).iter().any(|v| v.state.as_ref().is_some_and(|s| s.link == jnana_db::Link::Connected));
-                if let Err(e) = &result
+                if let Err((e, by, _)) = &result
                     && current
                 {
-                    this.reconnect_errors.insert(id, e.clone());
+                    this.reconnect_errors.insert(id, (e.clone(), *by));
                 }
-                let by = result.as_ref().err().map(|(_, by)| *by);
-                let result = result.map_err(|(e, _)| e);
+                let by = result.as_ref().err().map(|(_, by, _)| *by);
+                let hop = result.as_ref().err().and_then(|(_, _, hop)| *hop);
+                let result = result.map_err(|(e, _, _)| e);
                 // Whoever waits for this Reconnect hears that it ended, also
                 // where nothing changed.
                 if current {
@@ -1603,6 +1650,7 @@ impl ConnectionRegistry {
                     let with_txn = this.projection.remove(id);
                     this.failed_at.insert(id, std::time::SystemTime::now());
                     this.failed_by.insert(id, by.unwrap_or_default());
+                    this.note_hop(id, hop);
                     this.sessions.insert(id, Session::Failed(e));
                     cx.emit(RegistryEvent::StatusChanged(id));
                     cx.emit(RegistryEvent::SessionsChanged(id));

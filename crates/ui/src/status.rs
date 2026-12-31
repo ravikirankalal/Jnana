@@ -225,7 +225,7 @@ impl ConnWord {
     pub fn failed(error: &str) -> ConnWord {
         if is_not_answering(error) {
             ConnWord::NotAnswering { tried: None }
-        } else if is_refused_sign_in(error) {
+        } else if is_refused_sign_in(error) && !no_password_mends(error) {
             ConnWord::PasswordRefused
         } else {
             ConnWord::CantConnect(first_line(error).to_string())
@@ -299,6 +299,13 @@ pub fn is_not_answering(error: &str) -> bool {
     ["connection refused", "no answer", "no host named", "timed out", "unreachable", "can’t reach", "can't reach", "connection reset", "no route to host"]
         .iter()
         .any(|w| e.contains(w))
+}
+
+/// Whether a failed sign-in is one no password or passphrase mends (an SSH
+/// key the host refused): no surface then says "Password refused" or offers
+/// Enter password….
+pub fn no_password_mends(error: &str) -> bool {
+    matches!(jnana_db::ssh_reason(error), "Key refused" | "Too many keys tried" | "Sign-in not offered" | "Needs another step")
 }
 
 /// Whether a connect error says the server refused the sign-in (the

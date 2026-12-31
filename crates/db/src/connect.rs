@@ -828,7 +828,7 @@ async fn transport(
             {
                 let host = hops.get(*hop).map_or_else(|| ssh.host.clone(), |h| h.host.clone());
                 let (title, hint) = super::ssh::tunnel_trouble(msg, &host, None);
-                let e = ConnectError::new(stage.clone(), ConnectErrorKind::TunnelFailed { hop: 0 }, title, hint, msg.clone());
+                let e = ConnectError::new(stage.clone(), ConnectErrorKind::TunnelFailed { hop: *hop }, title, hint, msg.clone());
                 fail(stage.clone(), t, &e);
                 for step in &steps {
                     progress(step.clone(), StageState::Skipped);

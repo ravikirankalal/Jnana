@@ -123,6 +123,8 @@ pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal,
 pub use session::ManualClock;
 pub use refused::{send_again, was_refused};
 pub use ssh::{HopResult, ssh_reason, test_tunnel, test_tunnel_to};
+#[cfg(any(test, feature = "test-support"))]
+pub use ssh::fake_ssh;
 pub use ssh::{
     AllowedProgram, SshAnswer, SshAnswerError, SshAnswered, SshChangedKey, SshPrompt, SshQuestion, SshSecret, SshServer, SshStep,
     SshStepState, SshWaiting, allowed_programs, answer_ssh, by_person, dismiss_ssh, forget_program, ssh_changed_key, ssh_waiting,

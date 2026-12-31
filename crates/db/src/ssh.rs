@@ -5,12 +5,17 @@
 //! [`config`] (that file), [`known_hosts`] (host keys), [`auth`] (signing
 //! in), [`agent`] (the agent's keys and ssh's own), [`keys`] (key files),
 //! [`tokens`] (paths as the config writes them), [`reason`] (a failure in a
-//! few words), [`watched`] (seeing a server close while it isn't read).
+//! few words), [`watched`] (seeing a server close while it isn't read), and
+//! `fake` (a stand-in host for tests elsewhere).
 //! Not here: what the dialog shows of any of it (`jnana-connections`).
 
 mod agent;
 pub(crate) mod ask;
 mod auth;
+#[cfg(any(test, feature = "test-support"))]
+mod fake;
+#[cfg(any(test, feature = "test-support"))]
+pub use fake::fake_ssh;
 mod program;
 mod steps;
 mod trust;

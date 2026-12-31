@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 
 use crate::common::*;
 use gpui_kit::TestAppContext;
+use gpui_kit::component::WindowExt as _;
 use jnana::dialogs::{EditSection, edit_connection};
 use jnana_connections::{Asked, ConnStatus, ConnectionRegistry, ProfileStore, password_prompt};
+use jnana_db::{SshAuth, SshTunnel};
 use jnana_ui::status::ConnAction;
 use uuid::Uuid;
 
@@ -158,4 +160,91 @@ fn every_try_again_after_a_refusal_really_tries(cx: &mut TestAppContext) {
 
     by_itself(cx);
     assert_eq!(count(), before + 1, "and still nothing by itself");
+}
+
+/// Until the SSH card is up, and past the moment it ignores keys.
+fn card(ui: &Ui, cx: &mut TestAppContext) {
+    let started = Instant::now();
+    while !ui.look(cx, |w, _| shown(w, "ssh-card")) {
+        assert!(started.elapsed() < Duration::from_secs(15), "no SSH card");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+    }
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+/// A refused SSH password: Enter password… asks for it, and only what is
+/// typed reaches the SSH host.
+#[gpui_kit::test]
+fn enter_password_after_a_refused_ssh_password_asks_for_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (port, tried) = jnana_db::fake_ssh("right");
+    let mut p = profile().clone();
+    p.id = Uuid::new_v4();
+    p.name = "Shop Tunnelled".into();
+    p.password = "db".into();
+    p.tls_mode = jnana_db::TlsMode::Off;
+    let mut tunnel = SshTunnel::new("127.0.0.1", "ann");
+    tunnel.port = port;
+    tunnel.auth = SshAuth::Password;
+    tunnel.secret = "old".into();
+    p.ssh = Some(tunnel);
+    let id = p.id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    let passwords = || tried.lock().clone();
+    let ws = ui.workspace.clone();
+    ui.act(cx, |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    card(&ui, cx);
+    ui.click(cx, "ssh-card-other");
+    settle(cx, id);
+    assert_eq!(passwords(), ["old"]);
+
+    ui.click(cx, "explorer-enter-password");
+    card(&ui, cx);
+    assert_eq!(passwords(), ["old"], "nothing goes before it is typed");
+    ui.type_text(cx, "right");
+    ui.click(cx, "ssh-card-primary");
+    settle(cx, id);
+    assert_eq!(passwords(), ["old", "right"]);
+}
+
+/// A refused SSH key: no surface offers a password, and what still calls for
+/// one opens the SSH settings and connects nothing.
+#[gpui_kit::test]
+fn a_refused_ssh_key_gets_the_settings_not_a_password_box(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let refused = "bastion.example.com refused the sign-in. Check the user and the key or password for this host.\n\
+                   bastion.example.com refused the key for app. It accepts: publickey, password.";
+    cx.update(|cx| {
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            let mut p = s.profile(id).expect("the test profile").clone();
+            let mut tunnel = SshTunnel::new("bastion.example.com", "app");
+            tunnel.auth = SshAuth::KeyFile("/nowhere/id_ed25519".into());
+            p.ssh = Some(tunnel);
+            s.save(p, cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.fail_for_test(id, refused, std::time::SystemTime::now(), cx);
+            r.set_failed_by_for_test(id, jnana_db::Speaker::Ssh, cx);
+        })
+    });
+    ui.press(cx, "secondary-shift-d");
+    ui.look(cx, |w, _| {
+        assert!(!has_visible_label(w, "Enter password…"), "no password would help");
+        assert!(shown(w, "explorer-edit-connection"));
+    });
+    ui.act(cx, |window, cx| password_prompt::enter_password(id, window, cx));
+    ui.look(cx, |w, cx| {
+        assert!(w.has_active_dialog(cx), "the settings");
+        assert!(!shown(w, "ask-password") && !shown(w, "ssh-card"), "no password box");
+    });
+    let status = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    assert!(matches!(status, ConnStatus::Failed(_)), "nothing was connected: {status:?}");
 }

@@ -674,6 +674,9 @@ impl Workspace {
         let mut busy = true;
         // What leads the line is never cut.
         let mut whole = false;
+        // The state offers buttons: what stands at the right end goes under
+        // them, so it never covers one.
+        let mut buttoned = false;
         // A named wait or the agent's transaction on the left: the right
         // end says just "1 other" (LN7).
         let named = matches!(lead, Some(Lead::Waits { .. } | Lead::AgentTxn { .. }));
@@ -873,6 +876,7 @@ impl Workspace {
             // Two buttons beside the words would push them out: they stand
             // on a line of their own.
             let stacked = buttons.len() + usize::from(cancel.is_some()) > 1;
+            buttoned = !buttons.is_empty() || cancel.is_some();
             let content = if stacked {
                 v_flex()
                     .w_full()
@@ -919,7 +923,7 @@ impl Workspace {
                 .items_center()
                 .gap(rems(0.25))
                 .pl(if busy { rems(0.375) } else { rems(0.) })
-                .when(!busy, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
+                .when(!busy && !buttoned, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
                 .child(AgentMark::new("connection-header-agent-mark", agent.clone()).small())
                 .when(!narrow, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(agent)))
         });
@@ -942,6 +946,10 @@ impl Workspace {
                 .child(div().text_color(theme.warning).child(text));
             keyboard_button(button, activate).flex_none()
         });
+        if buttoned && (agent_part.is_some() || others_button.is_some()) {
+            let under = h_flex().w_full().min_w_0().gap_2().justify_between().child(div().min_w_0().children(agent_part)).children(release).children(others_button);
+            return v_flex().w_full().min_w_0().gap(rems(0.25)).text_xs().child(first).child(under).into_any_element();
+        }
         h_flex()
             .w_full()
             .min_w_0()
