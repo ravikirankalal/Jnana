@@ -368,7 +368,8 @@ fn the_card_reads_past_a_statement_that_takes_effect_at_once(cx: &mut TestAppCon
                     t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
                 });
                 window.render_frame(cx);
-                let said = window.find("approval-commit-words").label();
+                let found = window.find("approval-commit-words");
+                let said = found.label();
                 match open {
                     true => assert_eq!(said, Some(format!("Allow runs it. {verb} commits by itself: it would commit the open transaction (1 write) first.").as_str())),
                     false => assert_eq!(said, Some(foot)),
@@ -402,7 +403,12 @@ fn the_card_says_what_takes_effect_at_once(cx: &mut TestAppContext) {
             "Allow runs it. SET PERSIST is saved at once and can’t be rolled back; the open transaction stays open.".to_string(),
         ),
         // The transaction is followed through the script.
-        (Postgres, "commit; vacuum t;", at_once("VACUUM"), at_once("VACUUM")),
+        (
+            Postgres,
+            "commit; vacuum t;",
+            at_once("VACUUM"),
+            "Allow runs it. COMMIT saves the open transaction (1 write). VACUUM takes effect at once and can’t be rolled back.".to_string(),
+        ),
         (
             MySql,
             "begin; update t set a = 1;",

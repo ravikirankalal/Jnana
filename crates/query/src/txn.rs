@@ -1374,7 +1374,16 @@ pub fn confirm_implicit_commit(
     cx: &mut App,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    confirm_implicit_commit_or_cancel(verb, engine, connection, window, cx, run, |_, _| {});
+    confirm_implicit_commit_or_cancel(verb, engine, connection, None, window, cx, run, |_, _| {});
+}
+
+/// The question's body: what it does to the open transaction of the session
+/// it runs on (`open`: its writes), then where it runs.
+pub fn implicit_commit_body(verb: &str, open: Option<(usize, bool)>, connection: &str) -> String {
+    match jnana_db::gate::implicit_commit_question(verb, open) {
+        Some(saves) => format!("{saves} Run it on {connection}?"),
+        None => format!("Run it on {connection}?"),
+    }
 }
 
 /// [`confirm_implicit_commit`], with `cancel` called on Cancel or Esc.
@@ -1382,6 +1391,7 @@ pub fn confirm_implicit_commit_or_cancel(
     verb: &str,
     engine: Engine,
     connection: &str,
+    open: Option<(usize, bool)>,
     window: &mut Window,
     cx: &mut App,
     run: impl Fn(&mut Window, &mut App) + 'static,
@@ -1389,7 +1399,7 @@ pub fn confirm_implicit_commit_or_cancel(
 ) {
     let cancel = Rc::new(cancel);
     let title: SharedString = implicit_commit_title(verb, engine).into();
-    let body: SharedString = format!("Run it on {connection}?").into();
+    let body: SharedString = implicit_commit_body(verb, open, connection).into();
     let run = Rc::new(run);
     let cancel_focus: FocusHandle = cx.focus_handle();
     let first = Cell::new(true);
@@ -1801,6 +1811,12 @@ mod tests {
             implicit_commit_title("ALTER TABLE", Engine::Oracle),
             "ALTER TABLE commits immediately on Oracle and can’t be rolled back."
         );
+        // The open transaction is named.
+        assert_eq!(
+            implicit_commit_body("CREATE TABLE", Some((1, false)), "local"),
+            "CREATE TABLE commits by itself: it would commit the open transaction (1 write) first. Run it on local?"
+        );
+        assert_eq!(implicit_commit_body("CREATE TABLE", None, "local"), "Run it on local?");
     }
 
     #[test]

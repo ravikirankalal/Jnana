@@ -1,6 +1,8 @@
 //! Integration tests against the local development servers (see CLAUDE.md).
 //! Run with `JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live`.
 
+#![recursion_limit = "256"]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -918,6 +920,34 @@ fn live_mysql_lock_tables_commits_and_unlock_without_a_lock_does_not() {
         step("close", conn.close()).await;
         apply(&other, "DROP TABLE jnana_lock").await;
         step("close", other.close()).await;
+    });
+}
+
+/// With Confirm commits and nothing open, a statement of the committing list
+/// leaves no transaction standing, so SET GLOBAL after it isn't refused
+/// (1192) for one.
+#[test]
+fn live_mysql_a_listed_statement_with_nothing_open_leaves_nothing_open() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE IF EXISTS jnana_none").await;
+        apply(&conn, "CREATE TABLE jnana_none (a int)").await;
+        for sql in ["UNLOCK TABLES", "CACHE INDEX jnana_none IN default", "LOAD INDEX INTO CACHE jnana_none"] {
+            let r = one(&conn, sql, 10).await;
+            assert!(!conn.in_transaction(), "{sql}: {r:?}");
+        }
+        // Refused only for lack of the privilege, never for a transaction.
+        let r = one(&conn, "SET GLOBAL read_only = 0", 10).await;
+        if let Outcome::Error(said) = &r.outcome {
+            assert!(!said.contains("1192"), "{said}");
+        }
+        apply(&conn, "DROP TABLE jnana_none").await;
+        step("close", conn.close()).await;
     });
 }
 
@@ -4700,7 +4730,7 @@ impl IdsOrNote for jnana_db::BlockedBy {
     fn ids_or_note(&self, engine: Engine) -> Option<Vec<i64>> {
         match self {
             jnana_db::BlockedBy::Ids(ids) => Some(ids.clone()),
-            jnana_db::BlockedBy::NotBlocked => Some(Vec::new()),
+            jnana_db::BlockedBy::NotBlocked | jnana_db::BlockedBy::Waiting => Some(Vec::new()),
             jnana_db::BlockedBy::Unknown(why) => {
                 assert_ne!(engine, Engine::Postgres, "PostgreSQL always answers: {why}");
                 eprintln!("note: {} can't say who blocks ({why}); for MySQL/MariaDB run dev/seed_mysql_process.sql", engine.label());

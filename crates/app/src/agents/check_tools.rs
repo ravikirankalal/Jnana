@@ -60,7 +60,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
     let refuse = |code: Code, why: String| Verdict { kind, allowed: false, needs: "ask_to_run", why: Some(why), code: Some(code) };
     // PostgreSQL statements that can't run inside a transaction: refused
     // while one is open; outside one they take effect at once (below).
-    if rules.gate.txn.is_some()
+    if (rules.gate.txn.is_some() || rules.gate.open.is_some())
         && let Some(verb) = jnana_db::safety::outside_transaction_verb(sql, rules.engine)
     {
         return refuse(Code::TransactionOpen, format!("{verb} can't run inside a transaction, and one is open here: COMMIT or ROLLBACK first"));
@@ -91,7 +91,13 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
             let implicit = jnana_db::irreversible(sql, rules.engine).map(|what| {
                 let on = engine_name(rules.mark);
                 match what {
-                    jnana_db::Irreversible::Commits(verb) => format!("{verb} commits by itself on {on} and can't be rolled back"),
+                    jnana_db::Irreversible::Commits(verb) => match rules.gate.open {
+                        Some((writes, uncounted)) => format!(
+                            "{verb} commits by itself on {on} and can't be rolled back: it would commit the open transaction ({}) first",
+                            jnana_db::gate::writes_words(writes, uncounted)
+                        ),
+                        None => format!("{verb} commits by itself on {on} and can't be rolled back"),
+                    },
                     jnana_db::Irreversible::Alone(verb) | jnana_db::Irreversible::Outside(verb) => {
                         format!("{verb} {} on {on} and can't be rolled back", jnana_db::gate::at_once_words(&verb))
                     }
@@ -202,11 +208,18 @@ fn engine_name(mark: jnana_db::EngineMark) -> &'static str {
 pub fn check_sql(args: &Value, sql: &str, rules: Rules) -> Result<Vec<Value>, AgentError> {
     let named = super::names::fill(args, sql, rules.engine)?;
     let nameable = super::names::nameable(sql, rules.engine);
+    // Each statement is judged with the transaction the ones before it leave.
+    let mut rules = rules;
     Ok(jnana_db::sql::split_with_ranges_in(sql, rules.engine, rules.gate.settings)
         .into_iter()
         .map(|r| {
             let stmt = sql.get(r.clone()).unwrap_or_default().trim();
             let v = verdict(stmt, rules);
+            let before = rules.gate.open.or(rules.gate.txn.map(|_| (0, false)));
+            rules.gate.open = jnana_db::gate::open_after(before, stmt, rules.engine);
+            if rules.gate.open.is_none() {
+                rules.gate.txn = None;
+            }
             let name = nameable.iter().position(|n| *n == r).and_then(|i| named.get(i));
             let mut out = json!({
                 "sql": stmt,
@@ -562,6 +575,17 @@ mod tests {
         assert_eq!(verdict("update orders set note = 'x' where id = 1", oracle(open(1, false))).needs, "nothing");
     }
 
+    /// A script's own COMMIT or BEGIN is followed: what comes after is judged
+    /// with the transaction it leaves.
+    #[test]
+    fn a_script_s_transaction_is_followed() {
+        let open_rules = Rules { gate: open(1, false), ..always(false, true) };
+        let out = check_sql(&json!({}), "COMMIT; VACUUM orders;", open_rules).unwrap();
+        assert_eq!(out[1]["allowed"], json!(true), "{out:?}");
+        let out = check_sql(&json!({}), "BEGIN; VACUUM orders;", always(false, true)).unwrap();
+        assert_eq!(out[1]["allowed"], json!(false), "{out:?}");
+    }
+
     /// What takes effect at once is never said to wait for a COMMIT.
     #[test]
     fn what_takes_effect_at_once_is_said_so() {
@@ -625,7 +649,7 @@ mod tests {
         // a transaction is open.
         let vacuum = verdict("vacuum orders", rules(AgentAccess::AskWrites, false, true));
         assert_eq!((vacuum.allowed, vacuum.needs), (true, "approval"));
-        assert!(vacuum.why.unwrap().contains("VACUUM commits by itself on PostgreSQL and can't be rolled back"));
+        assert!(vacuum.why.unwrap().contains("VACUUM takes effect at once on PostgreSQL and can't be rolled back"));
         let open = jnana_db::gate::GateState { txn: Some(jnana_db::TxnId::for_test(1)), ..idle() };
         let inside = verdict("vacuum orders", Rules { gate: open, ..always(false, true) });
         assert_eq!((inside.allowed, inside.code), (false, Some(Code::TransactionOpen)));

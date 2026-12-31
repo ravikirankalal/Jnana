@@ -151,10 +151,13 @@ impl QueryTab {
                     .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(txn::connection_label))
                     .unwrap_or_default();
                 let (fire, cancel) = (fire.clone(), cancel.clone());
+                // What is open on the session the run goes to.
+                let open = self.session_key(cx).and_then(|key| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.writes.len(), t.uncounted())));
                 txn::confirm_implicit_commit_or_cancel(
                     verb,
                     *engine,
                     &label,
+                    open,
                     window,
                     cx,
                     move |window, cx| fire(window, cx),

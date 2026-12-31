@@ -359,6 +359,7 @@ async fn stopped_change(engine: Engine) {
 
     let other = step("lease", conn.acquire(Borrower(2))).await.expect("a second session");
     run(&other, "BEGIN").await;
+    // On MySQL the change then waits for the table's metadata lock, no row lock.
     run(&other, "UPDATE jnana_alter_s SET qty = 2 WHERE id = 1").await;
     let txn = other.snapshot().txn.expect("left open").id;
 

@@ -111,11 +111,7 @@ impl GateState {
 /// open (the client's own copy then: "commits at once on X").
 pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Option<String> {
     let (writes, uncounted) = open?;
-    let what = if uncounted {
-        "writes not counted".to_string()
-    } else {
-        format!("{writes} write{}", if writes == 1 { "" } else { "s" })
-    };
+    let what = writes_words(writes, uncounted);
     if stops_server(verb) {
         return Some(format!("{verb} stops the server: the open transaction ({what}) is lost."));
     }
@@ -124,6 +120,11 @@ pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Opti
         return Some(format!("{verb} {} and can’t be rolled back; the open transaction stays open{unless}.", at_once_words(verb)));
     }
     Some(format!("{verb} commits by itself: it would commit the open transaction ({what}) first."))
+}
+
+/// The open transaction's writes, in words.
+pub fn writes_words(writes: usize, uncounted: bool) -> String {
+    if uncounted { "writes not counted".to_string() } else { format!("{writes} write{}", if writes == 1 { "" } else { "s" }) }
 }
 
 /// Whether `verb` stops the server, and an open transaction with it.
@@ -677,6 +678,12 @@ pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_t
     // MySQL's SET GLOBAL and PERSIST, KILL and the like: no transaction
     // holds them, and the server refuses some inside one (read_only, 1192).
     if engine.dialect().at_once_verb(stmt).is_some() {
+        return Guard::None;
+    }
+    // MySQL, MariaDB: none before a statement of the committing list. It
+    // commits it anyway, and where it commits nothing (UNLOCK TABLES with
+    // none locked, MariaDB's CACHE INDEX) it would be left standing.
+    if engine == Engine::MySql && safety::implicit_commit(stmt, engine) {
         return Guard::None;
     }
     // XA START is the transaction: a BEGIN before it is refused (XAER_OUTSIDE).
@@ -1267,6 +1274,22 @@ mod tests {
         assert!(leaves_transaction_open("PURGE BINARY LOGS"), "no \"commits\" in its question");
         for sql in ["SET GLOBAL read_only = 1", "SET PERSIST max_connections = 200", "KILL 7", "XA START 'x1'", "xa begin 'x1'"] {
             assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}: no transaction holds it");
+        }
+        // Nor before the committing list, on both servers.
+        for sql in [
+            "UNLOCK TABLES",
+            "LOCK TABLES t WRITE",
+            "CACHE INDEX t IN default",
+            "LOAD INDEX INTO CACHE t",
+            "CHANGE MASTER TO master_host = 'x'",
+            "FLUSH TABLES",
+            "SET PASSWORD = 'x'",
+            "SET DEFAULT ROLE r TO u",
+        ] {
+            assert_eq!(guard_of(CC, MySql, sql), Guard::None, "{sql}");
+        }
+        for sql in ["SET PASSWORD = 'x'", "SET PASSWORD FOR u = 'x'", "SET DEFAULT ROLE r", "SET DEFAULT ROLE r FOR u"] {
+            assert!(safety::implicit_commit(sql, MySql) && takes_effect_at_once(sql, MySql).is_some(), "{sql}: on the list");
         }
         // What reads the server's diagnostics gets no BEGIN and no ROLLBACK,
         // which would empty them.

@@ -363,7 +363,20 @@ impl TerminalTab {
         // Each statement with the transaction open before it, as the script
         // leaves it. A BEGIN with none open commits nothing.
         let mut found = Vec::new();
+        // What a COMMIT of the script saves, said before all else.
+        let mut saves = None;
         for statement in jnana_db::sql::split_statements_in(sql, self.engine, settings) {
+            let verb = jnana_db::sql::first_keyword(&statement);
+            if let Some((writes, uncounted)) = open
+                && saves.is_none()
+                && (verb == "COMMIT" || verb == "END" && self.engine == jnana_db::Engine::Postgres)
+            {
+                let mut words = format!("{verb} saves the open transaction ({}).", jnana_db::gate::writes_words(writes, uncounted));
+                if self.persons_change_open() {
+                    words.push_str(" Your own changes are in it.");
+                }
+                saves = Some(words);
+            }
             match jnana_db::irreversible(&statement, self.engine) {
                 Some(Commits(_)) if open.is_none() && !jnana_db::safety::implicit_commit(&statement, self.engine) => {}
                 Some(what) => found.push((what, open)),
@@ -377,12 +390,14 @@ impl TerminalTab {
             Commits(_) if open.is_some() => 0,
             Alone(verb) if open.is_some() && stops_server(verb) => 0,
             Outside(_) if open.is_some() => 1,
-            Alone(_) => 2,
-            Commits(_) | Outside(_) => 3,
+            Commits(_) => 2,
+            Alone(_) | Outside(_) => 3,
         };
-        let Some((what, open)) = found.iter().min_by_key(|f| graver(f)) else { return foot_line(false, agent, false) };
         let at_once = |verb: &str| format!("Allow runs it. {verb} {} and can’t be rolled back.", at_once_words(verb));
-        match what {
+        let Some((what, open)) = found.iter().min_by_key(|f| graver(f)) else {
+            return saves.map_or_else(|| foot_line(false, agent, false), |saves| format!("Allow runs it. {saves}"));
+        };
+        let words = match what {
             Commits(verb) | Alone(verb) => match implicit_commit_question(verb, *open) {
                 Some(mut words) => {
                     let touches = matches!(what, Commits(_)) || stops_server(verb);
@@ -396,6 +411,10 @@ impl TerminalTab {
             },
             Outside(verb) if open.is_some() => format!("{verb} can’t run inside a transaction, and one is open: Commit or Roll back first."),
             Outside(verb) => at_once(verb),
+        };
+        match saves {
+            Some(saves) => format!("Allow runs it. {saves} {}", words.strip_prefix("Allow runs it. ").unwrap_or(&words)),
+            None => words,
         }
     }
 

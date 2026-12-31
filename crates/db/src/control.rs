@@ -308,6 +308,9 @@ const BLOCKERS_IO: Duration = Duration::from_secs(2);
 pub enum BlockedBy {
     /// It waits on these sessions (sorted, no repeats).
     Ids(Vec<i64>),
+    /// It waits for a lock whose holder can't be named (MySQL, MariaDB: a
+    /// metadata lock, without performance_schema).
+    Waiting,
     /// No lock wait found: it isn't waiting on another session's lock (or
     /// waits on something the server doesn't report as one).
     NotBlocked,
@@ -324,6 +327,21 @@ impl BlockedBy {
         ids.dedup();
         if ids.is_empty() { BlockedBy::NotBlocked } else { BlockedBy::Ids(ids) }
     }
+}
+
+/// The processlist state of a session waiting for a table's metadata lock.
+const METADATA_WAIT: &str = "Waiting for table metadata lock";
+
+/// Who holds a metadata lock session `blocked` waits for.
+fn metadata_holders(blocked: i64) -> String {
+    format!(
+        "SELECT DISTINCT CAST(holder.PROCESSLIST_ID AS CHAR) FROM performance_schema.metadata_locks p \
+         JOIN performance_schema.metadata_locks h ON h.OBJECT_TYPE = p.OBJECT_TYPE AND h.OBJECT_SCHEMA <=> p.OBJECT_SCHEMA \
+         AND h.OBJECT_NAME <=> p.OBJECT_NAME AND h.LOCK_STATUS = 'GRANTED' \
+         JOIN performance_schema.threads waiter ON waiter.THREAD_ID = p.OWNER_THREAD_ID \
+         JOIN performance_schema.threads holder ON holder.THREAD_ID = h.OWNER_THREAD_ID \
+         WHERE p.LOCK_STATUS = 'PENDING' AND waiter.PROCESSLIST_ID = {blocked} AND holder.PROCESSLIST_ID <> {blocked}"
+    )
 }
 
 /// The questions that name `blocked`'s blockers, tried in order until one
@@ -588,6 +606,20 @@ impl ControlLane {
             return BlockedBy::Unknown("the control session is not open".into());
         };
         let mut errors = Vec::new();
+        // MySQL, MariaDB: a wait for a table's metadata lock (ALTER TABLE) is
+        // no row lock. The session's own state says it, to its own user with
+        // no rights; who holds it is read where performance_schema allows.
+        let metadata = self.engine == Engine::MySql
+            && matches!(
+                tokio::time::timeout(BLOCKERS_IO, c.texts(&format!("SELECT STATE FROM information_schema.processlist WHERE ID = {blocked}"))).await,
+                Ok(Ok(rows)) if rows.iter().flatten().any(|state| state == METADATA_WAIT)
+            );
+        if metadata {
+            return match tokio::time::timeout(BLOCKERS_IO, c.texts(&metadata_holders(blocked))).await.ok().and_then(Result::ok).map(BlockedBy::from_rows) {
+                Some(BlockedBy::Ids(ids)) => BlockedBy::Ids(ids),
+                _ => BlockedBy::Waiting,
+            };
+        }
         for sql in blocker_queries(self.engine, blocked) {
             match tokio::time::timeout(BLOCKERS_IO, c.texts(&sql)).await {
                 Ok(Ok(rows)) => return BlockedBy::from_rows(rows),

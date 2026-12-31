@@ -212,7 +212,7 @@ async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events:
         }
         let Some(id) = s.server_session_id() else { continue };
         match s.shared.control.blockers(id).await {
-            BlockedBy::Ids(ids) if !ids.is_empty() => {
+            found @ (BlockedBy::Ids(_) | BlockedBy::Waiting) if !matches!(&found, BlockedBy::Ids(ids) if ids.is_empty()) => {
                 if waiting_since.is_none() {
                     // Waiting at the first look: it has been since it began.
                     waiting_since = Some(if started.elapsed() < SAY_WAITING * 2 { started } else { Instant::now() });
@@ -227,7 +227,7 @@ async fn watched(s: &Arc<UserSession>, change: &AlterStep, index: usize, events:
                     gave_up = s.cancel_running(run).await.is_ok();
                 }
             }
-            BlockedBy::NotBlocked | BlockedBy::Ids(_) => {
+            BlockedBy::NotBlocked | BlockedBy::Ids(_) | BlockedBy::Waiting => {
                 if waiting_since.take().is_some() {
                     let _ = events.send(ApplyEvent::Step { index, state: StepState::Running });
                 }
