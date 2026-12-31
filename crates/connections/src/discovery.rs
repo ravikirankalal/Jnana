@@ -209,8 +209,12 @@ pub struct Discovery {
     /// Keys the user forgot: the next scans skip them.
     forgotten: HashSet<String>,
     scanned_once: bool,
-    /// Keys whose DBeaver scripts and statements came along already.
+    /// Connections (by id) whose DBeaver scripts and statements came along
+    /// already, and the keys an older version noted so.
     brought: HashSet<String>,
+    /// What found connections were before the user changed their target
+    /// ([`Self::corrected`]).
+    found_by: HashMap<Uuid, String>,
     /// The two switches of Where Jnana looks.
     shell_history: bool,
     project_folders: bool,
@@ -280,6 +284,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             forgotten: state.forgotten.clone(),
             scanned_once: state.scanned_once,
             brought: state.brought.clone(),
+            found_by: state.found_by.clone(),
             shell_history: !state.no_shell_history,
             project_folders: !state.no_project_folders,
             dbeaver_unread: state.dbeaver_unread,
@@ -442,44 +447,53 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Whether an older version may have noted `p`'s scripts as brought: it
-    /// noted a key, which several connections can share now.
-    pub fn noted_by_older(&self, p: &ConnectionProfile) -> bool {
-        older_notes(p).iter().any(|note| self.brought.contains(note))
-    }
-
     /// Whether the DBeaver scripts and statements of connection `id` are to
     /// be brought now, noting that they are: once for a connection (its id, or
-    /// one merged into it). `with_scripts`: the connections that have scripts
-    /// today, which says whose an older version's note was; needed only when
-    /// [`Self::noted_by_older`].
-    pub fn claim_bringing(&mut self, id: Uuid, with_scripts: &HashSet<Uuid>, cx: &App) -> bool {
+    /// one merged into it).
+    pub fn claim_bringing(&mut self, id: Uuid, cx: &App) -> bool {
         let store = ProfileStore::global(cx).read(cx);
-        let Some(p) = store.profile(id) else { return false };
+        if store.profile(id).is_none() {
+            return false;
+        }
         let brought = |id: &Uuid| self.brought.contains(&id.to_string());
         if brought(&id) || store.links().merged_into().keys().any(|from| store.resolve(*from) == id && brought(from)) {
             return false;
         }
-        // An older version brought them for one connection of the key it
-        // noted: the one with scripts, else the one found first. The note
-        // becomes that one's, so another of the same key still gets its own.
-        for note in older_notes(p) {
-            if !self.brought.remove(&note) {
-                continue;
-            }
-            let owner = store
-                .profiles()
-                .iter()
-                .filter(|q| is_from_dbeaver(q) && older_notes(q).contains(&note))
-                .min_by_key(|q| (!with_scripts.contains(&q.id), q.origin.as_ref().map(|o| o.imported_at)));
-            if let Some(owner) = owner {
-                self.brought.insert(owner.id.to_string());
+        self.mark_brought(id);
+        true
+    }
+
+    /// The connections an older version's note of "brought" could be about,
+    /// each with its scripts folder. None when no such note is left.
+    fn older_note_holders(&self, cx: &App) -> Vec<(Uuid, Option<PathBuf>)> {
+        if self.brought.iter().all(|note| Uuid::parse_str(note).is_ok()) {
+            return Vec::new();
+        }
+        let store = ProfileStore::global(cx).read(cx);
+        let noted = |p: &&ConnectionProfile| is_from_dbeaver(p) && older_notes(p).iter().any(|note| self.brought.contains(note));
+        store.profiles().iter().filter(noted).map(|p| (p.id, crate::doors::scripts_folder(p.id, cx))).collect()
+    }
+
+    /// Makes each older note one connection's. An older version noted a key,
+    /// which several can share now, and brought for one: the one with scripts
+    /// today, else the one found first. So another of the same key still gets
+    /// its own.
+    fn convert_older_notes(&mut self, with_scripts: &HashSet<Uuid>, cx: &App) {
+        let mut owners: HashMap<String, (bool, Option<SystemTime>, Uuid)> = HashMap::new();
+        for p in ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| is_from_dbeaver(p)) {
+            let this = (!with_scripts.contains(&p.id), p.origin.as_ref().map(|o| o.imported_at), p.id);
+            for note in older_notes(p) {
+                if self.brought.contains(&note) {
+                    let owner = owners.entry(note).or_insert(this);
+                    *owner = (*owner).min(this);
+                }
             }
         }
-        let now = !self.brought.contains(&id.to_string());
-        self.brought.insert(id.to_string());
+        for (note, (_, _, id)) in owners {
+            self.brought.remove(&note);
+            self.brought.insert(id.to_string());
+        }
         self.note_brought();
-        now
     }
 
     /// Notes that the DBeaver scripts and statements of connection `id` came
@@ -799,8 +813,7 @@ impl Discovery {
     pub fn forget(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let store = ProfileStore::global(cx);
         let Some(profile) = store.read(cx).profile(id).cloned() else { return };
-        self.forgotten.insert(found::deletion_note(&profile));
-        self.save_state();
+        self.remember_deleted(id, found::deletion_note(&profile));
         self.queue.retain(|q| *q != id);
         self.later.retain(|q| *q != id);
         self.asked.remove(&id);
@@ -812,10 +825,26 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Remembers a connection the user deleted ([`found::deletion_note`]), so
-    /// the next scans skip it ([`ProfileStore::delete`] calls this).
-    pub fn remember_deleted(&mut self, note: String) {
-        if self.forgotten.insert(note) {
+    /// Remembers connection `id`, deleted by the user, so the next scans skip
+    /// it ([`ProfileStore::delete`] calls this): as it is now (`note`,
+    /// [`found::deletion_note`]) and, where they corrected its target, as it
+    /// was found, or the original would come back.
+    pub fn remember_deleted(&mut self, id: Uuid, note: String) {
+        let first = self.found_by.remove(&id);
+        let mut more = first.is_some();
+        for note in first.into_iter().chain([note]) {
+            more |= self.forgotten.insert(note);
+        }
+        if more {
+            self.save_state();
+        }
+    }
+
+    /// Notes what found connection `id` was before the user changed its
+    /// target; the first change says it.
+    pub(crate) fn corrected(&mut self, id: Uuid, was: String) {
+        if !self.found_by.contains_key(&id) {
+            self.found_by.insert(id, was);
             self.save_state();
         }
     }
@@ -948,12 +977,29 @@ impl Discovery {
     fn announce(&mut self, cx: &mut Context<Self>) {
         let touched = std::mem::take(&mut self.touched);
         self.progress.found = touched.len();
-        let store = ProfileStore::global(cx);
-        for id in touched {
-            if store.read(cx).profile(id).is_some_and(|p| p.origin.is_some()) {
-                cx.emit(DiscoveryEvent::Imported(id));
-            }
+        let store = ProfileStore::global(cx).read(cx);
+        let found: Vec<Uuid> = touched.into_iter().filter(|id| store.profile(*id).is_some_and(|p| p.origin.is_some())).collect();
+        // Who the older notes of "brought" are about is settled once, before
+        // anything is brought, each folder read once and not on this thread.
+        let holders = self.older_note_holders(cx);
+        if holders.is_empty() {
+            found.into_iter().for_each(|id| cx.emit(DiscoveryEvent::Imported(id)));
+            return;
         }
+        cx.spawn(async move |this, cx| {
+            let with_scripts = cx
+                .background_executor()
+                .spawn(async move {
+                    let holds = |folder: &PathBuf| std::fs::read_dir(folder).is_ok_and(|mut found| found.next().is_some());
+                    holders.into_iter().filter(|(_, folder)| folder.as_ref().is_some_and(holds)).map(|(id, _)| id).collect::<HashSet<Uuid>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.convert_older_notes(&with_scripts, cx);
+                found.into_iter().for_each(|id| cx.emit(DiscoveryEvent::Imported(id)));
+            });
+        })
+        .detach();
     }
 
     /// Puts `candidate` in the profile store (written with its batch,
@@ -1405,6 +1451,11 @@ impl Discovery {
         for (account, (id, mark)) in tried {
             text.push_str(&format!("tried\t{id}\t{account}\t{mark}\n"));
         }
+        let mut found_by: Vec<(&Uuid, &String)> = self.found_by.iter().collect();
+        found_by.sort();
+        for (id, note) in found_by {
+            text.push_str(&format!("found_by\t{id}\t{note}\n"));
+        }
         for (word, set) in [("forget", &self.forgotten), ("brought", &self.brought)] {
             let mut keys: Vec<&String> = set.iter().collect();
             keys.sort();
@@ -1436,6 +1487,7 @@ struct State {
     dbeaver_workspace: Option<(PathBuf, usize)>,
     forgotten: HashSet<String>,
     brought: HashSet<String>,
+    found_by: HashMap<Uuid, String>,
     tried: HashMap<String, (Uuid, String)>,
     /// The places of the last run that were not read to their end.
     timed_out: HashSet<String>,
@@ -1447,7 +1499,7 @@ struct State {
 /// Whether every line of the state file is one this version reads.
 fn state_whole(bytes: &[u8]) -> bool {
     const WORDS: [&str; 4] = ["scanned_once", "no_shell_history", "no_project_folders", "dbeaver_unread"];
-    const STARTS: [&str; 7] = ["forget ", "brought ", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
+    const STARTS: [&str; 8] = ["forget ", "brought ", "found_by\t", "dbeaver_workspace ", "place ", "finished_at ", "tried\t", "timed_out "];
     std::str::from_utf8(bytes).is_ok_and(|text| {
         text.lines().all(|l| l.trim().is_empty() || WORDS.contains(&l) || STARTS.iter().any(|s| l.starts_with(s)))
     })
@@ -1490,6 +1542,12 @@ fn load_state(dir: &std::path::Path) -> State {
                     }
                 } else if let Some(key) = line.strip_prefix("brought ") {
                     state.brought.insert(key.to_string());
+                } else if let Some(rest) = line.strip_prefix("found_by\t") {
+                    if let Some((id, note)) = rest.split_once('\t')
+                        && let Ok(id) = Uuid::parse_str(id)
+                    {
+                        state.found_by.insert(id, note.to_string());
+                    }
                 } else if let Some(rest) = line.strip_prefix("place ") {
                     // place <id> <found> [note]
                     let mut parts = rest.splitn(3, ' ');
@@ -2388,17 +2446,55 @@ mod tests {
             cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
         }
         let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
-        let with_scripts = HashSet::from([a.id]);
+        // A's folder holds a script; B has none.
+        std::fs::create_dir_all(dir.join(a.id.to_string())).expect("A's folder");
+        std::fs::write(dir.join(a.id.to_string()).join("a.sql"), "select 1").expect("A's script");
         cx.update(|cx| {
+            cx.set_global(Asked(dir.clone(), Default::default()));
+            crate::doors::set_scripts_folder(folder_of, cx);
+        });
+        scan(cx, &discovery, Vec::new());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.global::<Asked>().1.get(), 2, "each folder asked for once");
             discovery.update(cx, |d, cx| {
-                assert!(d.noted_by_older(&b));
                 // B is asked first: the note is still A's.
-                assert!(d.claim_bringing(b.id, &with_scripts, cx), "B's come");
-                assert!(!d.claim_bringing(a.id, &with_scripts, cx), "A's are not copied twice");
-                assert!(!d.claim_bringing(b.id, &with_scripts, cx), "nor B's");
-                assert!(!d.noted_by_older(&a), "the old note is gone");
+                assert!(d.claim_bringing(b.id, cx), "B's come");
+                assert!(!d.claim_bringing(a.id, cx), "A's are not copied twice");
+                assert!(!d.claim_bringing(b.id, cx), "nor B's");
             })
         });
+    }
+
+    /// The test's scripts folders, and how often one was asked for.
+    struct Asked(std::path::PathBuf, std::cell::Cell<usize>);
+
+    impl Global for Asked {}
+
+    fn folder_of(id: Uuid, cx: &App) -> Option<std::path::PathBuf> {
+        let asked = cx.global::<Asked>();
+        asked.1.set(asked.1.get() + 1);
+        Some(asked.0.join(id.to_string()))
+    }
+
+    /// A found connection whose host the user corrected, then deleted: the
+    /// original stays deleted too.
+    #[gpui_kit::test]
+    fn a_corrected_connection_deleted_stays_deleted_as_found(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        scan(cx, &discovery, vec![through(None, "", "pgpass")]);
+        cx.update(|cx| {
+            let mut p = store.read(cx).profiles()[0].clone();
+            p.host = "10.0.0.9".into();
+            store.update(cx, |s, cx| s.save(p, cx));
+        });
+        cx.update(|cx| {
+            let id = store.read(cx).profiles()[0].id;
+            store.update(cx, |s, cx| s.delete(id, cx));
+        });
+        scan(cx, &discovery, vec![through(None, "", "pgpass")]);
+        cx.update(|cx| assert!(store.read(cx).profiles().is_empty(), "the original stays deleted"));
     }
 
     /// Deleting one of two connections behind different jumps leaves the other

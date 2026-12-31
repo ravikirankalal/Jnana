@@ -223,6 +223,43 @@ fn an_open_password_box_keeps_a_found_entry(cx: &mut TestAppContext) {
     forget(cx, &boxed);
 }
 
+/// A scan that takes an entry into another at its end leaves the keyboard in
+/// the field the person is typing in.
+#[gpui_kit::test]
+fn a_scan_ending_leaves_the_focus_in_the_find_field(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    ui.disconnect(cx, saved);
+    ui.click(cx, "start-find");
+    ui.type_text(cx, "mo");
+    // A line without SSH and the same through a tunnel: the line's entry goes.
+    let mut line = found("moved", 5432);
+    line.profile.host = "10.255.255.2".into();
+    line.profile.database = "moved".into();
+    line.key = jnana_db::found::key(&line.profile);
+    let mut tunnel = found("moved", 5432);
+    tunnel.profile.host = line.profile.host.clone();
+    tunnel.profile.database = "moved".into();
+    tunnel.profile.ssh = Some(jnana_db::SshTunnel::new("gate.example.net", "ops"));
+    tunnel.sources = vec![SourceRef { place: "env", label: ".env".into(), detail: None, has_password: false }];
+    tunnel.key = jnana_db::found::key(&tunnel.profile);
+    cx.update(|cx| {
+        Discovery::global(cx).update(cx, |d, cx| {
+            d.hold_sign_ins(true);
+            d.begin_simulated(cx);
+            d.apply(ScanEvent::Found(line), cx);
+            d.apply(ScanEvent::Found(tunnel), cx);
+            d.apply(ScanEvent::Finished, cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.type_text(cx, "ved");
+    ui.look(cx, |w, _| assert_eq!(w.find("start-find").value(), Some("moved"), "the keys kept arriving"));
+    let moved: Vec<Uuid> = cx.update(|cx| ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.database == "moved").map(|p| p.id).collect());
+    assert_eq!(moved.len(), 1, "one was taken into the other");
+    forget(cx, &moved);
+}
+
 /// The user's report: keys on the first page were slow with many
 /// connections. The panel beside it is not built again for them.
 #[gpui_kit::test]

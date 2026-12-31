@@ -356,6 +356,16 @@ impl ProfileStore {
                 self.password_changed.insert(profile.id, std::time::SystemTime::now());
             }
             self.secret_clears.extend(clears);
+            // A found connection's target corrected: deleting it later must
+            // not bring the original back.
+            if old.origin.is_some() && jnana_db::found::key(old) != jnana_db::found::key(&profile) {
+                let (id, was) = (old.id, jnana_db::found::deletion_note(old));
+                cx.defer(move |cx| {
+                    if let Some(d) = crate::Discovery::try_global(cx) {
+                        d.update(cx, |d, _| d.corrected(id, was));
+                    }
+                });
+            }
         }
         // An edit of a merged connection: its merge's Undo would undo the
         // edit too, so it is withdrawn (the toast's Undo then says so).
@@ -529,7 +539,7 @@ impl ProfileStore {
             // Later: `delete` may run inside Discovery's own update.
             cx.defer(move |cx| {
                 if let Some(d) = crate::Discovery::try_global(cx) {
-                    d.update(cx, |d, _| d.remember_deleted(note));
+                    d.update(cx, |d, _| d.remember_deleted(id, note));
                 }
             });
         }

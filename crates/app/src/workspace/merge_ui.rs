@@ -106,6 +106,9 @@ impl Workspace {
         // The merged-away copy's tabs land on a read-only connection they
         // weren't on: each says so once.
         let turns_read_only = store.read(cx).profile(kept).is_some_and(|p| p.read_only) && store.read(cx).undo_of_pair(kept, dropped).is_some_and(|u| !u.dropped.read_only);
+        // A scan moving an entry it added into another tells it as a merge,
+        // with no record: that entry was never opened and has no scripts.
+        let scanned = store.read(cx).undo_of_pair(kept, dropped).is_none();
         // As things stood, before anything moves.
         let was_front = self.conns.active_id() == Some(dropped);
         let had_kept = self.conns.position(kept).is_some();
@@ -168,7 +171,10 @@ impl Workspace {
         }
         // Pins, script folders, and what a closed tab remembered.
         let pins = jnana_query::pins::move_connection(dropped, kept, cx);
+        // Folders go by name: of an entry with no scripts, another's would be
+        // listed.
         let folders = jnana_scripts::Scripts::try_global(cx)
+            .filter(|_| !scanned)
             .map(|s| s.update(cx, |s, cx| s.merge_folders(dropped, kept, cx)))
             .unwrap_or_default();
         // What the kept one had closed opens now that the merge opened it.
@@ -224,11 +230,16 @@ impl Workspace {
         if had_tab && wanted && !matches!(registry.read(cx).status(kept), ConnStatus::Connected | ConnStatus::Connecting) {
             registry.update(cx, |r, cx| r.connect(kept, jnana_connections::Asked::ByItself, cx));
         }
+        // Nothing of a scan's entry was on screen: the person goes on typing
+        // where they are.
+        let moved = !scanned || had_tab || was_front || !terminals.is_empty();
         self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, schemas, edits, folders, pins, remembered, had_tab, duplicates, panels: (theirs, ours), closed });
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);
-        self.focus_front(window, cx);
+        if moved {
+            self.focus_front(window, cx);
+        }
         cx.notify();
     }
 
