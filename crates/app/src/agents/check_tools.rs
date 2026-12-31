@@ -86,12 +86,20 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
             rules.confirms_commits.then(|| "Your COMMIT or ROLLBACK ends a transaction of your own (your BEGIN, or a write that left it open); one holding the user's writes waits for their Commit bar: call wait_transaction".to_string()),
         ),
         CheckKind::Write | CheckKind::Ddl => {
-            // A statement that commits by itself can't be rolled back: say so.
-            let commits = kind == CheckKind::Ddl && jnana_db::commits_implicitly(sql, rules.engine);
-            let implicit = commits.then(|| {
-                let verb = jnana_db::gate::takes_effect_at_once(sql, rules.engine).unwrap_or_else(|| jnana_db::gate::implicit_commit_verb(sql));
-                format!("{verb} commits by itself on {} and can't be rolled back", engine_name(rules.mark))
+            // A statement that commits by itself or takes effect at once
+            // can't be rolled back: say so.
+            let implicit = jnana_db::irreversible(sql, rules.engine).map(|what| {
+                let on = engine_name(rules.mark);
+                match what {
+                    jnana_db::Irreversible::Commits(verb) => format!("{verb} commits by itself on {on} and can't be rolled back"),
+                    jnana_db::Irreversible::Alone(verb) | jnana_db::Irreversible::Outside(verb) => {
+                        format!("{verb} takes effect at once on {on} and can't be rolled back")
+                    }
+                }
             });
+            // Only a statement that commits says nothing of running at once
+            // while a transaction is open: it takes that one with it.
+            let takes_it = matches!(jnana_db::irreversible(sql, rules.engine), Some(jnana_db::Irreversible::Commits(_)));
             let v = match rules.access {
                 AgentAccess::ReadOnly => refuse(Code::ReadOnly, "this connection is read only: your writes are refused here (ask_to_run only if you want the user to run it)".into()),
                 // The user's Always allow: no card (Jnana's own questions
@@ -99,7 +107,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
                 AgentAccess::AskWrites if rules.always_writes => ok(
                     "nothing",
                     Some(match implicit {
-                        Some(i) if rules.gate.open.is_some() => format!("{i}."),
+                        Some(i) if takes_it && rules.gate.open.is_some() => format!("{i}."),
                         Some(i) => format!("{i}. It runs at once: the user always allows your writes here."),
                         None => "It runs at once, without asking: the user always allows your writes here.".into(),
                     }),
@@ -552,6 +560,22 @@ mod tests {
         assert!(none.why.unwrap().contains("runs at once"));
         // A plain write in the open transaction doesn't commit it.
         assert_eq!(verdict("update orders set note = 'x' where id = 1", oracle(open(1, false))).needs, "nothing");
+    }
+
+    /// What takes effect at once is never said to wait for a COMMIT.
+    #[test]
+    fn what_takes_effect_at_once_is_said_so() {
+        let mysql = |rules: Rules| Rules { engine: Engine::MySql, mark: jnana_db::EngineMark::MySql, ..rules };
+        for (sql, rules) in [
+            ("PURGE BINARY LOGS BEFORE NOW()", mysql(rules(AgentAccess::AskWrites, false, true))),
+            ("SET GLOBAL read_only = 1", mysql(always(false, true))),
+            ("KILL 7", mysql(Rules { gate: open(1, false), ..rules(AgentAccess::AskWrites, false, true) })),
+            ("VACUUM t", rules(AgentAccess::AskWrites, false, true)),
+        ] {
+            let why = verdict(sql, rules).why.expect(sql);
+            assert!(why.contains("takes effect at once") && why.contains("can't be rolled back"), "{sql}: {why}");
+            assert!(!why.contains("COMMIT"), "{sql}: {why}");
+        }
     }
 
     /// A PL/SQL block, DO block or procedure call is a write (16 Dec): the

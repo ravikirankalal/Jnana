@@ -348,26 +348,41 @@ impl TerminalTab {
         Ok(())
     }
 
-    /// Whether a statement of `sql` commits by itself on this engine (DDL
-    /// on MySQL and Oracle), so it can't wait for COMMIT.
-    fn commits_by_itself(&self, sql: &str) -> bool {
+    /// What Allow does with `sql`, as far as no rollback takes it back: a
+    /// statement that commits by itself (with a transaction open, the
+    /// question the person's own prompt asks, and whose changes are in it),
+    /// else one that takes effect at once; else it waits for `agent`'s COMMIT.
+    fn allow_words(&self, sql: &str, agent: &str, cx: &App) -> String {
+        use jnana_db::Irreversible::{Alone, Commits, Outside};
         let settings = self.session().and_then(|s| s.server_settings());
-        jnana_db::sql::split_statements_in(sql, self.engine, settings).iter().any(|s| jnana_db::commits_implicitly(s, self.engine))
-    }
-
-    /// What the card says of the open transaction when a statement of `sql`
-    /// commits by itself: the question the person's own prompt asks, and
-    /// whose changes are in it when some are theirs.
-    fn saves_open_changes(&self, sql: &str, cx: &App) -> Option<String> {
-        let crate::prompt::TxnShown::Open { writes, uncounted } = self.block_at(cx).txn else { return None };
-        let settings = self.session().and_then(|s| s.server_settings());
-        let stmt = jnana_db::sql::split_statements_in(sql, self.engine, settings).into_iter().find(|s| jnana_db::commits_implicitly(s, self.engine))?;
-        let verb = jnana_db::gate::takes_effect_at_once(&stmt, self.engine).unwrap_or_else(|| jnana_db::sql::first_keyword(&stmt));
-        let mut words = jnana_db::gate::implicit_commit_question(&verb, Some((writes, uncounted)))?;
-        if self.persons_change_open() {
-            words.push_str(" Your own changes are in it.");
+        let found: Vec<jnana_db::Irreversible> = jnana_db::sql::split_statements_in(sql, self.engine, settings)
+            .iter()
+            .filter_map(|s| jnana_db::irreversible(s, self.engine))
+            .collect();
+        let open = match self.block_at(cx).txn {
+            crate::prompt::TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
+            _ => None,
+        };
+        // A commit is the graver of the two.
+        let Some(first) = found.iter().find(|f| matches!(f, Commits(_))).or_else(|| found.first()) else {
+            return foot_line(false, agent, false);
+        };
+        let at_once = |verb: &str| format!("Allow runs it. {verb} takes effect at once and can’t be rolled back.");
+        let asked = |verb: &str| jnana_db::gate::implicit_commit_question(verb, open);
+        match first {
+            Commits(verb) => match asked(verb) {
+                Some(mut words) => {
+                    if self.persons_change_open() {
+                        words.push_str(" Your own changes are in it.");
+                    }
+                    format!("Allow runs it. {words}")
+                }
+                None => foot_line(false, agent, true),
+            },
+            Alone(verb) => asked(verb).map_or_else(|| at_once(verb), |words| format!("Allow runs it. {words}")),
+            Outside(verb) if open.is_some() => format!("{verb} can’t run inside a transaction, and one is open: Commit or Roll back first."),
+            Outside(verb) => at_once(verb),
         }
-        Some(words)
     }
 
     /// The answers the prompt waiting here offers, in its buttons' words.
@@ -819,12 +834,9 @@ impl TerminalTab {
         let header = card_header(tag, title, theme);
         let mut rows: Vec<AnyElement> = Vec::new();
         // The card says what allowing does: it doesn't save, unless the
-        // statement commits by itself.
+        // statement commits by itself or takes effect at once.
         if !held {
-            let words = match self.saves_open_changes(&a.sql, cx) {
-                Some(saves) => format!("Allow runs it. {saves}"),
-                None => foot_line(false, &name, self.commits_by_itself(&a.sql)),
-            };
+            let words = self.allow_words(&a.sql, &name, cx);
             rows.push(div().id("approval-commit-words").text_color(theme.muted_foreground).child(words.clone()).aria_label(words).test_support().into_any_element());
         }
         if let (Some(typed), Some(want)) = (a.typed.clone(), a.confirm_name.clone()) {

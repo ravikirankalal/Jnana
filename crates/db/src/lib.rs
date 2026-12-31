@@ -112,7 +112,7 @@ pub use store::{
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Speaker, Stage, StageState, connection_report, without_secrets};
 pub use safety::{CheckKind, StatementClass, check_kind};
-pub use commits::commits_implicitly;
+pub use commits::{Irreversible, commits_implicitly, irreversible};
 pub(crate) use commits::commits_nothing_on;
 pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEnd, SessionEvent, SessionEvents, SessionSnapshot, commit_cut_by,

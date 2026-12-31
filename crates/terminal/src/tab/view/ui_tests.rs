@@ -382,6 +382,37 @@ fn the_card_reads_past_a_statement_that_takes_effect_at_once(cx: &mut TestAppCon
     }
 }
 
+/// A statement that takes effect at once, committing nothing, is never said
+/// to wait for COMMIT.
+#[gpui_kit::test]
+fn the_card_says_what_takes_effect_at_once(cx: &mut TestAppContext) {
+    use jnana_db::Engine::{MySql, Postgres};
+    let (window, tab) = open_tab(cx);
+    let at_once = |verb: &str| format!("Allow runs it. {verb} takes effect at once and can’t be rolled back.");
+    let stays = |verb: &str| format!("Allow runs it. {verb} takes effect at once and can’t be rolled back; the open transaction stays open.");
+    for (engine, sql, idle, open) in [
+        (MySql, "purge binary logs before now();", at_once("PURGE BINARY LOGS"), stays("PURGE BINARY LOGS")),
+        (MySql, "set global read_only = 1;", at_once("SET GLOBAL"), stays("SET GLOBAL")),
+        (Postgres, "vacuum t;", at_once("VACUUM"), "VACUUM can’t run inside a transaction, and one is open: Commit or Roll back first.".to_string()),
+    ] {
+        for (is_open, expected) in [(false, idle), (true, open)] {
+            cx.update_window(window, |_, window, cx| {
+                tab.update(cx, |t, cx| {
+                    t.engine = engine;
+                    t.simulate_txn_open(is_open);
+                    window.focus(&t.focus, cx);
+                    t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+                });
+                window.render_frame(cx);
+                assert_eq!(window.find("approval-commit-words").label(), Some(expected.as_str()), "{sql} {is_open}");
+                tab.update(cx, |t, cx| t.answer_approval(false, cx));
+            })
+            .expect("the test window is open");
+            cx.run_until_parked();
+        }
+    }
+}
+
 /// The card says allowing doesn't commit (no tick: every write waits for
 /// COMMIT); Always allow writes has no key, only its menu item.
 #[gpui_kit::test]

@@ -604,7 +604,7 @@ pub fn takes_effect_at_once(stmt: &str, engine: Engine) -> Option<String> {
 /// transaction of its own and commits none: the words say "takes effect at
 /// once", not that it commits.
 pub fn leaves_transaction_open(verb: &str) -> bool {
-    matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART" | "PURGE BINARY LOGS")
+    matches!(verb, "SET GLOBAL" | "SET PERSIST" | "RESET PERSIST" | "KILL" | "SHUTDOWN" | "RESTART" | "PURGE BINARY LOGS" | "ALTER SYSTEM")
 }
 
 /// Whether a transaction is open after `stmt` ran, from before.

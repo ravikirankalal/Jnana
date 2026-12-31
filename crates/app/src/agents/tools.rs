@@ -687,6 +687,23 @@ fn no_open_transaction() -> Value {
     json!({ "open": false })
 }
 
+/// Says which statements of `ran` took effect at once, committing nothing:
+/// whatever the answer says of a transaction, they are not in it.
+pub(super) fn say_at_once<'a>(out: &mut Value, engine: jnana_db::Engine, ran: impl Iterator<Item = &'a str>) {
+    use jnana_db::Irreversible::{Alone, Outside};
+    let mut verbs: Vec<String> = Vec::new();
+    for sql in ran {
+        if let Some(Alone(verb) | Outside(verb)) = jnana_db::irreversible(sql, engine)
+            && !verbs.contains(&verb)
+        {
+            verbs.push(verb);
+        }
+    }
+    if !verbs.is_empty() {
+        out["at_once"] = json!(format!("{} took effect at once: no ROLLBACK takes it back, and no COMMIT is needed.", verbs.join(", ")));
+    }
+}
+
 /// A run that left no transaction open (and ended none itself) because a
 /// statement of it commits by itself (`implicit`: DDL on MySQL and
 /// Oracle): it was saved at once, and the answer says so.
