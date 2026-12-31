@@ -3174,7 +3174,10 @@ fn live_a_stop_that_overtakes_its_statement_still_stops_it() {
             for micros in (0..40).map(|n| n * 75) {
                 let (handle, done) = conn.s1().start_script(&sleep_sql(engine, 20), 10, RunRequest::default());
                 tokio::time::sleep(Duration::from_micros(micros)).await;
-                step("cancel", handle.cancel()).await.expect("cancel");
+                // Before anything was sent there is nothing to cancel, and the
+                // run is held back: only that it ends counts here.
+                let stopped = step("cancel", handle.cancel()).await;
+                assert!(matches!(stopped, Ok(()) | Err(jnana_db::CancelError::NotRunning)), "{engine:?} at {micros} us: {stopped:?}");
                 let started = Instant::now();
                 let _ = step("it ends", done).await;
                 assert!(started.elapsed() < Duration::from_secs(8), "{engine:?} at {micros} us: {:?}", started.elapsed());
