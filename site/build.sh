@@ -97,8 +97,10 @@ cp site/styles.css site/page.js site/sitemap.xml site/site.webmanifest "$OUT/"
 cp site/googleca023bd6a2515819.html "$OUT/"
 
 cp brand/logo/jnana-lockup-horizontal.svg brand/logo/jnana-lockup-horizontal-dark.svg "$OUT/brand/"
-# The green tile, the app's icon (brand/web still has the earlier colours).
+# The app's icon, the green tile; for a phone's home screen the one that fills
+# its square, since the phone rounds it itself.
 GREEN=brand/icons/variants/green
+cp brand/web/apple-touch-icon.png "$OUT/brand/"
 cp "$GREEN/jnana.svg" "$OUT/brand/icon.svg"
 for size in 32 256 512; do cp "$GREEN/png/jnana-$size.png" "$OUT/brand/icon-$size.png"; done
 

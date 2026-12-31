@@ -331,14 +331,19 @@ async fn silent_relay(engine: Engine) -> (Arc<Ice>, ConnectionProfile, Connectio
 
 /// One statement on `session`, which must run.
 async fn ran(session: &Arc<jnana_db::UserSession>, sql: &str) -> Vec<jnana_db::StatementResult> {
+    ran_within(30, session, sql).await
+}
+
+/// [`ran`], with a limit of its own.
+async fn ran_within(secs: u64, session: &Arc<jnana_db::UserSession>, sql: &str) -> Vec<jnana_db::StatementResult> {
     let (handle, done) = session.start_script(sql, 10, RunRequest::default());
-    let ran = within(30, sql, done).await.expect("the run ran");
+    let ran = within(secs, sql, done).await.expect("the run ran");
     drop(handle);
     match ran {
         Gated::Ran(results) => results,
         Gated::NeedsConfirmation(c) => {
             let (handle, done) = session.start_script(sql, 10, RunRequest::with_token(Some(c.token)));
-            let again = within(30, sql, done).await.expect("the run ran");
+            let again = within(secs, sql, done).await.expect("the run ran");
             drop(handle);
             match again {
                 Gated::Ran(results) => results,
@@ -357,23 +362,40 @@ async fn held(conn: &Connection) -> Arc<jnana_db::UserSession> {
     session
 }
 
-/// A session of `conn` with a fresh table and one row inserted, not committed.
-async fn with_a_change(conn: &Connection) -> Arc<jnana_db::UserSession> {
-    let s1 = held(conn).await;
-    ran(&s1, "DROP TABLE jnana_tt_silent").await;
-    ran(&s1, "CREATE TABLE jnana_tt_silent (id int)").await;
+/// Drops `table` for good, once nothing on the server holds it: a statement
+/// left running there can take a minute to end.
+async fn dropped(session: &Arc<jnana_db::UserSession>, table: &str) {
+    ran_within(90, session, &format!("DROP TABLE IF EXISTS {table}")).await;
+    if let Some(t) = session.snapshot().txn {
+        within(30, "commit the drop", session.commit(t.id)).await.expect("commits");
+    }
+}
+
+/// A fresh table of this name on `s1`, and one row inserted, not committed.
+async fn a_change_in(s1: &Arc<jnana_db::UserSession>, table: &str) {
+    dropped(s1, table).await;
+    ran(s1, &format!("CREATE TABLE {table} (id int)")).await;
     if let Some(t) = s1.snapshot().txn {
         within(30, "commit the table", s1.commit(t.id)).await.expect("commits");
     }
-    ran(&s1, "INSERT INTO jnana_tt_silent VALUES (1)").await;
+    ran(s1, &format!("INSERT INTO {table} VALUES (1)")).await;
     assert!(s1.snapshot().txn.is_some(), "the insert waits for Commit");
-    s1
+}
+
+/// A session of `conn` with a change open, in a table no other call uses: a
+/// statement one test leaves running holds its table's lock.
+async fn with_a_change(conn: &Connection) -> (Arc<jnana_db::UserSession>, String) {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let table = format!("jnana_tt_silent_{}_{}", std::process::id(), CALLS.fetch_add(1, Ordering::SeqCst));
+    let s1 = held(conn).await;
+    a_change_in(&s1, &table).await;
+    (s1, table)
 }
 
 async fn a_change_outlives_25_s_of_silence(engine: Engine) {
     let (ice, p, direct) = silent_relay(engine).await;
     let conn = open(p).await;
-    let s1 = with_a_change(&conn).await;
+    let (s1, table) = with_a_change(&conn).await;
     ice.freeze();
     tokio::time::sleep(Duration::from_secs(25)).await;
     assert_eq!(s1.snapshot().link, jnana_db::Link::Connected, "{engine:?}: silence proves nothing");
@@ -382,8 +404,10 @@ async fn a_change_outlives_25_s_of_silence(engine: Engine) {
     tokio::time::sleep(Duration::from_secs(2)).await;
     within(30, "commit", s1.commit(txn)).await.expect("commits");
     let other = open(direct).await;
-    let seen = ran(&other.sessions().remove(0), "SELECT COUNT(*) FROM jnana_tt_silent").await;
+    let o1 = other.sessions().remove(0);
+    let seen = ran(&o1, &format!("SELECT COUNT(*) FROM {table}")).await;
     assert!(matches!(&seen[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("1")), "{engine:?}: {seen:?}");
+    dropped(&o1, &table).await;
     within(30, "close", conn.close()).await;
     within(30, "close", other.close()).await;
 }
@@ -409,10 +433,10 @@ async fn a_session_with_nothing_open_is_given_up(engine: Engine) {
 async fn stop_and_disconnect_end_the_wait(engine: Engine) {
     let (ice, p, direct) = silent_relay(engine).await;
     let conn = open(p).await;
-    let s1 = with_a_change(&conn).await;
+    let (s1, table) = with_a_change(&conn).await;
     ice.freeze();
     tokio::time::sleep(Duration::from_secs(5)).await;
-    let (handle, done) = s1.start_script("INSERT INTO jnana_tt_silent VALUES (2)", 0, RunRequest::default());
+    let (handle, done) = s1.start_script(&format!("INSERT INTO {table} VALUES (2)"), 0, RunRequest::default());
     tokio::time::sleep(Duration::from_secs(1)).await;
     let words = s1.server_silent().expect("said to whoever waits");
     assert_eq!(&*words, "The server isn’t answering. This will run when it does.");
@@ -424,9 +448,9 @@ async fn stop_and_disconnect_end_the_wait(engine: Engine) {
     ice.thaw();
     let other = open(direct).await;
     let o1 = other.sessions().remove(0);
-    let seen = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_silent").await;
+    let seen = ran(&o1, &format!("SELECT COUNT(*) FROM {table}")).await;
     assert!(matches!(&seen[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("0")), "{engine:?}: nothing was sent: {seen:?}");
-    ran(&o1, "DROP TABLE jnana_tt_silent").await;
+    dropped(&o1, &table).await;
     within(30, "close", other.close()).await;
 }
 
@@ -490,7 +514,7 @@ async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
     let (ice, p, direct) = silent_relay(engine).await;
     let log = ActivityLog::default();
     let conn = within(30, "connect", Connection::open(p, log.clone())).await.expect("connects");
-    let s1 = with_a_change(&conn).await;
+    let (s1, table) = with_a_change(&conn).await;
     let txn = s1.snapshot().txn.expect("open").id;
     // What Activity holds from here on is this Commit's.
     let before = log.last_seq();
@@ -524,9 +548,9 @@ async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
     tokio::time::sleep(Duration::from_secs(2)).await;
     let other = open(direct).await;
     let o1 = other.sessions().remove(0);
-    let seen = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_silent").await;
+    let seen = ran(&o1, &format!("SELECT COUNT(*) FROM {table}")).await;
     assert!(matches!(&seen[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("0")), "{engine:?}: {seen:?}");
-    ran(&o1, "DROP TABLE jnana_tt_silent").await;
+    dropped(&o1, &table).await;
     within(30, "close", other.close()).await;
     if reconnect {
         within(30, "close", conn.close()).await;
@@ -538,11 +562,11 @@ async fn a_waiting_commit_is_never_sent(engine: Engine, reconnect: bool) {
 async fn a_session_not_asked_about_is_left_alone(engine: Engine) {
     let (ice, p, direct) = silent_relay(engine).await;
     let conn = open(p).await;
-    let s1 = with_a_change(&conn).await;
+    let (s1, table) = with_a_change(&conn).await;
     let lease = within(30, "a second connection", conn.acquire(jnana_db::Borrower(7))).await.expect("acquired");
     let s2: Arc<jnana_db::UserSession> = (*lease).clone();
     assert!(!Arc::ptr_eq(&s1, &s2));
-    ran(&s2, "INSERT INTO jnana_tt_silent VALUES (2)").await;
+    ran(&s2, &format!("INSERT INTO {table} VALUES (2)")).await;
     let second = s2.snapshot().txn.expect("open").id;
     ice.freeze();
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -562,9 +586,9 @@ async fn a_session_not_asked_about_is_left_alone(engine: Engine) {
     within(30, "commit", s2.commit(second)).await.expect("commits");
     let other = open(direct).await;
     let o1 = other.sessions().remove(0);
-    let counted = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_silent").await;
+    let counted = ran(&o1, &format!("SELECT COUNT(*) FROM {table}")).await;
     assert!(matches!(&counted[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("1")), "{engine:?}: {counted:?}");
-    ran(&o1, "DROP TABLE jnana_tt_silent").await;
+    dropped(&o1, &table).await;
     drop(lease);
     within(30, "close", other.close()).await;
     within(30, "close", conn.close()).await;
@@ -619,7 +643,7 @@ fn an_agents_reconnect_never_replaces_a_session_that_answers() {
         for engine in Engine::ALL {
             let (ice, p, direct) = silent_relay(engine).await;
             let conn = open(p).await;
-            let s1 = with_a_change(&conn).await;
+            let (s1, table) = with_a_change(&conn).await;
             let txn = s1.snapshot().txn.expect("open").id;
             ice.freeze();
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -634,9 +658,9 @@ fn an_agents_reconnect_never_replaces_a_session_that_answers() {
             within(30, "commit", s1.commit(txn)).await.expect("commits");
             let other = open(direct).await;
             let o1 = other.sessions().remove(0);
-            let counted = ran(&o1, "SELECT COUNT(*) FROM jnana_tt_silent").await;
+            let counted = ran(&o1, &format!("SELECT COUNT(*) FROM {table}")).await;
             assert!(matches!(&counted[0].outcome, jnana_db::Outcome::Rows(r) if r.cell(0, 0) == Some("1")), "{engine:?}: {counted:?}");
-            ran(&o1, "DROP TABLE jnana_tt_silent").await;
+            dropped(&o1, &table).await;
             within(30, "close", other.close()).await;
             within(30, "close", conn.close()).await;
         }
@@ -687,7 +711,7 @@ fn the_first_stop_of_a_sent_statement_keeps_the_change() {
         let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
         p.keep_alive = None;
         let conn = open(p).await;
-        let s1 = with_a_change(&conn).await;
+        let (s1, _) = with_a_change(&conn).await;
         // Silent from the moment the statement arrives.
         *ice.on.lock() = Some("pg_sleep");
         let (handle, done) = s1.start_script("SELECT pg_sleep(3)", 0, RunRequest::default());
@@ -715,7 +739,7 @@ async fn stuck_with_a_change() -> (Arc<Ice>, Arc<Connection>, Arc<jnana_db::User
     let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
     p.keep_alive = None;
     let conn = open(p).await;
-    let s1 = with_a_change(&conn).await;
+    let (s1, _) = with_a_change(&conn).await;
     *ice.on.lock() = Some("pg_sleep");
     let (handle, done) = s1.start_script("SELECT pg_sleep(3)", 0, RunRequest::default());
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -755,7 +779,7 @@ fn further_stops_on_a_slow_server_close_nothing() {
             let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
             p.keep_alive = None;
             let conn = open(p).await;
-            let s1 = if change { with_a_change(&conn).await } else { held(&conn).await };
+            let s1 = if change { with_a_change(&conn).await.0 } else { held(&conn).await };
             ice.slow.store(true, Ordering::SeqCst);
             let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -797,7 +821,7 @@ fn a_cancel_taken_long_ago_with_no_answer_has_a_way_out() {
         let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
         p.keep_alive = None;
         let conn = open(p).await;
-        let s1 = with_a_change(&conn).await;
+        let (s1, _) = with_a_change(&conn).await;
         ice.mute.store(true, Ordering::SeqCst);
         limits::BREAK_ANSWER.set(Duration::from_secs(3));
         let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
@@ -845,7 +869,7 @@ fn a_late_stop_sends_the_cancel_with_its_words() {
         let (_ice, mut p, _) = silent_relay(Engine::Postgres).await;
         p.keep_alive = None;
         let conn = open(p).await;
-        let s1 = with_a_change(&conn).await;
+        let (s1, _) = with_a_change(&conn).await;
         limits::BREAK_ANSWER.set(Duration::from_secs(8));
         // One handler for the first cancel and each of the five resends.
         let block = "DO $$ BEGIN FOR i IN 1..7 LOOP \
@@ -875,7 +899,7 @@ fn a_held_escape_sends_one_cancel() {
         p.keep_alive = None;
         let log = ActivityLog::default();
         let conn = within(30, "connect", Connection::open(p, log.clone())).await.expect("connects");
-        let s1 = with_a_change(&conn).await;
+        let (s1, _) = with_a_change(&conn).await;
         ice.mute.store(true, Ordering::SeqCst);
         let (handle, _done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -950,7 +974,7 @@ fn a_reconnect_opens_the_control_session_again() {
         for (engine, sleep, word) in [(Engine::Postgres, "SELECT pg_sleep(60)", "pg_sleep"), (Engine::MySql, "SELECT SLEEP(60)", "SLEEP")] {
             let (ice, p, _) = silent_relay(engine).await;
             let conn = open(p).await;
-            let s1 = with_a_change(&conn).await;
+            let (s1, table) = with_a_change(&conn).await;
             // Silent: told, then closed; the control session dies meanwhile.
             *ice.on.lock() = Some(word);
             let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
@@ -963,7 +987,7 @@ fn a_reconnect_opens_the_control_session_again() {
             // The server is back.
             ice.thaw();
             within(30, "reconnect", s1.reconnect_staged(|_, _| {})).await.expect("reconnects");
-            ran(&s1, "INSERT INTO jnana_tt_silent VALUES (2)").await;
+            ran(&s1, &format!("INSERT INTO {table} VALUES (2)")).await;
             assert!(s1.snapshot().txn.is_some(), "{engine:?}: a change is open again");
             tokio::time::sleep(Duration::from_secs(1)).await;
             // Silent again.
@@ -989,17 +1013,13 @@ fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() 
     run(async {
         for (engine, sleep, word) in [(Engine::Postgres, "SELECT pg_sleep(60)", "pg_sleep"), (Engine::MySql, "SELECT SLEEP(60)", "SLEEP")] {
             for from_pool in [false, true] {
-                let (ice, p, _) = silent_relay(engine).await;
+                let (ice, p, direct) = silent_relay(engine).await;
                 let conn = open(p).await;
                 // The tab's lease, as the app holds it: let go, a lost session is closed.
                 let lease = conn.acquire(jnana_db::Borrower(1)).await.expect("the tab's session");
                 let mut s1 = (*lease).clone();
-                ran(&s1, "DROP TABLE jnana_tt_silent").await;
-                ran(&s1, "CREATE TABLE jnana_tt_silent (id int)").await;
-                if let Some(t) = s1.snapshot().txn {
-                    within(30, "commit the table", s1.commit(t.id)).await.expect("commits");
-                }
-                ran(&s1, "INSERT INTO jnana_tt_silent VALUES (1)").await;
+                let table = format!("jnana_tt_back_{from_pool}_{}", std::process::id());
+                a_change_in(&s1, &table).await;
                 limits::RECONNECT.set(Duration::from_secs(4));
                 *ice.on.lock() = Some(word);
                 let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
@@ -1018,8 +1038,8 @@ fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() 
                     drop(lease);
                     tokio::time::sleep(Duration::from_millis(500)).await;
                     let lease = conn.acquire(jnana_db::Borrower(1)).await.expect("a session in its place");
-                    assert_ne!(lease.id, s1.id, "{engine:?}");
                     s1 = (*lease).clone();
+                    assert_eq!(s1.snapshot().link, jnana_db::Link::Connected, "{engine:?}");
                     lease
                 } else {
                     // Brings the session back and is not run.
@@ -1028,7 +1048,7 @@ fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() 
                     drop(handle);
                     lease
                 };
-                ran(&s1, "INSERT INTO jnana_tt_silent VALUES (2)").await;
+                ran(&s1, &format!("INSERT INTO {table} VALUES (2)")).await;
                 assert!(s1.snapshot().txn.is_some(), "{engine:?}: a change is open again");
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 // Silent again.
@@ -1043,6 +1063,9 @@ fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() 
                 drop(handle);
                 drop(lease);
                 within(30, "close", conn.close()).await;
+                let other = open(direct).await;
+                dropped(&other.sessions().remove(0), &table).await;
+                within(30, "close", other.close()).await;
             }
         }
     });
@@ -1097,7 +1120,7 @@ fn a_dead_control_session_is_opened_again_by_the_one_press() {
             let (ice, mut p, _) = silent_relay(Engine::Postgres).await;
             p.keep_alive = None;
             let conn = open(p).await;
-            let s1 = if change { with_a_change(&conn).await } else { held(&conn).await };
+            let s1 = if change { with_a_change(&conn).await.0 } else { held(&conn).await };
             let (handle, done) = s1.start_script("SELECT pg_sleep(30)", 0, RunRequest::default());
             tokio::time::sleep(Duration::from_secs(1)).await;
             ice.cut_lane.store(true, Ordering::SeqCst);
@@ -1224,7 +1247,7 @@ fn a_commit_cut_off_while_waiting_is_no_longer_waiting() {
     run(async {
         let (ice, p, _) = silent_relay(Engine::Postgres).await;
         let conn = open(p).await;
-        let s1 = with_a_change(&conn).await;
+        let (s1, _) = with_a_change(&conn).await;
         let txn = s1.snapshot().txn.expect("open").id;
         ice.freeze();
         tokio::time::sleep(Duration::from_secs(5)).await;

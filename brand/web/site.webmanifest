@@ -1,8 +1,8 @@
 {
   "name": "Jnana",
   "short_name": "Jnana",
-  "theme_color": "#17191E",
-  "background_color": "#17191E",
+  "theme_color": "#009E4F",
+  "background_color": "#009E4F",
   "icons": [
     {
       "src": "icon-192.png",

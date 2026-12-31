@@ -1,14 +1,15 @@
-"""The loading animation: the found part travels around the cube.
+"""The loading animation: the selected column travels around the cube.
 
-The middle row is a band around the cube's four sides (perimeter 4 units; the
-front-left and front-right faces are the visible 0..2). The lit part is 1.5
-units long, exactly what the static mark shows (half the front-left face plus
-the whole front-right face). It moves at a constant speed, one turn per
+The cube's four sides are a band (perimeter 4 units; the front-left and
+front-right faces are the visible 0..2), full height. The lit part is 1.5
+units long, exactly what the static mark shows (the left face's right column
+plus the whole right face). It moves at a constant speed, one turn per
 DURATION seconds, entering at the left edge, crossing the front corner and
 leaving behind the right edge. Frame 0 is the static mark.
 
 Every boundary between ink and lit keeps the mark's seam, so each frame is the
-approved drawing with the lit part somewhere else on the band.
+approved drawing with the lit part somewhere else on the band. The top never
+changes.
 """
 import os, shutil
 import build as B
@@ -20,7 +21,7 @@ START = 0.5         # band position of the lit part's tail in the static mark
 
 
 def _quad(face, s0, s1, z0, z1):
-    """Quad on the middle row between band positions s0..s1 (within one face)."""
+    """Quad on a side between band positions s0..s1 (within one face)."""
     if face == "left":      # y = 1, x = s
         a, b = (s0, 1), (s1, 1)
     else:                   # x = 1, y = 2 - s
@@ -39,10 +40,10 @@ def _intervals(a):
     return out
 
 
-def middle_row(a, cx, cy, h, ink, lit, min_px=None):
-    """SVG paths for the middle row with the lit part's tail at band position a."""
+def sides(a, cx, cy, h, ink, lit, min_px=None):
+    """SVG paths for the two visible sides with the lit part's tail at band position a."""
     k = h / 2.0
-    z0 = B.ROW + B.GAP; z1 = z0 + B.ROW
+    z0, z1 = 0.0, 1.0
     seam = B.SEAM * h
     min_px = seam * 1.2 if min_px is None else min_px
     parts = []
@@ -64,10 +65,10 @@ def middle_row(a, cx, cy, h, ink, lit, min_px=None):
 
 
 def static_parts(cx, cy, h):
-    """Every face of the mark except the middle row."""
+    """The faces that never move: the top."""
     k = h / 2.0; out = []
     for i, (poly, role) in enumerate(B._faces()):
-        if i in (3, 4, 5):          # the middle row's three faces
+        if i != 0:                  # the sides are drawn by sides()
             continue
         pts = B._inset([(cx + x * k, cy + y * k) for x, y in poly], B.SEAM * h / 2)
         out.append((role, "M" + " L".join(f"{x:.2f} {y:.2f}" for x, y in pts) + "Z"))
@@ -91,7 +92,7 @@ def animated_svg(box=256, h=208, theme=None):
     for n in range(FRAMES):
         a = START + 4 * n / FRAMES
         delay = -(FRAMES - n) * DURATION / FRAMES if n else 0
-        paths = "".join(f'<path class="{"l" if r == "lit" else "i"}" d="{d}"/>' for r, d in middle_row(a, cx, cy, h, None, None))
+        paths = "".join(f'<path class="{"l" if r == "lit" else "i"}" d="{d}"/>' for r, d in sides(a, cx, cy, h, None, None))
         style = f' style="animation-delay:{delay:.4f}s"' if n else ""
         body += f'<g class="f f{n}"{style}>{paths}</g>'
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {box} {box}" width="{box}" height="{box}" '
@@ -103,7 +104,7 @@ def frame_svg(n, theme, box=256, h=208, bg=None):
     col = lambda r: theme["lit"] if r == "lit" else theme["ink"]
     body = f'<rect width="{box}" height="{box}" fill="{bg}"/>' if bg else ""
     body += "".join(f'<path fill="{col(r)}" d="{d}"/>' for r, d in static_parts(cx, cy, h))
-    body += "".join(f'<path fill="{col(r)}" d="{d}"/>' for r, d in middle_row(a, cx, cy, h, None, None))
+    body += "".join(f'<path fill="{col(r)}" d="{d}"/>' for r, d in sides(a, cx, cy, h, None, None))
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {box} {box}" width="{box}" height="{box}">{body}</svg>'
 
 

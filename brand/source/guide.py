@@ -41,8 +41,8 @@ def build_guide(palette):
     m = lambda **kw: B.mark(0, 0, h, L["ink"], L["lit"], **kw)
     donts = "".join([
         dont("Don't stretch or squash it", f'<svg {vb} style="transform:scaleX(1.35)">{m()}</svg>'),
-        dont("Don't change the stripes or seams", f'<svg {vb}>{B.mark(0, 0, h, L["ink"], L["lit"], _row=.26, _gap=.11)}</svg>'),
-        dont("Don't recolour the found part", f'<svg {vb}>{B.mark(0, 0, h, L["ink"], "#B3362F")}</svg>'),
+        dont("Don't move the split or the seams", f'<svg {vb}>{B.mark(0, 0, h, L["ink"], L["lit"], _split=.25)}</svg>'),
+        dont("Don't recolour the selected column", f'<svg {vb}>{B.mark(0, 0, h, L["ink"], "#B3362F")}</svg>'),
         dont("Don't rotate or tilt it", f'<svg {vb} style="transform:rotate(-14deg)">{m()}</svg>'),
         dont("Don't use the light version on dark", f'<svg {vb}>{m()}</svg>', bg="#191917"),
         dont("Don't add shadows, glows or outlines", f'<svg {vb} style="filter:drop-shadow(4px 6px 3px rgba(0,0,0,.45))">{m()}</svg>'),
@@ -139,7 +139,7 @@ a{{color:var(--lit)}}
 </style>
 
 <div class="band"><div class="wrap">
-<div style="display:flex;align-items:center;gap:16px;margin-bottom:18px">{inline_mark(44)}<span class="mut">Version 1 · approved mark</span></div>
+<div style="display:flex;align-items:center;gap:16px;margin-bottom:18px">{inline_mark(44)}<span class="mut">Version 2 · approved mark, 31 Dec 2026</span></div>
 <h1>Jnana brand guide</h1>
 <p class="lede">One mark, the app's own colours, and plain words. Everything here is shown in light and dark mode, because Jnana runs in both.</p>
 </div></div>
@@ -149,21 +149,22 @@ a{{color:var(--lit)}}
 </div></div>
 
 <section class="band"><div class="wrap two">
-<div><h2>The mark is a found row</h2>
-<p>Three rows of a table, stacked into a cube the way a database stores them. The middle row stops at half its length, and the part your query found is lit.</p>
-<p class="mut">It says database, table and query in one shape, and it stays one shape at 16 px and at a metre wide.</p></div>
+<div><h2>A cube of data, a selected column, a J</h2>
+<p>Three whole faces read at once as a cube: one solid block of data, a table. Its left face is split into two columns, a table seen side on. The right column is emerald: the column your query selected, the way <code>SELECT</code> picks columns.</p>
+<p>Read the emerald as one shape and it is a J for Jnana: the right face is the stem, the selected column the hook. The letter is made of the cube, not added to it.</p>
+<p class="mut">It stays one shape at 16 px and at a metre wide.</p></div>
 <div><ul class="spec">
-<li><b>Form</b><span>Isometric cube at exact 30°, three equal rows.</span></li>
-<li><b>Rows</b><span><span class="num">0.30</span> of the cube's height each, gaps of <span class="num">0.05</span>.</span></li>
-<li><b>Seams</b><span>Real gaps, <span class="num">6/208</span> of the height. Never drawn as strokes.</span></li>
-<li><b>Found part</b><span>The front half of the middle row, in emerald. The only colour in the mark.</span></li>
+<li><b>Form</b><span>Isometric cube at exact 30°, three whole faces.</span></li>
+<li><b>Split</b><span>The left face, at its middle: two columns of equal width.</span></li>
+<li><b>Seams</b><span>Real gaps, <span class="num">6/208</span> of the height, on every face edge and the split. Never drawn as strokes.</span></li>
+<li><b>Selected column</b><span>The left face's right column and the whole right face, in emerald. The only colour in the mark.</span></li>
 <li><b>Source</b><span><code>brand/source/build.py</code> draws every file from these numbers. Every size is the same drawing.</span></li>
 </ul></div>
 </div></section>
 
 <section class="band"><div class="wrap two">
-<div><h2>Loading: the found part circles the cube</h2>
-<p>The lit part travels along the middle row, from the left edge, across the front corner and out behind the right side, then comes back round. Nothing else moves. One turn takes 2 seconds at a constant speed, and every loop passes through the static mark.</p>
+<div><h2>Loading: the selected column circles the cube</h2>
+<p>The emerald travels round the cube's sides, from the left edge, across the front corner and out behind the right side, then comes back round. The top never changes. One turn takes 2 seconds at a constant speed, and every loop passes through the static mark.</p>
 <p class="mut">Use it for app-level waits with no other progress (startup, a session's first connection), at 32–96 px with a text label under it. Inline waits keep the kit's Spinner. With reduced motion on, the static mark shows instead.</p>
 <p class="mut">Files: <code>motion/jnana-loading.svg</code> (follows the theme), <code>-light</code> / <code>-dark</code> as SVG, animated PNG and GIF. The spec is in <code>docs/DESIGN.md</code>.</p></div>
 <div class="stackv">{pair('<img src="motion/jnana-loading-light.svg" width="160" height="160" alt="Loading animation, light">', '<img src="motion/jnana-loading-dark.svg" width="160" height="160" alt="Loading animation, dark">')}
@@ -172,7 +173,7 @@ a{{color:var(--lit)}}
 
 <section class="band"><div class="wrap stackv">
 <h2>Wordmark and lockups</h2>
-<p>The wordmark is Inter SemiBold at <span class="num">-2%</span> tracking, converted to outlines. In the horizontal lockup its cap height is <span class="num">0.46</span> of the mark's height and the gap is two row heights. Use the lockup where the name isn't already beside it; use the mark alone where it is (the app, GitHub's header).</p>
+<p>The wordmark is Inter SemiBold at <span class="num">-2%</span> tracking, converted to outlines. In the horizontal lockup its cap height is <span class="num">0.46</span> of the mark's height and the gap is <b>2x</b>. Use the lockup where the name isn't already beside it; use the mark alone where it is (the app, GitHub's header).</p>
 {pair(svg_file("logo/jnana-lockup-horizontal.svg"), svg_file("logo/jnana-lockup-horizontal-dark.svg"))}
 {pair(svg_file("logo/jnana-lockup-stacked.svg").replace('style="max-width:100%;height:auto"', 'style="max-width:60%;height:auto"'),
       svg_file("logo/jnana-lockup-stacked-dark.svg").replace('style="max-width:100%;height:auto"', 'style="max-width:60%;height:auto"'))}
@@ -180,12 +181,12 @@ a{{color:var(--lit)}}
 
 <section class="band"><div class="wrap two">
 <div><h2>Clear space and size</h2>
-<p>Keep one row height (<b>x</b>, the height of one row's face) clear on every side of the mark or lockup. Nothing else sits inside it.</p>
+<p>Keep <b>x</b> clear on every side of the mark or lockup: <span class="num">0.15</span> of the cube's height. Nothing else sits inside it.</p>
 <ul class="spec">
-<li><b>Mark</b><span>At least <span class="num">16 px</span> on screen, <span class="num">24 px</span> where the stripes must read, <span class="num">6 mm</span> in print.</span></li>
+<li><b>Mark</b><span>At least <span class="num">16 px</span> on screen, <span class="num">24 px</span> where the two columns must read, <span class="num">6 mm</span> in print.</span></li>
 <li><b>Lockup</b><span>At least <span class="num">96 px</span> wide, <span class="num">25 mm</span> in print.</span></li>
 </ul>
-<p class="mut">At 16 px the mark reads as a cube with an emerald band. It is not redrawn for small sizes.</p></div>
+<p class="mut">At 16 px the mark reads as a cube with an emerald side. It is not redrawn for small sizes.</p></div>
 <div>{pair('<img src="logo/png/jnana-mark-64.png" width="64" alt=""><img src="logo/png/jnana-mark-32.png" width="32" alt=""><img src="logo/png/jnana-mark-16.png" width="16" alt="">',
             '<img src="logo/png/jnana-mark-dark-64.png" width="64" alt=""><img src="logo/png/jnana-mark-dark-32.png" width="32" alt=""><img src="logo/png/jnana-mark-dark-16.png" width="16" alt="">')}</div>
 </div></section>
@@ -212,7 +213,7 @@ a{{color:var(--lit)}}
 
 <section class="band"><div class="wrap stackv">
 <h2>App icons</h2>
-<p>One icon for light and dark, on Apple's 1024 grid (824 px body). There are three tiles; the app ships with the {B.MAIN_TILE} one on macOS, Windows and Linux, and a light tile is also there for Windows. On the green tile the cube is white and the found part near black, so that it stands out from the tile.</p>
+<p>One icon for light and dark, on Apple's 1024 grid (824 px body). There are three tiles; the app ships with the {B.MAIN_TILE} one on macOS, Windows and Linux, and a light tile is also there for Windows. On the green tile the cube is white and the selected column near black, so that it stands out from the tile.</p>
 {tiles}
 <h3>Windows and Linux, and the small mark</h3>
 {pair(f'<div style="display:flex;gap:14px;align-items:end">{win}{winl}</div>', f'<div style="display:flex;gap:14px;align-items:end">{win}{winl}</div>')}
@@ -222,7 +223,6 @@ a{{color:var(--lit)}}
 
 <section class="band"><div class="wrap stackv">
 <h2>In use</h2>
-<p class="mut">The README header, the social preview and <code>web/</code> still have the colours from before emerald: they are not rebuilt, because the product page starts from scratch.</p>
 <h3>README header</h3>
 {pair('<img src="applications/readme-header-light.png" alt="Jnana README header, light">', '<img src="applications/readme-header-dark.png" alt="Jnana README header, dark">')}
 <pre>&lt;picture&gt;
@@ -295,7 +295,7 @@ def build_md(palette):
     on = palette["on_emerald"]
     shade = {c["name"]: c for c in palette["colors"]}
     g = B.ICON_TILES[B.MAIN_TILE]
-    tiles = "; ".join(f'{n}: tile `{t["bg"]}`, cube `{t["ink"]}`, found part `{t["lit"]}`' for n, t in B.ICON_TILES.items())
+    tiles = "; ".join(f'{n}: tile `{t["bg"]}`, cube `{t["ink"]}`, selected column `{t["lit"]}`' for n, t in B.ICON_TILES.items())
     pic = lambda name, alt: (f'<picture><source media="(prefers-color-scheme: dark)" srcset="{name}-dark.png">'
                              f'<img alt="{alt}" src="{name}.png" width="420"></picture>')
     md = f"""# Jnana brand
@@ -305,19 +305,22 @@ This file is the short version for GitHub.
 
 {pic("logo/png/jnana-lockup-horizontal", "Jnana lockup")}
 
-## The mark is a found row
+## A cube of data, a selected column, a J
 
-Three rows of a table, stacked into a cube the way a database stores them. The middle row stops at half its
-length, and the part your query found is lit in emerald.
+- **A table, as a solid.** Three whole faces read at once as a cube: one block of data.
+- **Columns.** The left face is split at its middle: a table seen side on, two columns.
+- **The column you selected.** The right column is emerald: what your query picked out, the way `SELECT` picks columns.
+- **J for Jnana.** Read the emerald as one shape: the right face is the stem, the selected column the hook.
 
-- Isometric cube at exact 30°, three equal rows: each 0.30 of the cube's height, gaps 0.05.
-- Seams are real gaps, 6/208 of the height, never strokes. The found part is the only colour.
-- One drawing at every size. `source/build.py` generates every file; don't redraw it.
+Isometric cube at exact 30°. Seams are real gaps, 6/208 of the height, on every face edge and the split, never
+strokes. Emerald is the only colour. One drawing at every size; `source/build.py` generates every file.
+On the app icon the hexagon is 600 tall on Apple's 824 tile body, centred, its corners on a 300 px circle
+(construction on the canvas "Jnana icon, simplified").
 
 ## Loading animation
 
-The found part circles the cube: the lit part travels along the middle row, across the front corner and out
-behind, then comes back round. One turn per 2 s, constant speed; every loop passes through the static mark.
+The selected column circles the cube: the emerald travels round the cube's sides, across the front corner and
+out behind, then comes back round; the top never changes. One turn per 2 s, constant speed; every loop passes through the static mark.
 Use it for app-level waits (startup, a session's first connection) at 32–96 px with a text label; inline
 waits keep the kit's Spinner. Reduced motion shows the static mark. Full spec: `docs/DESIGN.md`.
 
@@ -361,10 +364,10 @@ No hype words: blazing, seamless, magic, simply, just.
 
 ## Usage
 
-- Clear space: one row height (x) on every side.
-- Minimum size: mark 16 px (24 px where the stripes must read), 6 mm in print; lockup 96 px wide, 25 mm in print.
+- Clear space: x on every side, 0.15 of the cube's height.
+- Minimum size: mark 16 px (24 px where the two columns must read), 6 mm in print; lockup 96 px wide, 25 mm in print.
 - Light files on light backgrounds, `-dark` files on dark ones.
-- Don't stretch, rotate, recolour the found part, change the stripes or seams, or add shadows and outlines.
+- Don't stretch, rotate, recolour the selected column, move the split or the seams, or add shadows and outlines.
 
 ## README header
 
@@ -383,10 +386,10 @@ No hype words: blazing, seamless, magic, simply, just.
 | Lockups | `logo/jnana-lockup-horizontal(-dark).svg`, `logo/jnana-lockup-stacked(-dark).svg`, `logo/jnana-wordmark(-dark).svg` |
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
 | Icon tiles | `icons/variants/{{green,light,dark}}/`: SVG, PNG 16 to 1024, ICNS. {tiles}. `MAIN_TILE` in `source/build.py` picks the app icon: {B.MAIN_TILE}, picked by the user on 30 Dec 2026. |
-| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): flat rows and found part as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `{g["bg"]}`, rows `{g["ink"]}`, found part `{g["lit"]}`. Clear and tinted: found part white, rows grey. |
-| macOS app icon, older macOS | `icons/macos/Jnana.icns` (the geometry of phase 21, direction A, `mac_icon_a`): the {B.MAIN_TILE} tile with the colours above, the glyph at 64 % of the tile, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
-| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html`. Not rebuilt: still the colours from before emerald. |
-| Applications | `applications/`: README header and social preview (not rebuilt: still the colours from before emerald), About, first run, splash |
+| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): the flat cube and the selected column as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `{g["bg"]}`, cube `{g["ink"]}`, selected column `{g["lit"]}`. Clear and tinted: selected column white, cube grey. |
+| macOS app icon, older macOS | `icons/macos/Jnana.icns` (`mac_icon_a`): the {B.MAIN_TILE} tile with the colours above, the hexagon 600 tall on the 824 body and centred, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
+| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html`, in the {B.MAIN_TILE} tile's colours. |
+| Applications | `applications/`: README header, social preview, About, first run, splash |
 | Loading animation | `motion/jnana-loading.svg` (follows theme), `-light` / `-dark` as SVG, animated PNG, GIF |
 | Tokens | `palette/palette.json` |
 

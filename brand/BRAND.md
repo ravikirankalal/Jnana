@@ -5,19 +5,22 @@ This file is the short version for GitHub.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="logo/png/jnana-lockup-horizontal-dark.png"><img alt="Jnana lockup" src="logo/png/jnana-lockup-horizontal.png" width="420"></picture>
 
-## The mark is a found row
+## A cube of data, a selected column, a J
 
-Three rows of a table, stacked into a cube the way a database stores them. The middle row stops at half its
-length, and the part your query found is lit in emerald.
+- **A table, as a solid.** Three whole faces read at once as a cube: one block of data.
+- **Columns.** The left face is split at its middle: a table seen side on, two columns.
+- **The column you selected.** The right column is emerald: what your query picked out, the way `SELECT` picks columns.
+- **J for Jnana.** Read the emerald as one shape: the right face is the stem, the selected column the hook.
 
-- Isometric cube at exact 30°, three equal rows: each 0.30 of the cube's height, gaps 0.05.
-- Seams are real gaps, 6/208 of the height, never strokes. The found part is the only colour.
-- One drawing at every size. `source/build.py` generates every file; don't redraw it.
+Isometric cube at exact 30°. Seams are real gaps, 6/208 of the height, on every face edge and the split, never
+strokes. Emerald is the only colour. One drawing at every size; `source/build.py` generates every file.
+On the app icon the hexagon is 600 tall on Apple's 824 tile body, centred, its corners on a 300 px circle
+(construction on the canvas "Jnana icon, simplified").
 
 ## Loading animation
 
-The found part circles the cube: the lit part travels along the middle row, across the front corner and out
-behind, then comes back round. One turn per 2 s, constant speed; every loop passes through the static mark.
+The selected column circles the cube: the emerald travels round the cube's sides, across the front corner and
+out behind, then comes back round; the top never changes. One turn per 2 s, constant speed; every loop passes through the static mark.
 Use it for app-level waits (startup, a session's first connection) at 32–96 px with a text label; inline
 waits keep the kit's Spinner. Reduced motion shows the static mark. Full spec: `docs/DESIGN.md`.
 
@@ -30,8 +33,8 @@ Files: `motion/jnana-loading.svg` (follows the theme), `-light` / `-dark` as SVG
 | Colour | Light | Dark | Role |
 |---|---|---|---|
 | Paper | `#F7F7F4` | `#191917` | Background, main surface |
-| Ink | `#1E222B` | `#E4E2DC` | Text, the mark's rows |
-| Emerald | `#009E4F` | `#009E4F` | Brand accent: the found part, primary actions |
+| Ink | `#1E222B` | `#E4E2DC` | Text, the mark's cube |
+| Emerald | `#009E4F` | `#009E4F` | Brand accent: the selected column, primary actions |
 | Emerald, lines | `#008342` | `#009E4F` | The accent as a line or icon: focus ring, borders, underlines |
 | Emerald, text | `#006B35` | `#00B85C` | The accent as text: links, labels |
 | Wash | `#ECECE7` | `#252523` | Secondary surfaces: sidebar, gutters |
@@ -83,10 +86,10 @@ No hype words: blazing, seamless, magic, simply, just.
 
 ## Usage
 
-- Clear space: one row height (x) on every side.
-- Minimum size: mark 16 px (24 px where the stripes must read), 6 mm in print; lockup 96 px wide, 25 mm in print.
+- Clear space: x on every side, 0.15 of the cube's height.
+- Minimum size: mark 16 px (24 px where the two columns must read), 6 mm in print; lockup 96 px wide, 25 mm in print.
 - Light files on light backgrounds, `-dark` files on dark ones.
-- Don't stretch, rotate, recolour the found part, change the stripes or seams, or add shadows and outlines.
+- Don't stretch, rotate, recolour the selected column, move the split or the seams, or add shadows and outlines.
 
 ## README header
 
@@ -104,11 +107,11 @@ No hype words: blazing, seamless, magic, simply, just.
 | Mark | `logo/jnana-mark.svg`, `logo/jnana-mark-dark.svg`, `-mono` (currentColor), `-black`, `-white` |
 | Lockups | `logo/jnana-lockup-horizontal(-dark).svg`, `logo/jnana-lockup-stacked(-dark).svg`, `logo/jnana-wordmark(-dark).svg` |
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
-| Icon tiles | `icons/variants/{green,light,dark}/`: SVG, PNG 16 to 1024, ICNS. green: tile `#009E4F`, cube `#FFFFFF`, found part `#0B0B0C`; light: tile `#F7F7F4`, cube `#1E222B`, found part `#009E4F`; dark: tile `#17191E`, cube `#E4E2DC`, found part `#009E4F`. `MAIN_TILE` in `source/build.py` picks the app icon: green, picked by the user on 30 Dec 2026. |
-| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): flat rows and found part as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `#009E4F`, rows `#FFFFFF`, found part `#0B0B0C`. Clear and tinted: found part white, rows grey. |
-| macOS app icon, older macOS | `icons/macos/Jnana.icns` (the geometry of phase 21, direction A, `mac_icon_a`): the green tile with the colours above, the glyph at 64 % of the tile, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
-| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html`. Not rebuilt: still the colours from before emerald. |
-| Applications | `applications/`: README header and social preview (not rebuilt: still the colours from before emerald), About, first run, splash |
+| Icon tiles | `icons/variants/{green,light,dark}/`: SVG, PNG 16 to 1024, ICNS. green: tile `#009E4F`, cube `#FFFFFF`, selected column `#0B0B0C`; light: tile `#F7F7F4`, cube `#1E222B`, selected column `#009E4F`; dark: tile `#17191E`, cube `#E4E2DC`, selected column `#009E4F`. `MAIN_TILE` in `source/build.py` picks the app icon: green, picked by the user on 30 Dec 2026. |
+| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): the flat cube and the selected column as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `#009E4F`, cube `#FFFFFF`, selected column `#0B0B0C`. Clear and tinted: selected column white, cube grey. |
+| macOS app icon, older macOS | `icons/macos/Jnana.icns` (`mac_icon_a`): the green tile with the colours above, the hexagon 600 tall on the 824 body and centred, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
+| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html`, in the green tile's colours. |
+| Applications | `applications/`: README header, social preview, About, first run, splash |
 | Loading animation | `motion/jnana-loading.svg` (follows theme), `-light` / `-dark` as SVG, animated PNG, GIF |
 | Tokens | `palette/palette.json` |
 
