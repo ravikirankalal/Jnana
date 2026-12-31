@@ -440,7 +440,9 @@ fn changes_the_server(stmt: &str) -> bool {
     match text(0) {
         "RESET" => matches!(text(1), "MASTER" | "REPLICA" | "SLAVE" | "BINARY"),
         "START" | "STOP" => matches!(text(1), "REPLICA" | "SLAVE" | "GROUP_REPLICATION"),
-        "SET" => server_wide_set(&all).is_some(),
+        // An account's default roles: no setting of this session, so never
+        // replayed after a reconnect, and a write.
+        "SET" => server_wide_set(&all).is_some() || (text(1) == "DEFAULT" && text(2) == "ROLE"),
         _ => false,
     }
 }

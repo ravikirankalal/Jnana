@@ -1833,7 +1833,10 @@ impl UserSession {
             let told = match (verb.as_str(), held) {
                 ("COMMIT", None) if ends && !failed => Some("No transaction was open, so there was nothing to commit.".to_string()),
                 ("ROLLBACK", None) if ends && !failed => Some("No transaction was open, so there was nothing to roll back.".to_string()),
-                ("COMMIT" | "END" | "ROLLBACK" | "SET", _) => None,
+                ("COMMIT" | "END" | "ROLLBACK", _) => None,
+                // The session's autocommit has its own note (above); SET
+                // PASSWORD and SET DEFAULT ROLE are told below.
+                ("SET", _) if engine == Engine::MySql && crate::engine::mysql::dialect::autocommit_set(stmt).is_some() => None,
                 // DDL, or MySQL's BEGIN: it committed what was open, also
                 // when the statement itself then failed.
                 (_, Some((writes, uncounted)))

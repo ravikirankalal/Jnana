@@ -1361,6 +1361,21 @@ mod tests {
     }
 
     #[test]
+    fn set_password_and_set_default_role_commit_the_open_transaction() {
+        let engine = Engine::MySql;
+        for sql in ["SET PASSWORD = 'x'", "SET PASSWORD FOR u = 'x'", "SET DEFAULT ROLE r TO u", "SET DEFAULT ROLE NONE"] {
+            assert_eq!(TxnStep::of(sql, engine), TxnStep::Commits, "{sql}");
+            assert_eq!(crate::safety::classify(sql, engine), StatementClass::Write, "{sql}: no session setting");
+            let mut h = Harness::new();
+            h.checked("START TRANSACTION", engine, true, 0, ServerTxn::None);
+            let t = h.txn();
+            h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+            let e = h.checked(sql, engine, true, 0, ServerTxn::None);
+            assert_eq!(e, [SessionEvent::TxnCommitted(t.id)], "{sql}");
+        }
+    }
+
+    #[test]
     fn a_prepared_transaction_is_told_as_prepared() {
         let engine = Engine::Postgres;
         let mut h = Harness::new();

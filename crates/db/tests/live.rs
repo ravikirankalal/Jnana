@@ -951,6 +951,42 @@ fn live_mysql_a_listed_statement_with_nothing_open_leaves_nothing_open() {
     });
 }
 
+/// SET PASSWORD (to the same one) and SET DEFAULT ROLE commit what is open,
+/// with Confirm commits and without, and say so.
+#[test]
+fn live_mysql_set_password_and_set_default_role_say_they_committed() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let other = connected(Engine::MySql).await;
+        apply(&other, "DROP TABLE IF EXISTS jnana_setp").await;
+        apply(&other, "CREATE TABLE jnana_setp (a int)").await;
+        let password = profile(Engine::MySql).password;
+        for confirm in [false, true] {
+            let mut p = profile(Engine::MySql);
+            p.confirm_commits = confirm;
+            let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+            let mariadb = conn.sessions().remove(0).server_info().version.contains("MariaDB");
+            let set_password = if mariadb { format!("SET PASSWORD = PASSWORD('{password}')") } else { format!("SET PASSWORD = '{password}'") };
+            let set_role = if mariadb { "SET DEFAULT ROLE NONE".to_string() } else { "SET DEFAULT ROLE NONE TO CURRENT_USER".to_string() };
+            for (saved, sql) in [set_password, set_role].into_iter().enumerate() {
+                one(&conn, "START TRANSACTION", 10).await;
+                one(&conn, "INSERT INTO jnana_setp VALUES (1)", 10).await;
+                let r = one(&conn, &sql, 10).await;
+                assert_eq!(r.note.as_deref(), Some("This statement committed the open transaction (1 write)."), "{sql}: {r:?}");
+                assert!(!conn.in_transaction(), "{sql}");
+                let count = (usize::from(confirm) * 2 + saved + 1).to_string();
+                assert_eq!(rows(&one(&other, "SELECT count(*) FROM jnana_setp", 10).await).cell(0, 0), Some(count.as_str()), "{sql}");
+                commit_open(&other).await;
+            }
+            step("close", conn.close()).await;
+        }
+        apply(&other, "DROP TABLE jnana_setp").await;
+        step("close", other.close()).await;
+    });
+}
+
 /// A Stop that lands on the COMMIT itself proves nothing on MySQL and
 /// MariaDB: whenever it isn't a success, it is told as unknown, never as
 /// rolled back. Swept over delays, so some cancels land inside the COMMIT.
