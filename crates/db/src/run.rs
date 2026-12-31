@@ -284,6 +284,9 @@ impl RunState {
 /// answers the statement itself, however long it takes.
 pub(crate) const CANCEL_DELIVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// A control session that had died says so in its error before this; one that fails later got no answer, which is a silent server's.
+const DIED_BY: std::time::Duration = std::time::Duration::from_millis(2500);
+
 /// How long opening the control session anew may take before the server is
 /// out of reach: several ways there and back, on a slow line each a second.
 const LANE_OPENING: std::time::Duration = std::time::Duration::from_secs(8);
@@ -390,10 +393,11 @@ impl RunShared {
         }
         let delivery = if lane_open(session).await { CANCEL_DELIVERY } else { std::time::Duration::ZERO };
         self.stop_by(run, std::time::Instant::now() + delivery);
+        let asked = std::time::Instant::now();
         let mut r = session.cancel_running(run).await;
         // The control session itself had died, unnoticed until now: that
         // says nothing of the server. It is opened anew and asked once more.
-        if matches!(r, Err(CancelError::Failed(_))) && session.engine() != crate::Engine::Oracle && session.lane_has_session().await == Some(false) {
+        if matches!(r, Err(CancelError::Failed(_))) && asked.elapsed() < DIED_BY && session.engine() != crate::Engine::Oracle && session.lane_has_session().await == Some(false) {
             self.stop_not_needed(run);
             if lane_open(session).await {
                 self.stop_by(run, std::time::Instant::now() + CANCEL_DELIVERY);
@@ -1085,6 +1089,7 @@ impl RunCancel {
             Some(false) => return self.send_again(session, run, by, repeats).await,
             Some(true) => {}
             None => {
+                let asked_at = std::time::Instant::now();
                 let on = session.clone();
                 // Not cut off where it takes long: the lane ends its own wait.
                 let mut request = crate::runtime().spawn(async move { on.cancel_running(run).await });
@@ -1096,6 +1101,7 @@ impl RunCancel {
                 // that says nothing of the server. It is opened anew and
                 // asked once more.
                 if matches!(answered, Some(Ok(Err(CancelError::Failed(_)))))
+                    && asked_at.elapsed() < DIED_BY
                     && session.engine() != crate::Engine::Oracle
                     && session.lane_has_session().await == Some(false)
                     && lane_open(session).await

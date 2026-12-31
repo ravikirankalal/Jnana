@@ -563,7 +563,8 @@ impl ControlLane {
             CancelPath::ControlSession => false,
             CancelPath::Break | CancelPath::Unavailable(_) => return Ok(false),
         };
-        if !failed && self.conn.lock().await.is_some() {
+        // One in use is open: waiting for it would wait for the very cancel whose time this starts.
+        if !failed && self.conn.try_lock().map_or(true, |conn| conn.is_some()) {
             return Ok(false);
         }
         let _one = self.opening.lock().await;

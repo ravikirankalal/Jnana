@@ -463,14 +463,15 @@ mod tests {
             bytes: 0,
         };
         let into = root.join("shop");
-        let first = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None);
+        let (landed, _names) = futures::channel::mpsc::unbounded();
+        let first = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None, &HashSet::new(), &landed);
         assert_eq!(first.files, vec![into.join("reports/refunds.sql")]);
         assert_eq!(first.scripts, 1);
         // Again: the same file is there, nothing new to undo.
-        let again = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None);
+        let again = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None, &HashSet::new(), &landed);
         assert!(again.files.is_empty());
         // Scripts off: nothing copied.
-        let none = bring_now(Uuid::new_v4(), Engine::Postgres, &[script], None, None);
+        let none = bring_now(Uuid::new_v4(), Engine::Postgres, &[script], None, None, &HashSet::new(), &landed);
         assert!(none.files.is_empty());
     }
 }
