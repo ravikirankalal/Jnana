@@ -451,4 +451,6 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     the server takes it, the marker follows after 1 s only if the call is
     still under way (urgent data is lost through SSH) or, as python-oracledb
     does, before the leftover of a break is read; a second BREAK gets a second
-    RESET.
+    RESET. The timer is armed only for a call in flight, sends nothing once
+    the break was met, and its marker is not sent twice; a second RESET only
+    where a break went out, so an ordinary error reads as before.

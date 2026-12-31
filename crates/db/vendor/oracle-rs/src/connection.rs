@@ -364,8 +364,15 @@ struct ConnectionInner {
     oob: bool,
     oob_check: bool,
     /// The server's BREAK marker was met and reset since the last call began
-    /// (jnana patch 46).
-    break_seen: bool,
+    /// (jnana patch 46), shared with the break's timer (patch 56).
+    break_seen: Arc<AtomicBool>,
+    /// The break's timer sent the INTERRUPT marker (jnana patch 56).
+    interrupted: Arc<AtomicBool>,
+    /// A break went out since this call began: the connection's `break_sent`
+    /// (jnana patch 56).
+    broke: Arc<AtomicBool>,
+    /// The leftover of the last call's break is being read.
+    draining: bool,
     /// On TLS: what the handshake was made with and the host it named, for
     /// the second one a server may ask (jnana patch 52).
     tls: Option<(TlsConfig, String)>,
@@ -521,7 +528,10 @@ impl ConnectionInner {
             oob: false,
             oob_check: false,
             redirect_data: None,
-            break_seen: false,
+            break_seen: Default::default(),
+            interrupted: Default::default(),
+            broke: Default::default(),
+            draining: false,
             tls: None,
         }
     }
@@ -554,11 +564,12 @@ impl ConnectionInner {
         // jnana patch 56: after the urgent byte the server waits for the
         // INTERRUPT marker when the call answered without meeting it
         // (python-oracledb `_process_message`).
-        if self.oob && !self.break_seen && matches!(self.stream, Some(OracleStream::Plain(_))) {
+        let met = self.break_seen.load(Ordering::SeqCst);
+        if self.oob && !met && !self.interrupted.load(Ordering::SeqCst) && matches!(self.stream, Some(OracleStream::Plain(_))) {
             self.send_marker(3).await?;
         }
         let Some(OracleStream::Plain(tcp)) = &self.stream else { return Ok(None) };
-        let wait = if self.break_seen { LEFTOVER_AFTER_RESET } else { LEFTOVER_WAIT };
+        let wait = if met { LEFTOVER_AFTER_RESET } else { LEFTOVER_WAIT };
         // Peeked, so that giving up takes no byte from the stream.
         let mut byte = [0u8; 1];
         match tokio::time::timeout(wait, tcp.peek(&mut byte)).await {
@@ -788,7 +799,7 @@ impl ConnectionInner {
     async fn exchange_reset(&mut self, trigger: &[u8]) -> Result<Option<bytes::Bytes>> {
         const MARKER_TYPE_RESET: u8 = 2;
 
-        self.break_seen = true;
+        self.break_seen.store(true, Ordering::SeqCst);
 
         // Send reset marker
         self.send_marker(MARKER_TYPE_RESET).await?;
@@ -825,7 +836,10 @@ impl ConnectionInner {
     /// it, and skipping it left both sides waiting.
     async fn answer_second_break(&mut self, marker: &[u8]) -> Result<()> {
         const MARKER_TYPE_BREAK: u8 = 1;
-        if marker.len() >= PACKET_HEADER_SIZE + 3 && marker[PACKET_HEADER_SIZE + 2] == MARKER_TYPE_BREAK {
+        // Only where a break went out: an ordinary error's markers are read
+        // as before.
+        let ours = self.draining || self.broke.load(Ordering::SeqCst);
+        if ours && marker.len() >= PACKET_HEADER_SIZE + 3 && marker[PACKET_HEADER_SIZE + 2] == MARKER_TYPE_BREAK {
             self.send_marker(2).await?;
         }
         Ok(())
@@ -981,6 +995,8 @@ pub struct BreakHandle {
     sent: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
     calls: Arc<AtomicU64>,
+    met: Arc<AtomicBool>,
+    interrupted: Arc<AtomicBool>,
 }
 
 /// How long a call may go on after the urgent byte before the INTERRUPT
@@ -1037,16 +1053,20 @@ impl BreakHandle {
         if self.sent.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
+        // Read before anything goes: the call it is for. Odd: one is on.
+        let call = self.calls.load(Ordering::SeqCst);
         let sent = if self.oob { send_urgent(&self.socket) } else { write_interrupt(&self.socket, self.large_sdu) };
         if sent.is_err() {
             self.sent.store(false, Ordering::SeqCst);
-        } else if self.oob {
+        } else if self.oob && call % 2 == 1 {
             if let Ok(socket) = self.socket.try_clone() {
                 let (calls, large_sdu) = (self.calls.clone(), self.large_sdu);
-                let call = calls.load(Ordering::SeqCst);
+                let (met, interrupted) = (self.met.clone(), self.interrupted.clone());
                 std::thread::spawn(move || {
                     std::thread::sleep(INTERRUPT_AFTER);
-                    if calls.load(Ordering::SeqCst) == call {
+                    // Not once the call ended or the break was met.
+                    if calls.load(Ordering::SeqCst) == call && !met.load(Ordering::SeqCst) {
+                        interrupted.store(true, Ordering::SeqCst);
                         let _ = write_interrupt(&socket, large_sdu);
                     }
                 });
@@ -1274,6 +1294,7 @@ impl Connection {
         inner.tls = tls;
         inner.stream = Some(stream);
         inner.state = ConnectionState::Connected;
+        let break_sent = inner.broke.clone();
 
         let conn = Connection {
             inner: Arc::new(Mutex::new(inner)),
@@ -1281,7 +1302,7 @@ impl Connection {
             closed: AtomicBool::new(false),
             id,
             break_handle: std::sync::OnceLock::new(),
-            break_sent: Default::default(),
+            break_sent,
             stopped: Default::default(),
             calls: Default::default(),
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
@@ -1302,7 +1323,8 @@ impl Connection {
                     let sent = conn.break_sent.clone();
                     let stopped = conn.stopped.clone();
                     let calls = conn.calls.clone();
-                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu, oob: inner.oob, sent, stopped, calls });
+                    let (met, interrupted) = (inner.break_seen.clone(), inner.interrupted.clone());
+                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu, oob: inner.oob, sent, stopped, calls, met, interrupted });
                 }
             }
         }
@@ -1367,6 +1389,7 @@ impl Connection {
         if self.break_sent.swap(false, Ordering::SeqCst) {
             // Let go part-way, the connection is cut as any call's is.
             call.unanswered = true;
+            call.draining = true;
             let in_step = match call.drop_late_break().await {
                 Ok(None) => true,
                 Ok(Some(packet)) => {
@@ -1382,7 +1405,9 @@ impl Connection {
                 self.closed.store(true, Ordering::Relaxed);
             }
         }
-        call.break_seen = false;
+        call.draining = false;
+        call.break_seen.store(false, Ordering::SeqCst);
+        call.interrupted.store(false, Ordering::SeqCst);
         call
     }
 
@@ -3070,7 +3095,7 @@ impl Connection {
             // skipped it when the server's marker was already a RESET, and
             // the server then waited for it forever (a cancel hung the run).
             // A RESET already received skips waiting for the server's.
-            inner.break_seen = true;
+            inner.break_seen.store(true, Ordering::SeqCst);
             self.send_marker(&mut inner, 2).await?;
             let mut got_reset = marker_type == 2;
             if !got_reset {
@@ -5656,6 +5681,7 @@ impl Connection {
                     // We MUST complete the reset handshake or the connection will be in a bad state
 
                     // Send RESET marker to server
+                    inner.break_seen.store(true, Ordering::SeqCst);
                     if let Err(e) = self.send_marker(inner, 2).await {
                         inner.state = ConnectionState::Closed;
                         return Err(e);
@@ -6257,13 +6283,14 @@ mod tests {
         inner.state = ConnectionState::Ready;
         inner.large_sdu = true;
         inner.capabilities.ttc_field_version = 12;
+        let break_sent = inner.broke.clone();
         let conn = Connection {
             inner: Arc::new(Mutex::new(inner)),
             config: Config::new("127.0.0.1", port, "SVC", "user", "pass"),
             closed: AtomicBool::new(false),
             id: 0,
             break_handle: std::sync::OnceLock::new(),
-            break_sent: Default::default(),
+            break_sent,
             stopped: Default::default(),
             calls: Default::default(),
             ttc_field_version: AtomicU8::new(12),
@@ -6493,8 +6520,11 @@ mod tests {
     #[tokio::test]
     async fn test_a_break_after_our_reset_is_answered_with_another() {
         let (conn, mut server) = stand_in().await;
+        let cancelled = conn.break_sent.clone();
         let served = tokio::spawn(async move {
             read_request(&mut server).await;
+            // A cancel goes out while the statement runs.
+            cancelled.store(true, Ordering::SeqCst);
             // The error's BREAK, our RESET, then the cancel's BREAK: the
             // server sends nothing more until a second RESET.
             server.write_all(&marker(1)).await.unwrap();
