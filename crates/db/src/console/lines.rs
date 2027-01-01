@@ -13,8 +13,8 @@ pub const DRAWN_LINES: usize = 5;
 
 /// `value` as a Terminal block and a tab's Activity draw it: cut to
 /// [`DRAWN_CHARS`] and [`DRAWN_LINES`] with "…", and a tab as "→", one column
-/// wide, as the client counted it; whether it was cut. What is copied,
-/// exported or saved is the value itself.
+/// wide, as the client counted it; whether it was cut. The value itself is
+/// what is kept and exported, and what CSV copies (TSV blanks its breaks).
 pub fn drawn_value(value: &str) -> (Cow<'_, str>, bool) {
     let (shown, cut) = cut_value(value, '…');
     let shown = if shown.contains('\t') { Cow::Owned(shown.replace('\t', "→")) } else { shown };

@@ -923,7 +923,7 @@ fn a_new_result_is_raw_and_a_restored_one_keeps_its_view(cx: &mut TestAppContext
 }
 
 /// A value of 1 MB in Raw: what is drawn is short (its row, and the others
-/// padded to it), the block says so, and Copy has every character.
+/// padded to it), the block says so, and Copy as CSV has every character.
 #[gpui_kit::test]
 fn a_huge_value_is_drawn_short_and_copied_whole(cx: &mut TestAppContext) {
     let (window, tab) = open_tab(cx);
@@ -946,11 +946,13 @@ fn a_huge_value_is_drawn_short_and_copied_whole(cx: &mut TestAppContext) {
             window.render_frame(cx);
             window.render_frame(cx);
             let said = window.find(ElementId::NamedInteger("terminal-block-cut".into(), id)).label().map(str::to_string).unwrap_or_default();
-            assert!(said.starts_with("Long values end in “…” here."), "{said}");
+            assert_eq!(said, "Long values end in “…” here. Copy as CSV keeps them whole.");
             tab.read(cx).result_scroll(id).max_offset().x
         })
         .expect("the test window is open");
     assert!(wide < px(20_000.), "500 characters and their padding are drawn, not a megabyte: {wide:?}");
+    // TSV, the format a copy starts with, blanks a value's tabs and breaks.
+    tab.update(cx, |t, cx| t.set_copy_format(crate::block::CopyFormat::Csv, cx));
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click(ElementId::from(gpui_kit::SharedString::from(format!("terminal-result-copy-{id}"))), cx);

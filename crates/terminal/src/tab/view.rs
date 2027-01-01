@@ -775,7 +775,15 @@ impl TerminalTab {
             self.result_capped(block),
             // Printed lines that are not drawn whole say so, and where all is.
             (printed.cut && shaped_none).then(|| {
-                CappedLine::new(("terminal-block-cut", block.id), "Long values end in “…” here. Copy keeps every character.").into_any_element()
+                // Only forms that keep a value's line breaks and tabs are
+                // named: CSV of the one result's rows, else the text as
+                // printed (no rows, or several results).
+                let words = if block.table.is_some() && block.statements.len() == 1 {
+                    "Long values end in “…” here. Copy as CSV keeps them whole."
+                } else {
+                    "Long lines end in “…” here. Copy as Plain text keeps them whole."
+                };
+                CappedLine::new(("terminal-block-cut", block.id), words).into_any_element()
             }),
             foot,
             open,
