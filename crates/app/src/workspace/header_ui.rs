@@ -1135,6 +1135,14 @@ impl Workspace {
         Some((t, word))
     }
 
+    /// The query or table tab in front on `id`, while its session is lost.
+    pub(super) fn front_lost_tab(&self, id: Uuid, cx: &App) -> Option<Entity<jnana_query::QueryTab>> {
+        if self.conns.active_id() != Some(id) || self.front_terminal().is_some() {
+            return None;
+        }
+        self.front_query().filter(|t| t.read(cx).connection(cx) == Some(id) && t.read(cx).session_is_lost())
+    }
+
     /// The switcher header's line 2 for `id` (its state part).
     pub(super) fn switcher_state_line(&self, id: Uuid, profile: &jnana_db::ConnectionProfile, cx: &App) -> SwitcherLine {
         let state = self.connection_state(id, cx);
@@ -1142,12 +1150,17 @@ impl Workspace {
         let name = profile.display_name();
         let target = profile.target();
         let short = jnana_ui::PaneLayout::global(cx).sidebar_width().is_some_and(|w| w < gpui_kit::px(SHORT_PANEL));
+        let terminal = self.front_terminal_word(id, cx).map(|(_, w)| w);
+        // The connection may well be connected while the tab in front has
+        // lost its session: the line says that of the tab.
+        let query_tab = terminal.is_none() && self.front_lost_tab(id, cx).is_some();
         let mut line = switcher_line(&Facts {
             state: &state,
             name: &name,
             host: &profile.host,
             target: &target,
-            terminal: self.front_terminal_word(id, cx).map(|(_, w)| w),
+            terminal: terminal.or_else(|| query_tab.then_some(ConnWord::SessionLost { ago: None })),
+            query_tab,
             lost: registry.lost_sessions(id).len(),
             waits_for_click: self.waits_for_click(id, cx),
             apply_pending: self.apply_pending.contains(&id),
@@ -1200,6 +1213,11 @@ impl Workspace {
             (Target::Terminal, action) => {
                 if let Some((tab, _)) = self.front_terminal_word(id, cx) {
                     tab.update(cx, |t, cx| t.run_conn_action(action, window, cx));
+                }
+            }
+            (Target::Tab, _) => {
+                if let Some(tab) = self.front_lost_tab(id, cx) {
+                    tab.update(cx, |t, cx| t.reconnect_session(window, cx));
                 }
             }
             (Target::Connection, ConnAction::EnterPassword) => {

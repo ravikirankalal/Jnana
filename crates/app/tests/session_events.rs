@@ -178,6 +178,76 @@ fn a_long_lost_strip_is_one_line_with_its_buttons_whole(cx: &mut TestAppContext)
     });
 }
 
+/// The tab's session is gone and the connection lives (the pool closes a
+/// lost one): the window says so of the tab, Reconnect is seen to act at
+/// once, says why when it fails, and clears what waited when it works.
+#[gpui_kit::test]
+fn reconnect_on_the_lost_bar_acts_and_says_so(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["UPDATE a SET x = 1"], 1)), vec![], vec![])]);
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("connection-header-this-terminal").label(), Some("this tab: Session lost"));
+        assert_eq!(w.find("status-connection-state").label(), Some("orders: Session lost"));
+        assert!(shown(w, "status-reconnect"));
+    });
+    ui.click(cx, "lost-strip-reconnect");
+    ui.look(cx, |w, _| assert_eq!(w.find("lost-strip-reconnect").label(), Some("Reconnecting\u{2026}")));
+    let finish = |ui: &Ui, cx: &mut TestAppContext, outcome: Result<(), String>| {
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(outcome, window, cx)));
+    };
+    finish(&ui, cx, Err("connection refused".into()));
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Couldn’t reconnect to shop (test).") && said.contains("connection refused"), "{said}");
+        assert!(shown(w, "connection-header-this-terminal"), "still lost");
+    });
+    // The status bar's button does the same, and what was undone is told.
+    ui.click(cx, "status-reconnect");
+    finish(&ui, cx, Ok(()));
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Transaction 7 was rolled back by the server.") && said.contains("Jnana reconnected"), "{said}");
+        assert!(!shown(w, "lost-strip-reconnect") && !shown(w, "connection-header-this-terminal"));
+    });
+}
+
+/// "Nothing was undone" is never said over a loss: not for another session's
+/// loss after it, and not for a statement whose outcome isn't known.
+#[gpui_kit::test]
+fn the_lost_strip_never_says_nothing_was_undone_over_a_loss(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let said = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find("lost-strip").label().unwrap_or_default().to_string());
+    let mut running = lost(None, vec![], vec![]);
+    if let SessionEvent::SessionLost { in_flight, .. } = &mut running {
+        *in_flight = Some(jnana_db::InFlight::Unknown { statement: "UPDATE a SET x = 1".into() });
+    }
+    push(&ui, cx, id, vec![running]);
+    let words = said(&ui, cx);
+    assert!(words.contains("whether it took effect isn’t known") && !words.contains("nothing was undone"), "{words}");
+    // A transaction lost, then an idle session of the connection too.
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![]), lost(None, vec![], vec![])]);
+    let words = said(&ui, cx);
+    assert!(words.starts_with("Transaction 7 was rolled back by the server."), "{words}");
+    // A reconnect that fails and then works still tells what was undone.
+    push(&ui, cx, id, vec![SessionEvent::ReconnectFailed { message: "refused".into(), by: Default::default() }, reconnected(vec![])]);
+    let words = said(&ui, cx);
+    assert!(words.starts_with("Transaction 7 was rolled back by the server.") && !words.contains("nothing was undone"), "{words}");
+}
+
+/// A table tab's query line can't be typed in: no line and column for it.
+#[gpui_kit::test]
+fn a_table_tab_has_no_cursor_in_the_status_bar(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.look(cx, |w, _| assert!(shown(w, "status-cursor")));
+    ui.open_table(cx, "public", "orders");
+    ui.look(cx, |w, _| assert!(!shown(w, "status-cursor")));
+}
+
 #[gpui_kit::test]
 fn a_lost_transaction_says_what_the_server_undid(cx: &mut TestAppContext) {
     let ui = boot(cx);

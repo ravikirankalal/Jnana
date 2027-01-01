@@ -263,10 +263,18 @@ impl Workspace {
                 // Board CS: the status bar follows the front tab, terminals
                 // included ("Terminal 1: Session lost" + Reconnect).
                 let front = self.front_terminal_word(id, cx).map(|(t, w)| (t.read(cx).title().to_string(), w));
+                // A query or table tab in front that lost its session says so
+                // while the connection lives.
+                let lost_tab = (front.is_none() && state == ConnState::Connected).then(|| self.front_lost_tab(id, cx)).flatten();
+                let query_tab = lost_tab.is_some();
+                let front = front.or_else(|| lost_tab.map(|t| (t.read(cx).title().to_string(), ConnWord::SessionLost { ago: None })));
                 // A terminal in front tells its own session, never a query
                 // tab's behind it.
                 let front_state = if front.is_some() { ConnState::Connected } else { state.clone() };
-                let told = conn_line::status_line(&front_state, self.sessions.since(id, now), &name, front.as_ref().map(|(t, w)| (t.as_str(), w.clone())));
+                let mut told = conn_line::status_line(&front_state, self.sessions.since(id, now), &name, front.as_ref().map(|(t, w)| (t.as_str(), w.clone())));
+                if query_tab && let Some((_, _, actions)) = told.as_mut() {
+                    actions.iter_mut().for_each(|(_, target)| *target = conn_line::Target::Tab);
+                }
                 let lost = state == ConnState::Lost || told.is_some();
                 if connections.waits_for_keychain(id) {
                     bar = bar.lead(state_segment(id, state, connection_name(&name, env, short, read_only.clone(), cx), Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
@@ -508,7 +516,8 @@ impl Workspace {
         if editor_front && self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved)) {
             bar = bar.right(segment("status-saved", "Saved".into()).text_color(muted));
         }
-        let editor_front = editor_front && self.active_tab().is_some();
+        // A table tab's query line can't be typed in: no cursor to tell.
+        let editor_front = editor_front && self.active_tab().is_some_and(|t| !t.read(cx).is_table_tab());
         bar.when(editor_front, |bar| {
             let cursor: SharedString = format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into();
             bar.right(segment("status-cursor", cursor).text_color(muted))

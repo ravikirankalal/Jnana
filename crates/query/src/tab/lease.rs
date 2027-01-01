@@ -327,11 +327,19 @@ impl QueryTab {
     /// Reopens the session after it was lost (through Connections, which
     /// owns sessions); with `run_again`, then sends the statements of the
     /// failed run again. Nothing re-runs without this click.
-    pub(super) fn reconnect(&mut self, run_again: bool, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reconnect(&mut self, run_again: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.awaiting_reconnect.is_some() || self.running.is_some() {
             return;
         }
         let Some(id) = self.connection(cx) else { return };
+        // The connection is fine and holds no lost session of this tab's (the
+        // pool closed it): there is nothing for the connection to reconnect,
+        // so the tab opens its own.
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        let held_lost = self.own_session_key(cx).and_then(|key| connections.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
+        if self.session_is_lost() && connections.status(id) == ConnStatus::Connected && !connections.is_lost(id) && !held_lost && !connections.reconnect_asks_first(id) {
+            return self.open_own_session(id, run_again, window, cx);
+        }
         // Where the window asks first, nothing is under way to wait for (and
         // nothing is run again by itself after the answer).
         if !ConnectionRegistry::global(cx).read(cx).reconnect_asks_first(id) {

@@ -72,6 +72,14 @@ pub enum LostStrip {
 }
 
 impl LostStrip {
+    /// Whether it still waits for a session: nothing has replaced the lost
+    /// one, and no run went out since.
+    fn waits_for_session(&self) -> bool {
+        matches!(self, LostStrip::Lost { reconnected: false, run_since: false, .. } | LostStrip::Failed { .. })
+    }
+}
+
+impl LostStrip {
     pub fn reconnected(&self) -> bool {
         matches!(self, LostStrip::Lost { reconnected: true, .. })
     }
@@ -119,6 +127,19 @@ impl LostStrip {
                 let when = if *manual && !*reconnected { String::new() } else { format!(" at {at}") };
                 (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}{undone}.{then}"))
             }
+            // No transaction Jnana knows of, but a statement was running:
+            // it is never said that nothing was undone.
+            LostStrip::Lost { name, at, txn: None, commit_unknown: true, manual, reconnected, .. } => {
+                let then = match (*reconnected, *manual) {
+                    (true, _) => "",
+                    (false, true) => " Reconnect to continue.",
+                    (false, false) => RECONNECTING,
+                };
+                (
+                    format!("{name} lost its session at {at}."),
+                    format!("A statement was still running: whether it took effect isn’t known. Check the data before you run it again.{then}"),
+                )
+            }
             LostStrip::Lost { name, at, txn: None, manual: true, reconnected: false, production, .. } => {
                 let who = if *production { "Production".to_string() } else { name.clone() };
                 (
@@ -141,7 +162,7 @@ impl LostStrip {
 
     /// The strip's tone: info once nothing was undone and Jnana reconnected.
     pub fn is_info(&self) -> bool {
-        matches!(self, LostStrip::Lost { txn: None, reconnected: true, .. })
+        matches!(self, LostStrip::Lost { txn: None, reconnected: true, commit_unknown: false, .. })
     }
 
     /// Its button: Reconnect while a Manual session waits, Try again after a
@@ -307,11 +328,23 @@ impl QueryTab {
             .map(|p| (p.display_name(), p.reconnect == ReconnectMode::Manual, p.environment == Some(jnana_db::Environment::Production)))
             .unwrap_or_default();
         match notice {
-            SessionNotice::Lost { txn, in_flight, settings: _, temp_objects, .. } => {
+            SessionNotice::Lost { txn, in_flight, settings, temp_objects, .. } => {
+                // Another session of the connection that lost nothing never
+                // takes over from a loss still on show: "nothing was undone"
+                // would be said over what was.
+                let told = matches!(
+                    &self.lost_strip,
+                    Some(LostStrip::Lost { reconnected: false, txn: Some(_), .. } | LostStrip::Lost { reconnected: false, commit_unknown: true, .. })
+                );
+                if told && txn.is_none() && in_flight.is_none() {
+                    return;
+                }
                 let writes = txn.as_ref().map(|t| (t.statements, t.rows_changed));
                 self.lost_in_flight = in_flight.clone();
                 self.lost_writes = writes;
                 self.lost_temp = temp_objects.clone();
+                self.lost_settings = settings.clone();
+                self.lost_before = None;
                 self.lost_strip = Some(LostStrip::Lost {
                     name: name.clone(),
                     at: chrono::Local::now().format("%H:%M").to_string(),
@@ -320,7 +353,7 @@ impl QueryTab {
                     production,
                     reconnected: false,
                     // The session reports a COMMIT in flight as unknown.
-                    commit_unknown: txn.is_some() && matches!(in_flight, Some(InFlight::Unknown { .. })),
+                    commit_unknown: matches!(in_flight, Some(InFlight::Unknown { .. })),
                     run_since: false,
                 });
                 // The statement in flight, if its run already reported it.
@@ -342,29 +375,28 @@ impl QueryTab {
                 for m in &mut self.messages {
                     m.session_lost = false;
                 }
-                match self.lost_strip.take() {
+                // A failed reconnect stands over what was lost: that is
+                // what the news is about, not the failure any more.
+                let was = match self.lost_strip.take() {
+                    Some(LostStrip::Failed { .. }) => self.lost_before.take(),
+                    was => was,
+                };
+                match was {
                     // The tab has gone on already: only what was undone is
                     // still news.
                     Some(strip @ LostStrip::Lost { txn: Some(_), run_since: true, .. }) => self.lost_strip = Some(strip),
                     Some(LostStrip::Lost { run_since: true, .. }) => {}
                     Some(LostStrip::Lost { name, at, txn, manual, production, commit_unknown, .. }) => {
                         // With nothing undone, the user's own Reconnect needs no strip.
-                        if txn.is_some() || !manual {
+                        if txn.is_some() || commit_unknown || !manual {
                             self.lost_strip =
                                 Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown, run_since: false });
                         }
                     }
-                    _ if refused_run => {}
-                    _ => self.lost_strip = Some(LostStrip::Lost {
-                        name: name.clone(),
-                        at: chrono::Local::now().format("%H:%M").to_string(),
-                        txn: None,
-                        manual,
-                        production,
-                        reconnected: true,
-                        commit_unknown: false,
-                        run_since: false,
-                    }),
+                    // No loss of this tab's is on show: what another
+                    // session's reconnect lost or kept isn't known here, so
+                    // nothing is claimed.
+                    _ => {}
                 }
                 if let Some(f) = self.lost_in_flight.clone() {
                     self.restate_in_flight(&f, true, cx);
@@ -388,7 +420,7 @@ impl QueryTab {
                 if during_run {
                     self.run_notice = Some(false);
                 }
-                self.lost_strip = Some(LostStrip::Failed { name, message: message.clone() });
+                self.fail_strip(name, message.clone());
                 let mut m = Message::new(Tone::Error, "Couldn’t reconnect", Some(message.clone()));
                 m.session_lost = true;
                 m.offers_run_again = self.run_sent == 0;
@@ -399,6 +431,127 @@ impl QueryTab {
                 self.messages.push(m);
                 self.keep_one_reconnect();
             }
+        }
+        cx.notify();
+    }
+
+    /// The strip says a reconnect failed; what was lost is kept, to be told
+    /// again once one works.
+    fn fail_strip(&mut self, name: String, message: String) {
+        if let Some(was @ LostStrip::Lost { .. }) = self.lost_strip.replace(LostStrip::Failed { name, message }) {
+            self.lost_before = Some(was);
+        }
+    }
+
+    /// Whether the tab's session is gone and nothing has replaced it: the
+    /// window says so beside the connection, which may well be connected.
+    pub fn session_is_lost(&self) -> bool {
+        self.lost_strip.as_ref().is_some_and(LostStrip::waits_for_session)
+    }
+
+    /// Reconnect, from the window: this tab's session again, at once.
+    pub fn reconnect_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reconnect(false, window, cx);
+    }
+
+    /// The pool closes a lost session, so the connection's Reconnect has
+    /// nothing of this tab's to replace: the tab takes a connection of its
+    /// own now and asks the server whether it answers.
+    pub(super) fn open_own_session(&mut self, id: uuid::Uuid, run_again: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.awaiting_reconnect = Some(AwaitReconnect { run_again });
+        cx.notify();
+        // A simulated connection has no pool: the test says how it went.
+        #[cfg(any(test, feature = "test-support"))]
+        if ConnectionRegistry::global(cx).read(cx).is_simulated(id) {
+            return;
+        }
+        let (me, title) = (self.me, self.title());
+        let acquire = match ConnectionRegistry::global(cx).update(cx, |c, _| c.acquire(me, id, title)) {
+            Ok(acquire) => acquire,
+            Err(e) => return self.own_session_failed(id, e.to_string(), cx),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = match acquire.await {
+                Ok(lease) => {
+                    let session: Arc<UserSession> = (*lease).clone();
+                    let asked = session.clone();
+                    let answers = jnana_db::runtime().spawn(async move { asked.ping().await.is_some() }).await.unwrap_or(false);
+                    let opened = answers.then(|| (session.id, session.snapshot().epoch));
+                    drop(lease);
+                    opened.ok_or_else(|| "The server didn’t answer on the new connection.".to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            _ = this.update_in(cx, |this, window, cx| this.own_session_opened(id, opened, window, cx));
+        })
+        .detach();
+    }
+
+    /// How [`Self::open_own_session`] ended.
+    fn own_session_opened(&mut self, id: uuid::Uuid, opened: Result<(jnana_db::SessionId, Epoch), String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(wait) = self.awaiting_reconnect else { return };
+        if self.connection(cx) != Some(id) {
+            return;
+        }
+        let (session, epoch) = match opened {
+            Ok(opened) => opened,
+            Err(e) => return self.own_session_failed(id, e, cx),
+        };
+        self.last_session = Some(SessionKey::new(id, session));
+        let was = match self.lost_strip.take() {
+            Some(LostStrip::Failed { .. }) => self.lost_before.take(),
+            was => was,
+        };
+        if let Some(LostStrip::Lost { name, at, txn, manual, production, commit_unknown, .. }) = was {
+            // What the fresh session doesn't have: offered for Replay.
+            let (settings, temp) = (std::mem::take(&mut self.lost_settings), std::mem::take(&mut self.lost_temp));
+            self.not_restored = (!settings.is_empty() || !temp.is_empty())
+                .then(|| NotRestored { name: name.clone(), epoch, settings, temp, expanded: false, replay: Replay::Idle });
+            // With nothing undone, the user's own Reconnect needs no strip.
+            if txn.is_some() || commit_unknown || !manual {
+                self.lost_strip = Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown, run_since: false });
+            }
+        }
+        self.reconnected_by_user(wait, window, cx);
+    }
+
+    fn own_session_failed(&mut self, id: uuid::Uuid, message: String, cx: &mut Context<Self>) {
+        self.awaiting_reconnect = None;
+        let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
+        self.fail_strip(name, message.clone());
+        let mut said = Message::new(Tone::Error, "Couldn’t reconnect", Some(message.clone()));
+        said.session_lost = true;
+        self.messages.push(said);
+        self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", jnana_db::Speaker::Jnana, &message), cx);
+        self.keep_one_reconnect();
+        cx.notify();
+    }
+
+    /// Headless tests: how the tab's own Reconnect went, on a simulated
+    /// connection.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn finish_reconnect_for_test(&mut self, outcome: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.connection(cx) else { return };
+        self.own_session_opened(id, outcome.map(|_| (jnana_db::SessionId::FIRST, Epoch::FIRST)), window, cx);
+    }
+
+    /// The user's Reconnect brought a session: say so, and send what they
+    /// asked to have sent again.
+    fn reconnected_by_user(&mut self, wait: AwaitReconnect, window: &mut Window, cx: &mut Context<Self>) {
+        self.awaiting_reconnect = None;
+        for m in &mut self.messages {
+            m.session_lost = false;
+        }
+        self.messages.push(Message::new(Tone::Success, "Reconnected", None));
+        // The same row the failure wrote, moved on rather than a second one
+        // that disagrees with it (phase 23).
+        self.push_not_sent(super::not_sent::reconnected(), cx);
+        if wait.run_again && self.is_table_tab() {
+            // A table tab's Retry: load the table query as the bar says now.
+            self.start(RunKind::Table, window, cx);
+        } else if wait.run_again && let Some(script) = self.last_script.clone() {
+            let kind = self.run_kind.unwrap_or(RunKind::Statement);
+            self.launch_again(script, kind, window, cx);
         }
         cx.notify();
     }
@@ -492,7 +645,7 @@ impl QueryTab {
     /// committed stays, without the claim; a strip waiting for Reconnect
     /// stays too.
     fn drop_stale_strip(&mut self) {
-        if let Some(LostStrip::Lost { commit_unknown: true, reconnected, manual, .. }) = &mut self.lost_strip {
+        if let Some(LostStrip::Lost { txn: Some(_), commit_unknown: true, reconnected, manual, .. }) = &mut self.lost_strip {
             if *reconnected {
                 *reconnected = false;
                 *manual = false;
@@ -814,22 +967,14 @@ impl QueryTab {
         };
         match status {
             ConnStatus::Connected if !connections.is_lost(id) => {
-                self.awaiting_reconnect = None;
-                for m in &mut self.messages {
-                    m.session_lost = false;
+                // The connection being fine says nothing of this tab's
+                // session, which its Reconnect may have had nothing to
+                // replace: it takes one of its own before it says so.
+                if self.session_is_lost() {
+                    self.open_own_session(id, wait.run_again, window, cx);
+                } else {
+                    self.reconnected_by_user(wait, window, cx);
                 }
-                self.messages.push(Message::new(Tone::Success, "Reconnected", None));
-                // The same row the failure wrote, moved on rather than a
-                // second one that disagrees with it (phase 23).
-                self.push_not_sent(super::not_sent::reconnected(), cx);
-                if wait.run_again && self.is_table_tab() {
-                    // A table tab's Retry: load the table query as the bar says now.
-                    self.start(RunKind::Table, window, cx);
-                } else if wait.run_again && let Some(script) = self.last_script.clone() {
-                    let kind = self.run_kind.unwrap_or(RunKind::Statement);
-                    self.launch_again(script, kind, window, cx);
-                }
-                cx.notify();
             }
             ConnStatus::Failed(e) => {
                 self.awaiting_reconnect = None;
@@ -1170,6 +1315,8 @@ impl QueryTab {
                             )
                         })
                         .children(button.map(|label| {
+                            // Under way, it says so.
+                            let label = if busy { "Reconnecting\u{2026}" } else { label };
                             Button::new("lost-strip-reconnect")
                                 .primary()
                                 .small()

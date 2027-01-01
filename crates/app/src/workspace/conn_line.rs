@@ -22,6 +22,8 @@ pub(super) enum Target {
     Connection,
     /// The terminal in front: its own session.
     Terminal,
+    /// The query or table tab in front: its own session.
+    Tab,
 }
 
 /// The part after the connection's words, when there is one.
@@ -57,6 +59,8 @@ pub(super) struct Facts<'a> {
     pub target: &'a str,
     /// The terminal in front on this connection, by its own session's word.
     pub terminal: Option<ConnWord>,
+    /// `terminal` is the word of a query or table tab in front instead.
+    pub query_tab: bool,
     /// Held sessions of the connection whose link is lost.
     pub lost: usize,
     /// A Production connection restored at launch, waiting for its Connect.
@@ -85,12 +89,13 @@ pub(super) fn switcher_line(f: &Facts) -> SwitcherLine {
         ConnState::Connected => {
             // Row 2 and row 6: the terminal in front differs.
             if let Some(t) = f.terminal.clone().filter(|t| *t != ConnWord::Connected) {
-                let full = format!("this terminal: {}", t.label());
+                let (what, target) = if f.query_tab { ("tab", Target::Tab) } else { ("terminal", Target::Terminal) };
+                let full = format!("this {what}: {}", t.label());
                 let text = match (&t, f.short) {
-                    (ConnWord::SessionLost { .. }, true) => "this terminal lost".to_string(),
+                    (ConnWord::SessionLost { .. }, true) => format!("this {what} lost"),
                     _ => full.clone(),
                 };
-                let actions = t.actions().iter().map(|a| (*a, Target::Terminal)).collect();
+                let actions = t.actions().iter().map(|a| (*a, target)).collect();
                 return SwitcherLine { full: format!("Connected · {full}"), word, text: "Connected".into(), extra: Some(Extra::ThisTerminal { word: t, text, full }), actions };
             }
             // Row 3: another tab's session lost, counted.
@@ -113,7 +118,7 @@ pub(super) fn switcher_line(f: &Facts) -> SwitcherLine {
             let text = word.line(f.name);
             // Every session lost: the connection's Reconnect brings them all
             // back, the terminal's included.
-            let target = if *f.state != ConnState::Lost && f.terminal.as_ref().is_some_and(|t| *t != ConnWord::Connected) { Target::Terminal } else { Target::Connection };
+            let target = if *f.state != ConnState::Lost && !f.query_tab && f.terminal.as_ref().is_some_and(|t| *t != ConnWord::Connected) { Target::Terminal } else { Target::Connection };
             let actions = word.actions().iter().map(|a| (*a, target)).collect();
             line(word, text, actions)
         }
@@ -169,7 +174,7 @@ mod tests {
     }
 
     fn facts(state: &ConnState) -> Facts<'_> {
-        Facts { state, name: "Shop", host: "localhost", target: "localhost:5432/shop", terminal: None, lost: 0, waits_for_click: false, apply_pending: false, short: false }
+        Facts { state, name: "Shop", host: "localhost", target: "localhost:5432/shop", terminal: None, query_tab: false, lost: 0, waits_for_click: false, apply_pending: false, short: false }
     }
 
     /// CS row 1: all connected: the host, no action.

@@ -827,6 +827,10 @@ pub struct QueryTab {
     lost_writes: Option<(usize, u64)>,
     /// Temporary tables the last lost session took with it.
     lost_temp: Vec<String>,
+    /// And the settings of the user's it had.
+    lost_settings: Vec<String>,
+    /// What the strip said was lost, while it says a reconnect failed.
+    lost_before: Option<session_ui::LostStrip>,
     /// Statements of the current (or last) run that reached the server.
     run_sent: usize,
     /// The run's table query was never sent: the session was found lost.
@@ -1085,6 +1089,8 @@ impl QueryTab {
             lost_in_flight: None,
             lost_writes: None,
             lost_temp: Vec::new(),
+            lost_settings: Vec::new(),
+            lost_before: None,
             run_sent: 0,
             table_unread: false,
             table_reread: false,
