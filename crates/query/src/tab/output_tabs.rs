@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::h_flex;
-use gpui_kit::{AnyElement, Context, ParentElement as _, Pixels, ScrollHandle, SharedString, Styled as _, Window, div, point, px};
+use gpui_kit::{AnyElement, Context, Focusable as _, ParentElement as _, Pixels, ScrollHandle, SharedString, Styled as _, Window, div, point, px};
 use jnana_ui::system::{ResultItem, ResultStrip, hidden_tabs};
 
 use super::{OutputBody, OutputKind, PanelSize, QueryTab, StatementOutput};
@@ -82,6 +82,9 @@ impl QueryTab {
         if !self.activity_front || self.panel == PanelSize::Collapsed {
             self.log.switched = Some(std::time::Instant::now());
         }
+        if !self.activity_front {
+            self.activity_took_rows = false;
+        }
         self.activity_front = true;
         self.output_kind = OutputKind::Results;
         if self.panel == PanelSize::Collapsed {
@@ -104,7 +107,17 @@ impl QueryTab {
 
     /// Activity forward, with the keyboard in it.
     pub fn show_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A table tab's rows with the keyboard have it again after ⌘J back.
+        let from_rows = if self.activity_front {
+            self.activity_took_rows
+        } else {
+            self.table.is_some()
+                && self.selected_table().is_some_and(|t| {
+                    t.read(cx).focus_handle(cx).is_focused(window) || (self.focus_handle.is_focused(window) && t.read(cx).delegate().awaits_keys())
+                })
+        };
         self.front_activity(cx);
+        self.activity_took_rows = from_rows;
         self.log.focus.focus(window, cx);
     }
 
@@ -118,6 +131,15 @@ impl QueryTab {
         self.log.find = None;
         let focus = gpui_kit::Focusable::focus_handle(&*self, cx);
         focus.focus(window, cx);
+        // The grid takes it from the tab once it is drawn again.
+        if std::mem::take(&mut self.activity_took_rows)
+            && let Some(table) = self.selected_table()
+        {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().take_keys_when_drawn(focus);
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 

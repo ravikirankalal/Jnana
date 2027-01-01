@@ -273,6 +273,10 @@ impl QueryTab {
             }
             // Held for a run still loading, and the keyboard still there.
             None if tab.is_focused(window) => {}
+            // Held, and the keyboard outside the tab (another tab, the
+            // palette): a run that waited for its connection comes through
+            // here again, and the rows still take it when it is back.
+            None if self.results_ui.read(cx).holds_rows() && window.focused(cx).is_some() && !tab.contains_focused(window, cx) => {}
             // Held since a run that brought no rows, and run again by a
             // button of the tab's (or from nowhere): held on, unless the
             // person is in a field, or in Activity or rows kept from it.

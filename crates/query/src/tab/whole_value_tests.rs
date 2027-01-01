@@ -655,6 +655,49 @@ fn a_run_leaves_the_keyboard_in_activity(cx: &mut TestAppContext) {
     assert!(vcx.update(|window, _| list.is_focused(window)));
 }
 
+/// A run that waited for a connection comes through its start again with the
+/// person in another tab: the rows still take the keyboard and the cell.
+#[gpui_kit::test]
+fn a_run_started_again_while_away_keeps_the_keyboard_and_the_cell(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    answer_late(&tab, &mut vcx);
+    key(&mut vcx, KEEP);
+    let was = vcx.update(|window, cx| window.focused(cx).expect("the tab's"));
+    vcx.update(|window, cx| cx.focus_handle().focus(window, cx));
+    draw(&mut vcx);
+    run_again(&tab, &mut vcx);
+    arrive(&mut vcx);
+    vcx.update(|window, cx| was.focus(window, cx));
+    draw(&mut vcx);
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
+}
+
+/// ⌘J to Activity and back gives the keyboard back to the rows that had it,
+/// and not to rows that didn't.
+#[gpui_kit::test]
+fn activity_and_back_returns_the_keyboard_to_the_rows(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 3);
+    let toggle = |vcx: &mut VisualTestContext| {
+        tab.update_in(vcx, |t, window, cx| t.toggle_activity(window, cx));
+        draw(vcx);
+    };
+    toggle(&mut vcx);
+    toggle(&mut vcx);
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    key(&mut vcx, "down");
+    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
+    tab.update_in(&mut vcx, |t, window, cx| gpui_kit::Focusable::focus_handle(t, cx).focus(window, cx));
+    draw(&mut vcx);
+    toggle(&mut vcx);
+    toggle(&mut vcx);
+    assert!(!rows_have_keyboard(&tab, &mut vcx), "the keyboard was on the tab");
+}
+
 /// With no cell chosen, an arrow starts again where the last one was.
 #[gpui_kit::test]
 fn an_arrow_after_escape_chooses_the_last_cell_again(cx: &mut TestAppContext) {

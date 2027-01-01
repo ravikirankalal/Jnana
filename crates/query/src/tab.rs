@@ -654,6 +654,8 @@ pub struct QueryTab {
     log_view: Entity<log_view::LogView>,
     /// Activity is in front of the results, in the output area.
     activity_front: bool,
+    /// The rows had the keyboard when Activity took it.
+    activity_took_rows: bool,
     /// What the row of output tabs remembers between frames ([`output_tabs`]).
     tab_row: output_tabs::TabRow,
     /// The result tabs opened from Activity.
@@ -1046,6 +1048,7 @@ impl QueryTab {
             log: log::TabLog::new(cx),
             log_view,
             activity_front: false,
+            activity_took_rows: false,
             tab_row: Default::default(),
             opened: Default::default(),
             cancel_requests: 0,
