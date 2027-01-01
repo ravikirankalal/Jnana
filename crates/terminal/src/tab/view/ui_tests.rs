@@ -1033,6 +1033,38 @@ fn an_agents_rows_are_the_results_rows_and_unseen_ones_are_told(cx: &mut TestApp
     assert!(tab.update(cx, |t, cx| t.annotate(id, Some(vec![21]), None, "Bot", cx)).is_err(), "21 rows: 0 to 20");
 }
 
+/// With nothing but a blank line between two results, the second one's rows
+/// are not the first one's.
+#[gpui_kit::test]
+fn the_next_results_rows_never_join_a_one_row_result(cx: &mut TestAppContext) {
+    let (_, tab) = open_tab(cx);
+    let table = |rows: usize| {
+        jnana_db::Outcome::Rows(jnana_db::ResultSet {
+            columns: vec![jnana_db::Column::new("v", "text")],
+            cells: (0..rows).map(|i| Some(format!("v{i}").into())).collect(),
+            truncated: false,
+        })
+    };
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        // No footer to end the first result: only the blank line does.
+        t.console.parse("\\pset footer off");
+        let mut result = cart_lines(0);
+        result.outcome = table(1);
+        let id = push_answer(t, &result, cx);
+        result.outcome = table(3);
+        let (lines, mark, _) = t.take_result(id, &result, false, false, cx);
+        t.push_lines(id, std::iter::once(crate::block::Line::out("")).chain(lines).collect(), mark, cx);
+        id
+    });
+    tab.read_with(cx, |t, _| {
+        let rows = Block::row_lines_in(&t.blocks[0].lines);
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), [1], "one row of one line");
+    });
+    let refused = tab.update(cx, |t, cx| t.annotate(id, Some(vec![1]), None, "Bot", cx));
+    assert!(refused.is_err_and(|why| why.contains("shows 1 result rows; row 1 is past them")), "refused, truthfully");
+}
+
 /// Wide letters beside a long value are drawn once, in their place.
 #[gpui_kit::test]
 fn wide_letters_beside_a_long_value_are_drawn_once(cx: &mut TestAppContext) {

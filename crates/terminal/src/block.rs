@@ -1105,21 +1105,27 @@ impl Block {
 
     /// The lines of each of the first result's rows among `lines` (the
     /// block's or those it shows), in row order: a value of several lines is
-    /// still one row. Lines that name no row (a block saved before they did)
-    /// count a row each, as [`Self::data_rows`] finds them.
+    /// still one row. One row's lines stand next to each other; the tail of a
+    /// result whose first lines were let go (`\watch`) is passed over. Lines
+    /// that name no row at all (a block saved before they did) count a row
+    /// each, as [`Self::data_rows`] finds them.
     pub fn row_lines_in<L: std::borrow::Borrow<Line>>(lines: &[L]) -> Vec<Vec<usize>> {
         let mut rows: Vec<Vec<usize>> = Vec::new();
+        let mut named = false;
         for (ix, l) in lines.iter().map(std::borrow::Borrow::borrow).enumerate() {
+            named |= l.row.is_some();
             match l.row {
                 Some(r) if r == rows.len() => rows.push(vec![ix]),
-                Some(r) if r + 1 == rows.len() => rows[r].push(ix),
+                Some(r) if r + 1 == rows.len() && rows[r].last() == Some(&(ix - 1)) => rows[r].push(ix),
+                // No first row yet.
+                Some(_) if rows.is_empty() => {}
                 // The next result's rows.
                 Some(_) => break,
                 None if !rows.is_empty() && l.kind == LineKind::Muted => break,
                 None => {}
             }
         }
-        if rows.is_empty() {
+        if !named {
             return Self::data_rows_in(lines).into_iter().map(|ix| vec![ix]).collect();
         }
         rows

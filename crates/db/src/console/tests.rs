@@ -699,6 +699,28 @@ fn the_cut_form_takes_the_shape_the_whole_values_get() {
 }
 
 #[test]
+fn the_dots_of_a_cut_never_turn_the_cut_form_vertical() {
+    // Its fifth line is its widest: cut, that line is one column wider.
+    let result = one_value(&format!("a\nb\nc\nd\n{}\nz", "x".repeat(70)));
+    let mut tables = 0;
+    for width in 60..100 {
+        let mut psql = pg();
+        psql.settings.expanded = Expanded::Auto;
+        psql.settings.width = Some(width);
+        let mut mysql = my();
+        mysql.settings.auto_vertical = true;
+        mysql.settings.width = Some(width);
+        for (console, vertical) in [(psql, "RECORD 1"), (mysql, "1. row")] {
+            let (cut, _) = console.format_drawn(&result, false).expect("a value to cut");
+            let whole = console.format(&result, false).contains(vertical);
+            assert_eq!(cut.iter().any(|l| l.text.contains(vertical)), whole, "at width {width}");
+            tables += usize::from(!whole);
+        }
+    }
+    assert!(tables > 0, "some widths print a table");
+}
+
+#[test]
 fn a_cut_value_that_ends_in_dots_is_still_said_to_be_cut() {
     let (cut, first) = pg().format_drawn(&one_value(&format!("{}…", "x".repeat(600))), false).expect("cut");
     assert!(cut[first].text.ends_with('…') && cut[first].text.chars().count() < 510, "{}", cut[first].text);

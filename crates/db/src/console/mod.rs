@@ -706,11 +706,16 @@ impl Console {
     /// (headings, rules, NULLs, values by their column's kind), for the
     /// terminal's colours.
     pub fn format_lines(&self, result: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
+        self.lines_by(self.formatter(), result, expanded)
+    }
+
+    /// [`Self::format_lines`] printed by `formatter`.
+    fn lines_by(&self, formatter: Formatter, result: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
         let failed = matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_));
         let out = if self.exit_notice && !failed && scan::squash_upper(&result.sql) == "ROLLBACK" {
             lines::text_lines(EXIT_ROLLED_BACK, LineRole::Other)
         } else {
-            self.formatter().format_lines(result, expanded)
+            formatter.format_lines(result, expanded)
         };
         // Decision 14: substitution's "Ran as" line instead of VERIFY.
         match &self.shown_ran_as {
@@ -755,7 +760,14 @@ impl Console {
             sent: result.sent.clone(),
         };
         let mut first = None;
-        let mut printed = self.format_lines(&short, vertical);
+        // The shape is settled above: nothing chooses it again from the cut
+        // widths, which a "…" can make one column wider.
+        let mut formatter = self.formatter();
+        if formatter.settings.expanded == Expanded::Auto {
+            formatter.settings.expanded = Expanded::Off;
+        }
+        formatter.settings.auto_vertical = false;
+        let mut printed = self.lines_by(formatter, &short, vertical);
         for (ix, line) in printed.iter_mut().enumerate() {
             if line.text.contains(CUT) {
                 line.text = line.text.replace(CUT, "…");
