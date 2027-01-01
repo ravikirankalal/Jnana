@@ -1,7 +1,7 @@
 //! Board `panel-places`: the tabs inside a panel, Table details' Columns, Keys
 //! & indexes and DDL, in the look and on the height of the results' tabs (the
 //! user: "It looks shorter than the rest", "This looks like new one. That
-//! should not be the case"). Before, after, and the window's look to choose by.
+//! should not be the case").
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new; the results' segment, raised on its track.
@@ -12,7 +12,8 @@
 //!   moved and closed; everywhere else tabs are fixed places, and are segments.
 //!
 //! Reviewed against the defaults it could fall into: the kit's own tab bar is
-//! the third look this removes; a menu of places would hide two of three.
+//! the third look this removes; the window tabs' look says "can be closed"; a
+//! menu of places would hide two of three.
 //!
 //! Not here: the tabs (`jnana_ui::system::SheetTabs`), the panel (`pane`).
 
@@ -22,7 +23,7 @@ use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElem
 use jnana_ui::system::{IconButton, QueryBar, ResultItem, ResultStrip, SectionHeader, SheetTab, SheetTabs};
 use jnana_ui::{Accent, AppIcon};
 
-use super::pane::{Front, Look, Pane, Place, Start};
+use super::pane::{Front, Pane, Place, Start};
 use super::{LEAST, USUAL};
 use crate::table_query_bar::filter_button;
 use crate::{Board, EntryPoint};
@@ -38,7 +39,7 @@ pub const PANEL_PLACES: Board = Board {
         EntryPoint { place: "⌘I; ⌘⇧I; \"Table details\" in a table's menu", opens: "the panel, unchanged", new: false },
         EntryPoint { place: "a tab over the sheets in Edit schema, and its New button", opens: "unchanged", new: false },
     ],
-    size: (1380., 1560.),
+    size: (1380., 1260.),
     root: "panel-places",
     render,
 };
@@ -126,13 +127,9 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
     let orders = Start::new("orders", Front::Table("orders"));
     let beside_query = Start::new("orders", Front::Query("orders"));
     let line = |states: Vec<AnyElement>| h_flex().w_full().px_3().gap_4().items_start().children(states);
-    let compared = vec![
-        state("pp-before", "Before", USUAL, Start { look: Look::Before, ..orders }, window, cx),
-        state("pp-after", "After: the results’ look", USUAL, orders, window, cx),
-    ];
-    let choice = vec![
-        state("pp-window", "The other choice: the window tabs’ look", USUAL, Start { look: Look::Window, ..orders }, window, cx),
-        state("pp-query", "After, beside a query tab", USUAL, Start { place: Place::Keys, ..beside_query }, window, cx),
+    let usual = vec![
+        state("pp-table", "Beside a table tab", USUAL, orders, window, cx),
+        state("pp-query", "Beside a query tab", USUAL, Start { place: Place::Keys, ..beside_query }, window, cx),
     ];
     let narrow = vec![
         state("pp-least", "Narrowest", LEAST, Start { place: Place::Keys, ..orders }, window, cx),
@@ -144,8 +141,7 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .gap(rems(0.8))
         .pb(rems(1.))
         .bg(cx.theme().background)
-        .child(line(compared))
-        .child(line(choice))
+        .child(line(usual))
         .child(line(narrow))
         .child(line(vec![sheets("pp-sheets", "Edit schema’s sheets", 48.), sheets("pp-sheets-least", "Narrow", 26.)]))
         .test_support()
@@ -166,7 +162,7 @@ mod tests {
         let window = crate::tests::open(&PANEL_PLACES, cx);
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            for id in ["pp-after", "pp-least", "pp-view"] {
+            for id in ["pp-table", "pp-least", "pp-view"] {
                 let (places, query) = (window.find(key(id, "tabs")).bounds(), window.find(key(id, "bar")).bounds());
                 assert_eq!(places.size.height, jnana_ui::BAR_HEIGHT, "{id}");
                 assert!((places.bottom() - query.bottom()).abs() <= px(0.5), "{id}: {places:?} beside {query:?}");

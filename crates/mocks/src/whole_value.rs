@@ -83,19 +83,33 @@ fn count_lines(lines: &[&str]) -> String {
 fn written(id: &str, lines: &[&'static str], caret: bool, cx: &App) -> AnyElement {
     let last = lines.len().saturating_sub(1);
     let drawn = lines.iter().enumerate().map(|(n, line)| {
-        let words = div().min_w_0().min_h(rems(1.25)).child(Label::new(*line).id(key(id, &format!("line-{n}"))));
-        match caret && n == last {
-            true => h_flex().items_center().child(words).child(div().w(px(1.)).h(rems(0.9)).bg(cx.theme().foreground)).into_any_element(),
-            false => words.into_any_element(),
+        let part = key(id, &format!("line-{n}"));
+        if !(caret && n == last) {
+            return div().min_w_0().min_h(rems(1.25)).child(Label::new(*line).id(part)).into_any_element();
         }
+        // Word by word, so that the caret stands right after the last one
+        // wherever the line wraps.
+        let bar = div().flex_none().w(px(1.)).h(rems(0.9)).bg(cx.theme().foreground);
+        h_flex()
+            .id(part)
+            .test_support()
+            .aria_label(*line)
+            .w_full()
+            .min_h(rems(1.25))
+            .flex_wrap()
+            .items_center()
+            .children(line.split_inclusive(' ').map(|word| div().flex_none().child(word)))
+            .child(bar)
+            .into_any_element()
     });
     v_flex().w_full().children(drawn).into_any_element()
 }
 
-/// The field's own scrollbar, where the value goes on below.
+/// The field's own scrollbar, where the value goes on below: as the kit draws
+/// it, in the room its text field keeps free at the lines' ends.
 fn scrolls(content: AnyElement, cx: &App) -> AnyElement {
-    let thumb = div().absolute().right(px(2.)).top(px(2.)).w(px(6.)).h(rems(2.)).rounded_full().bg(cx.theme().muted_foreground.opacity(0.4));
-    div().relative().size_full().child(content).child(thumb).into_any_element()
+    let thumb = div().absolute().right(px(4.)).top(px(4.)).w(px(6.)).h(rems(3.2)).rounded_full().bg(cx.theme().muted_foreground.opacity(0.4));
+    div().relative().size_full().pr(px(12.)).child(content).child(thumb).into_any_element()
 }
 
 fn copy(id: &str) -> IconButton {

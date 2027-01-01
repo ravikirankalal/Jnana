@@ -1,7 +1,9 @@
 //! EditorTools: the few commands on an editor's text, in the editor's own top
 //! right corner (board `editor-tools`): one line high, on the editor's ground,
-//! with no frame. They are there while the editor has the keyboard and fade
-//! away when it leaves (at once with reduced motion).
+//! with no frame. The ground runs on to the editor's edge, over the scrollbar's
+//! lane for that one line, so that no piece of a long line shows right of them;
+//! the pointer still gets the scrollbar there. They are there while the editor
+//! has the keyboard and fade away when it leaves (at once with reduced motion).
 //!
 //! Text being typed wins: while the line with the caret reaches them they are
 //! gone, until the caret leaves that line, or the pointer comes to the corner
@@ -31,9 +33,11 @@ use crate::system::IconButton;
 /// An inline button and the gap to the next, of Jnana's 15 px.
 const BUTTON: f32 = 20.;
 const GAP: f32 = 2.;
-/// One line of code, and how far it stands from the editor's edges: clear of
-/// its scrollbar.
+/// One line of code.
 const LINE: f32 = 22.;
+/// From the last command to the editor's right edge, in rems: the scrollbar's
+/// lane.
+const LANE: f32 = 1.;
 /// Their distance from the editor's top, in pixels.
 const TOP: f32 = 2.;
 
@@ -67,7 +71,7 @@ impl EditorTools {
     pub fn corner_reach(tools: usize, rem: Pixels) -> Size<Pixels> {
         let count = tools as f32;
         let width = (count * BUTTON + (count - 1.).max(0.) * GAP) / 15.;
-        size(rems(1. + width).to_pixels(rem), px(TOP) + rems(LINE / 15.).to_pixels(rem))
+        size(rems(LANE + width).to_pixels(rem), px(TOP) + rems(LINE / 15.).to_pixels(rem))
     }
 
     /// The line with the caret reaches them: the caret's place in the text,
@@ -107,11 +111,13 @@ impl RenderOnce for EditorTools {
         let seen = transition(part("fade").to_string(), if shown { 1. } else { 0. }, fade, window, cx).clamp(0., 1.);
 
         let count = self.tools.len() as f32;
-        let tools = (seen > 0.).then(|| h_flex().id(part("tools")).test_support().size_full().gap(rems(GAP / 15.)).items_center().bg(ground).opacity(seen).children(self.tools));
+        let under = (seen > 0.).then(|| div().id(part("ground")).test_support().absolute().top_0().bottom_0().left_0().right(rems(-LANE)).bg(ground).opacity(seen));
+        let tools = (seen > 0.).then(|| h_flex().id(part("tools")).test_support().relative().size_full().gap(rems(GAP / 15.)).items_center().opacity(seen).children(self.tools));
         let (on, off) = (pointer.clone(), pointer);
         let corner = div()
             .id(part("corner"))
             .test_support()
+            .relative()
             .flex_none()
             .w(rems((count * BUTTON + (count - 1.).max(0.) * GAP) / 15.))
             .h(rems(LINE / 15.))
@@ -135,13 +141,14 @@ impl RenderOnce for EditorTools {
                 window.prevent_default();
                 cx.stop_propagation();
             }))
+            .children(under)
             .children(tools);
         h_flex()
             .id(id.clone())
             .test_support()
             .absolute()
             .top(px(TOP))
-            .right(rems(1.))
+            .right(rems(LANE))
             .max_w(relative(0.9))
             .gap_2()
             .items_start()
@@ -194,7 +201,8 @@ mod tests {
         assert_eq!(note(cx), before);
     }
 
-    /// What the screen is told they take is where they stand.
+    /// What the screen is told they take is where they stand, and the ground
+    /// covers a long line from there to the editor's edge.
     #[gpui_kit::test]
     fn the_corner_reaches_where_it_says(cx: &mut TestAppContext) {
         let window = harness::mount_sized(cx, 600., 200., |_, _| div().id("editor").test_support().relative().size_full().child(tools(true, None)).into_any_element());
@@ -204,6 +212,8 @@ mod tests {
             let reach = EditorTools::corner_reach(3, window.rem_size());
             assert!((editor.right() - reach.width - corner.left()).abs() <= px(0.5), "{corner:?} in {editor:?}, {reach:?}");
             assert!((editor.top() + reach.height - corner.bottom()).abs() <= px(0.5), "{corner:?}");
+            let ground = window.find("ed-ground").bounds();
+            assert!((ground.right() - editor.right()).abs() <= px(0.5) && (ground.left() - corner.left()).abs() <= px(0.5), "{ground:?} in {editor:?}");
         });
     }
 

@@ -26,6 +26,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, rems,
 };
 use jnana_ui::AppIcon;
+use jnana_ui::sql_hl::{Styles, highlights, slice};
 use jnana_ui::system::{EditorTools, IconButton, sql_type};
 
 use crate::connection_form::part;
@@ -52,6 +53,13 @@ pub const EDITOR_TOOLS: Board = Board {
 const SHORT: &[&str] = &["SELECT id, status, total", "FROM public.orders", "WHERE status = 'held'", "ORDER BY placed_at DESC;"];
 const NAMED: &[&str] = &["-- jnana: Held orders", "SELECT id, status, total", "FROM public.orders", "WHERE status = 'held';"];
 const LONG: &[&str] = &["SELECT id, status, total, placed_at, shipping_region_code, fulfilment_channel, customer_reference_note FROM public.orders", "WHERE status = 'held'", "ORDER BY placed_at DESC;"];
+/// A place in the long line that the frame shows, where the three would stand.
+const UNDER_THE_CORNER: usize = 70;
+
+/// The caret at the end of a line.
+fn end(lines: &[&str], line: usize) -> Option<(usize, usize)> {
+    Some((line, lines[line].len()))
+}
 
 fn key(id: &str, what: &str) -> SharedString {
     format!("{id}-{what}").into()
@@ -79,12 +87,30 @@ fn path(id: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The code, line `caret` with the caret at its end.
-fn code(id: &'static str, lines: &[&'static str], caret: Option<usize>, cx: &App) -> AnyElement {
+/// The lines of a statement in SQL's colours. Coloured as one text, as the
+/// editor does: a line on its own ("FROM public.orders") is no statement, and
+/// its keywords stay plain.
+pub(crate) fn sql_lines(lines: &[&'static str], cx: &App) -> Vec<(&'static str, Styles)> {
+    let colours = highlights(&lines.join("\n"), cx.theme());
+    let mut start = 0;
+    lines
+        .iter()
+        .map(|line| {
+            let styles = slice(&colours.full_styles, start..start + line.len());
+            start += line.len() + 1;
+            (*line, styles)
+        })
+        .collect()
+}
+
+/// The code, with the caret in a line, before its `at`th byte.
+fn code(id: &'static str, lines: &[&'static str], caret: Option<(usize, usize)>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (size, line_height) = sql_type(cx);
-    let drawn = lines.iter().enumerate().map(|(n, line)| {
-        let styles = jnana_ui::sql_hl::highlights(line, theme).full_styles.clone();
+    let drawn = sql_lines(lines, cx).into_iter().enumerate().map(|(n, (line, styles))| {
+        let at = caret.filter(|(row, _)| *row == n).map(|(_, at)| at);
+        let (before, after) = line.split_at(at.unwrap_or(line.len()));
+        let piece = |text: &'static str, from: usize| StyledText::new(text).with_highlights(slice(&styles, from..from + text.len()));
         h_flex()
             .gap_3()
             .whitespace_nowrap()
@@ -92,8 +118,9 @@ fn code(id: &'static str, lines: &[&'static str], caret: Option<usize>, cx: &App
             .child(
                 h_flex()
                     .flex_none()
-                    .child(StyledText::new(line.to_string()).with_highlights(styles))
-                    .when(caret == Some(n), |line| line.child(div().w(px(1.)).h(rems(0.95)).bg(theme.foreground))),
+                    .child(piece(before, 0))
+                    .when(at.is_some(), |line| line.child(div().flex_none().w(px(1.)).h(rems(0.95)).bg(theme.foreground)))
+                    .when(!after.is_empty(), |line| line.child(piece(after, before.len()))),
             )
     });
     v_flex()
@@ -184,15 +211,15 @@ fn editor(id: &'static str, width: f32, over: Option<AnyElement>, code: AnyEleme
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {
     let cx: &App = cx;
     const WIDE: f32 = 41.;
-    let typing = editor("et-typing", WIDE, None, code("et-typing", SHORT, Some(2), cx), Some(tools("et-typing", true, false)), None, cx);
+    let typing = editor("et-typing", WIDE, None, code("et-typing", SHORT, end(SHORT, 2), cx), Some(tools("et-typing", true, false)), None, cx);
     let gone = editor("et-gone", WIDE, None, code("et-gone", SHORT, None, cx), Some(tools("et-gone", false, false)), None, cx);
-    let noted = editor("et-note", WIDE, None, code("et-note", NAMED, Some(3), cx), Some(tools("et-note", true, false).note(Some(note("et-note", cx)))), None, cx);
+    let noted = editor("et-note", WIDE, None, code("et-note", NAMED, end(NAMED, 3), cx), Some(tools("et-note", true, false).note(Some(note("et-note", cx)))), None, cx);
     let noted_gone = editor("et-note-gone", WIDE, None, code("et-note-gone", NAMED, None, cx), Some(tools("et-note-gone", false, false).note(Some(note("et-note-gone", cx)))), None, cx);
-    let over = editor("et-long", WIDE, None, code("et-long", LONG, Some(1), cx), Some(tools("et-long", true, false)), None, cx);
-    let under = editor("et-long-typed", WIDE, None, code("et-long-typed", LONG, Some(0), cx), Some(tools("et-long-typed", true, false).reached(Some(118))), None, cx);
+    let over = editor("et-long", WIDE, None, code("et-long", LONG, end(LONG, 1), cx), Some(tools("et-long", true, false)), None, cx);
+    let under = editor("et-long-typed", WIDE, None, code("et-long-typed", LONG, Some((0, UNDER_THE_CORNER)), cx), Some(tools("et-long-typed", true, false).reached(Some(UNDER_THE_CORNER))), None, cx);
     let find = editor("et-find", WIDE, Some(find_bar("et-find", cx)), code("et-find", SHORT, None, cx), None, None, cx);
     let row = h_flex().w_full().px_2().py_1().border_t_1().border_color(cx.theme().border).child(note("et-narrow", cx)).into_any_element();
-    let narrow = editor("et-narrow", 24., None, code("et-narrow", NAMED, Some(3), cx), Some(tools("et-narrow", true, false)), Some(row), cx);
+    let narrow = editor("et-narrow", 24., None, code("et-narrow", NAMED, end(NAMED, 3), cx), Some(tools("et-narrow", true, false)), Some(row), cx);
     let column = || v_flex().flex_none().gap(rems(1.));
     h_flex()
         .id(EDITOR_TOOLS.root)

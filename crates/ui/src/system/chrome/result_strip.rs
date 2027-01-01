@@ -276,7 +276,7 @@ impl RenderOnce for ResultStrip {
 
         let count = self.items.len();
         let on_activity = self.on_select.clone();
-        let new = (self.unseen > 0).then(|| CountBadge::new(self.unseen).in_row().owned_by(&part("activity")));
+        let new = (self.unseen > 0).then(|| CountBadge::new(self.unseen).owned_by(&part("activity")));
         let activity = TabBar::new(part("activity"))
             .segmented()
             .small()
