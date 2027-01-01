@@ -676,8 +676,12 @@ pub mod drafts {
     /// user gave its tab, goes in a file beside it (`<draft>.name`), which
     /// an older Jnana leaves alone.
     pub fn write(connection: Uuid, text: &str, name: Option<&str>, cx: &App) -> std::io::Result<PathBuf> {
-        let dir = dir(connection, cx);
-        std::fs::create_dir_all(&dir)?;
+        write_in(&dir(connection, cx), text, name)
+    }
+
+    /// [`write`] into a connection's drafts folder `dir`, from any thread.
+    pub fn write_in(dir: &std::path::Path, text: &str, name: Option<&str>) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
         let path = dir.join(format!("{}.sql", Uuid::new_v4()));
         std::fs::write(&path, text)?;
         if let Some(name) = name {

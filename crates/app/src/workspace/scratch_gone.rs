@@ -56,10 +56,10 @@ impl Workspace {
                 scripts.update(cx, |s, cx| s.use_folder(new, cx));
             }
         }
-        if self.scratch_moving == 0 {
-            for (tab, old) in std::mem::take(&mut self.scratch_waiting) {
-                self.fill_waiting(tab, &old, window, cx);
-            }
+        // One by one: a session saved in between still names the rest.
+        while self.scratch_moving == 0 && !self.scratch_waiting.is_empty() {
+            let (tab, old) = self.scratch_waiting.remove(0);
+            self.fill_waiting(tab, &old, window, cx);
         }
         let moved = moved_words(&outcome);
         let failed = failed_words(&outcome);
@@ -88,8 +88,10 @@ impl Workspace {
     }
 
     /// Puts the script `old` became where its waiting tab stands, moving
-    /// neither the front tab nor the current connection. What was typed in
-    /// the waiting tab meanwhile stays there, and the script opens beside it.
+    /// neither the front tab, the current connection nor the keyboard (unless
+    /// the tab it was in goes). What was typed in the waiting tab meanwhile
+    /// stays there, and the script opens beside it, as it does beside a tab
+    /// an agent holds.
     fn fill_waiting(&mut self, tab: Entity<QueryTab>, old: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // Closed while it waited.
         let Some((id, _)) = self.conns.locate(&tab) else { return };
@@ -101,15 +103,19 @@ impl Workspace {
         let Some(at) = self.bar_tabs(id).iter().position(|t| t.entity_id() == tab.entity_id()) else { return };
         let file = new.is_file().then(|| {
             let file = scripts::open_file_tab(&new, id, window, cx);
-            let file = self.restore_query(id, file, window, cx);
-            if !self.held.contains(&id) {
-                file.update(cx, |q, cx| q.set_held(false, cx));
-            }
+            let held = self.held.contains(&id);
+            file.update(cx, |q, cx| {
+                q.set_held(held, cx);
+                q.run_when_shown();
+            });
+            // Not `add_tab`, which brings the tab to the keyboard.
+            self.conns.add_query(id, file.clone());
             self.place_in_bar_at(id, file.entity_id(), at);
+            self.follow_tab(&file, window, cx);
             file
         });
         // A file that held nothing brings no tab, but leaves one to type in.
-        let gone = blank && (file.is_some() || self.bar_tabs(id).len() > 1);
+        let gone = blank && !crate::agents::file_held(tab.entity_id(), cx) && (file.is_some() || self.bar_tabs(id).len() > 1);
         if gone && let Some(removed) = self.conns.remove_query(&tab) {
             self.forget_in_bar(removed.entity_id());
             self.drop_queries(&[removed], cx);

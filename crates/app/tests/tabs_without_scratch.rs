@@ -319,6 +319,46 @@ fn a_restored_tab_waits_for_the_move_and_takes_its_place(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn what_is_typed_while_the_move_runs_keeps_the_keyboard(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+
+    let ui = boot(cx);
+    let id = profile().id;
+    let (folder, _) = folders(&ui, cx);
+    let old = old_folder();
+    let scratch = old.join(format!("{id}.sql"));
+    std::fs::write(&scratch, "select 'kept';").unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_close(cx);
+
+    let session = SavedSession { connections: vec![SavedConnection { id, tabs: vec![SavedTab::File(scratch)] }], front: Some(id) };
+    // Restored and typed into while the move has yet to run.
+    let waiting = cx
+        .update_window(ui.window, |_, window, cx| {
+            ui.workspace.update(cx, |ws, cx| {
+                ws.move_scratch_files(&old, window, cx).detach();
+                ws.restore_session(session, window, cx);
+                let waiting = ws.query_tabs()[0].clone();
+                let editor = waiting.read(cx).editor().focus_handle(cx);
+                editor.focus(window, cx);
+                waiting.update(cx, |t, cx| t.insert_at_cursor("select 'typed'", window, cx));
+                waiting
+            })
+        })
+        .expect("window is open");
+    cx.run_until_parked();
+
+    assert_eq!(ui.front(cx), waiting, "still in front");
+    let focused = cx
+        .update_window(ui.window, |_, window, cx| waiting.read(cx).editor().focus_handle(cx).is_focused(window))
+        .expect("window is open");
+    assert!(focused, "and still holds the keyboard");
+    assert_eq!(waiting.read_with(cx, |t, cx| t.sql(cx)), "select 'typed'");
+    let files: Vec<_> = ui.tabs(cx).iter().map(|t| file_of(cx, t)).collect();
+    assert!(files.contains(&Some(folder.join("scratch.sql"))), "the script opened beside it: {files:?}");
+}
+
+#[gpui_kit::test]
 fn a_restored_connection_with_only_a_schema_tab_shows_it(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;

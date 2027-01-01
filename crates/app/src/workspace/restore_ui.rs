@@ -402,7 +402,7 @@ impl Workspace {
         tab.update(cx, |q, cx| q.restore_number(number, cx));
     }
 
-    pub(super) fn restore_query(&mut self, id: Uuid, query: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) -> Entity<QueryTab> {
+    fn restore_query(&mut self, id: Uuid, query: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) -> Entity<QueryTab> {
         query.update(cx, |q, cx| {
             q.set_held(true, cx);
             q.run_when_shown();

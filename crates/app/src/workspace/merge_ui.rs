@@ -47,7 +47,7 @@ impl Workspace {
     /// How many query, file and table tabs connection `id` has open (the
     /// merge sheet's "2 open tabs"). A blank one doesn't count.
     pub fn conn_tab_count(&self, id: Uuid, cx: &gpui_kit::App) -> usize {
-        self.conns.get(id).map_or(0, |c| c.queries.iter().filter(|q| !is_blank(q, cx)).count())
+        self.conns.get(id).map_or(0, |c| c.queries.iter().filter(|q| !self.is_blank(q, cx)).count())
             + self.schemas_of(id).len()
             + self.edits_of(id).len()
     }
@@ -118,7 +118,7 @@ impl Workspace {
         let had_tab = merged.is_some();
         // A blank tab of the merged-away copy isn't worth keeping.
         let (blank, queries): (Vec<Entity<QueryTab>>, Vec<Entity<QueryTab>>) =
-            merged.unwrap_or_default().into_iter().partition(|q| is_blank(q, cx));
+            merged.unwrap_or_default().into_iter().partition(|q| self.is_blank(q, cx));
         for tab in &blank {
             self.conns.remove_query(tab);
         }
@@ -305,16 +305,17 @@ impl Workspace {
         self.focus_front(window, cx);
         cx.notify();
     }
-}
 
-/// A query tab with nothing in it: no file, no text, nothing running, no
-/// results on show and no agent with it.
-fn is_blank(tab: &Entity<QueryTab>, cx: &gpui_kit::App) -> bool {
-    let t = tab.read(cx);
-    !t.is_table_tab()
-        && t.file_path().is_none()
-        && !t.is_running()
-        && !t.shows_something()
-        && t.sql(cx).trim().is_empty()
-        && !crate::agents::file_held(tab.entity_id(), cx)
+    /// A query tab with nothing in it: no file, no text, nothing running, no
+    /// results on show, no agent with it and no script on its way.
+    fn is_blank(&self, tab: &Entity<QueryTab>, cx: &gpui_kit::App) -> bool {
+        let t = tab.read(cx);
+        !t.is_table_tab()
+            && t.file_path().is_none()
+            && !t.is_running()
+            && !t.shows_something()
+            && t.sql(cx).trim().is_empty()
+            && !crate::agents::file_held(tab.entity_id(), cx)
+            && self.waits_for(tab, cx).is_none()
+    }
 }

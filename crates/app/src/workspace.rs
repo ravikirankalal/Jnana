@@ -1552,6 +1552,16 @@ impl Workspace {
     fn wire_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         // A new tab is what the user (or an agent in front of them) sees.
         self.leave_start_page(cx);
+        self.follow_tab(tab, window, cx);
+        self.persist_session(cx);
+        self.sync_open_tables(cx);
+        self.focus_front(window, cx);
+        cx.notify();
+    }
+
+    /// Follows what a tab in the strip does, leaving the page in front and
+    /// the keyboard where they are.
+    fn follow_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         cx.observe(tab, |this, _, cx| this.sync_rail_mark(cx)).detach();
         self.watch_draft(tab, cx);
         let subscription = cx.subscribe_in(tab, window, |this, tab, event: &QueryTabEvent, window, cx| {
@@ -1657,10 +1667,6 @@ impl Workspace {
             cx.notify();
         });
         self.query_subscriptions.insert(tab.entity_id(), subscription);
-        self.persist_session(cx);
-        self.sync_open_tables(cx);
-        self.focus_front(window, cx);
-        cx.notify();
     }
 
     /// Tells the sidebar which tables the front connection's tabs are about.
