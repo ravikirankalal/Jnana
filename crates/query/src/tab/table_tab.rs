@@ -275,10 +275,12 @@ impl QueryTab {
             None if tab.is_focused(window) => {}
             // Held since a run that brought no rows, and run again by a
             // button of the tab's (or from nowhere): held on, unless the
-            // person is in a field.
+            // person is in a field, or in Activity or rows kept from it.
             None if self.results_ui.read(cx).holds_rows()
                 && (window.focused(cx).is_none() || tab.contains_focused(window, cx))
-                && window.focused_input(cx).is_none() =>
+                && window.focused_input(cx).is_none()
+                && !self.activity_front
+                && self.opened_front().is_none() =>
             {
                 tab.focus(window, cx);
             }

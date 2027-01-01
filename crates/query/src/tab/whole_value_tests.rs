@@ -636,6 +636,25 @@ fn the_run_after_a_cancelled_one_keeps_the_keyboard_and_the_cell(cx: &mut TestAp
     assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
 }
 
+/// After a cancelled run the keyboard is in Activity: the next run leaves it.
+#[gpui_kit::test]
+fn a_run_leaves_the_keyboard_in_activity(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 3);
+    tab.update(&mut vcx, |t, _| t.answer_rows_late(Duration::from_millis(500)));
+    key(&mut vcx, KEEP);
+    tab.update_in(&mut vcx, |t, window, cx| t.cancel_late(window, cx));
+    draw(&mut vcx);
+    arrive(&mut vcx);
+    tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+    draw(&mut vcx);
+    let list = vcx.update(|window, cx| window.focused(cx).expect("Activity's list"));
+    run_again(&tab, &mut vcx);
+    arrive(&mut vcx);
+    assert!(vcx.update(|window, _| list.is_focused(window)));
+}
+
 /// With no cell chosen, an arrow starts again where the last one was.
 #[gpui_kit::test]
 fn an_arrow_after_escape_chooses_the_last_cell_again(cx: &mut TestAppContext) {
