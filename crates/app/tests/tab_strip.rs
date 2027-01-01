@@ -202,6 +202,21 @@ fn the_plus_sits_right_after_the_last_tab(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn the_plus_stands_at_the_same_height_with_no_tab_open(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    settle(&ui, cx);
+    let plus = |cx: &mut TestAppContext| ui.look(cx, |window, _| (window.find("new-tab").bounds(), window.find("new-tab-menu").bounds()));
+    let with_a_tab = plus(cx);
+    ui.press(cx, "secondary-w");
+    ui.confirm_close(cx);
+    settle(&ui, cx);
+    assert!(ui.tabs(cx).is_empty(), "no tab open");
+    let without = plus(cx);
+    assert_eq!((without.0.top(), without.1.top()), (with_a_tab.0.top(), with_a_tab.1.top()), "{with_a_tab:?} then {without:?}");
+}
+
 /// The count a hidden-tabs chip says ("3 more tabs to the right"), or None
 /// when the side has no chip.
 fn hidden_count(ui: &Ui, cx: &mut TestAppContext, side: &str) -> Option<usize> {
