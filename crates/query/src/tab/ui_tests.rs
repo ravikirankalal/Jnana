@@ -180,7 +180,7 @@ fn the_editors_tools_stand_in_its_corner_while_it_is_typed_in(cx: &mut TestAppCo
     };
     type_in(&mut vcx, "SELECT 1");
     assert!(there(&mut vcx), "while typing");
-    vcx.update(|window, _| window.blur());
+    vcx.update(|window, cx| window.blur(cx));
     assert!(!there(&mut vcx), "gone with the keyboard outside the editor");
 
     type_in(&mut vcx, &" , a_rather_long_column_name".repeat(6));

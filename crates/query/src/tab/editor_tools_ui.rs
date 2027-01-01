@@ -7,7 +7,7 @@
 //! path row's run commands (the shell).
 
 use gpui_kit::component::input::{EditorState, RopeExt as _, Search};
-use gpui_kit::{Bounds, Pixels};
+use gpui_kit::{AnyElement, Bounds, Pixels};
 use jnana_ui::actions::FormatSql;
 use jnana_ui::system::EditorTools;
 use jnana_ui::{AppIcon, IconButton};

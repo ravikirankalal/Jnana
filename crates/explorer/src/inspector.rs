@@ -525,6 +525,7 @@ impl Inspector {
         entry.used = now;
         self.kind = entry.details.kind;
         let shown = self.place_shown();
+        let Some(entry) = self.entries.get_mut(&object) else { return };
         // One read at a time, so that clicking through tables leaves one
         // waiting, not one per part. On PostgreSQL and MySQL it brings every
         // part; on Oracle the next is asked for when it is back.
@@ -552,6 +553,7 @@ impl Inspector {
     /// object, whichever is shown now. An object forgotten meanwhile drops
     /// the late answer.
     fn part_read(&mut self, object: &InspectedObject, part: DetailsPart, result: Result<Arc<PartialDetails>, MetaError>, cx: &mut Context<Self>) {
+        let parts = self.place_shown().parts();
         if let Some(entry) = self.entries.get_mut(object) {
             entry.loading[part.index()] = None;
             match result {
@@ -559,7 +561,7 @@ impl Inspector {
                     let now = Instant::now();
                     entry.store(&read, now);
                     // The place's next part, once this one is drawn.
-                    let rest = self.place_shown().parts().iter().any(|p| *p != part && entry.needs_read(*p, now));
+                    let rest = parts.iter().any(|p| *p != part && entry.needs_read(*p, now));
                     self.stale |= rest && self.object.as_ref() == Some(object);
                 }
                 // Replaced by a later read in the slot: left unread, asked
