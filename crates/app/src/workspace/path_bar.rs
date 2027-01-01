@@ -6,6 +6,7 @@
 //! editor and output (jnana-query), the inspector's content (jnana-explorer).
 
 use gpui_kit::base::ElementExt as _;
+use jnana_ui::system::EmptyState;
 
 use super::side_panel::SidePanel;
 use super::*;
@@ -270,28 +271,13 @@ impl Workspace {
             (Some(_), Some(tab)) => div().size_full().child(tab.clone()).into_any_element(),
             (Some(_), None) => v_flex()
                 .size_full()
-                .items_center()
                 .justify_center()
-                .gap_3()
-                .text_color(cx.theme().muted_foreground)
-                .child("No open query tabs.")
+                // Board "tabs-from-panel".
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("empty-new-tab")
-                                .small()
-                                .label("New query tab")
-                                .children(Kbd::binding_for_action(&NewTab, None, window).map(Kbd::outline))
-                                .on_click(self.listener_for(ShellCommand::NewTab, cx)),
-                        )
-                        .child(
-                            Button::new("empty-new-terminal")
-                                .small()
-                                .label("New terminal")
-                                .children(Kbd::binding_for_action(&jnana_terminal::OpenTerminal, None, window).map(Kbd::outline))
-                                .on_click(self.listener_for(ShellCommand::NewTerminal, cx)),
-                        ),
+                    EmptyState::new("empty-tabs", AppIcon::Query, "No tabs open")
+                        .description("A table in the panel opens in a tab too.")
+                        .action("empty-new-tab", "New query tab", self.listener_for(ShellCommand::NewTab, cx))
+                        .other_action("empty-new-terminal", "New terminal", self.listener_for(ShellCommand::NewTerminal, cx)),
                 )
                 .into_any_element(),
         };

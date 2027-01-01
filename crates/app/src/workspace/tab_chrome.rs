@@ -1,6 +1,7 @@
 //! The title bar and the tab row: the sidebar toggle, Back and Forward, the
 //! front connection's tabs of every kind (marks, labels, menus), the "+"
-//! and its menu, and the run commands.
+//! and its menu, and the run commands. With the left panel open the tabs
+//! start on its border line (board "tabs-from-panel").
 //!
 //! The strip of tabs stops where the bar's right end begins: its room is
 //! derived from where the bar's pieces really are (`BarMeasure`, read from
@@ -15,7 +16,7 @@
 
 use gpui_kit::Bounds;
 use gpui_kit::base::ElementExt as _;
-use jnana_ui::system::{HiddenTabsChip, StripSide, hidden_tabs};
+use jnana_ui::system::{BarStart, HiddenTabsChip, StripSide, hidden_tabs};
 use jnana_ui::{StatusDot, Tone};
 
 use super::bar_order::BarTab;
@@ -30,6 +31,9 @@ use super::*;
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct BarMeasure {
     container_right: Pixels,
+    /// Where the piece before the tabs starts: the window's edge, unless the
+    /// system draws window buttons of its own there.
+    start_left: Pixels,
     pub(super) strip_left: Pixels,
     end_width: Pixels,
 }
@@ -43,7 +47,10 @@ impl BarMeasure {
     /// Whether any place moved by more than half a pixel.
     fn moved_from(&self, before: &Self) -> bool {
         let far = |a: Pixels, b: Pixels| (a.as_f32() - b.as_f32()).abs() > 0.5;
-        far(self.container_right, before.container_right) || far(self.strip_left, before.strip_left) || far(self.end_width, before.end_width)
+        far(self.container_right, before.container_right)
+            || far(self.start_left, before.start_left)
+            || far(self.strip_left, before.strip_left)
+            || far(self.end_width, before.end_width)
     }
 }
 
@@ -81,33 +88,41 @@ fn label_width<'a>(window: &'a Window, cx: &App) -> impl Fn(&str) -> Pixels + 'a
 }
 
 impl Workspace {
-    /// The title bar: the sidebar toggle and Back / Forward right after the
-    /// window controls, as in the Claude desktop app, then the connection tabs
-    /// and their "+". The rest of the bar stays empty so it drags the window.
+    /// Where the left panel's border line stands, from the window's left
+    /// edge; `None` with the panel closed. Read from the split itself, so it
+    /// follows a drag at once.
+    fn panel_line(&self, window: &Window, cx: &App) -> Option<Pixels> {
+        if !self.sidebar_drawn() {
+            return None;
+        }
+        let rem = window.rem_size();
+        // Before the split has measured its panel, its size is a placeholder
+        // narrower than the panel can be.
+        let measured = self.split.read(cx).sizes().first().copied().filter(|width| *width >= rems(12.5).to_pixels(rem) - px(0.5));
+        let width = measured.or_else(|| PaneLayout::global(cx).sidebar_width()).unwrap_or_else(|| rems(16.5).to_pixels(rem));
+        Some(jnana_ui::RAIL_WIDTH + width)
+    }
+
+    /// The title bar: the window's buttons, the sidebar toggle and Back /
+    /// Forward, then the connection tabs and their "+", from the left
+    /// panel's line when it is open. The rest of the bar stays empty so it
+    /// drags the window.
     pub(super) fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let sidebar_label = if self.sidebar_drawn() { "Hide sidebar" } else { "Show sidebar" };
-        // Full screen (phase 21, decision 17): no window buttons, so the
-        // bar's inset goes (see render) and the sidebar toggle centres on
-        // the rail's axis; Back, Forward and the tabs follow it.
+        // Full screen (phase 21, decision 17): no window buttons, so their
+        // room goes and the sidebar toggle centres on the rail's axis.
         let full_screen = window.is_fullscreen();
+        let line = self.panel_line(window, cx);
+        let start_left = self.title_bar_measure.get().start_left;
         let toggle = IconButton::in_title_bar("toggle-sidebar", AppIcon::Sidebar, sidebar_label)
             .pressed(self.sidebar_drawn())
             .shortcut(Box::new(ToggleSidebar), None)
             .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx));
-        let controls = h_flex()
-            .flex_none()
-            .gap_0p5()
-            .pr_2()
-            .map(|this| {
-                if full_screen {
-                    // The kit pads a full-screen bar's content by 0.75rem;
-                    // taken back, the rail-wide box starts at the window edge.
-                    this.ml(rems(-0.75)).child(h_flex().flex_none().w(jnana_ui::RAIL_WIDTH).justify_center().child(toggle))
-                } else {
-                    this.child(toggle)
-                }
-            })
-            .child(
+        let controls = BarStart::new("title-bar-start")
+            .window_buttons(cfg!(target_os = "macos") && !full_screen)
+            .panel_line(line.map(|at| at - start_left))
+            .control(toggle)
+            .control(
                 IconButton::in_title_bar("navigate-back", AppIcon::Back, "Back")
                     // A table tab's trail is stepped first: say which.
                     .tooltip(self.trail_step(false, cx).map_or_else(|| "Back to the previous tab".to_string(), |(_, table)| format!("Back to {table} in this tab")))
@@ -116,7 +131,7 @@ impl Workspace {
                     .when(!self.can_navigate(false, cx), |b| b.disabled_because("nothing to go back to"))
                     .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
             )
-            .child(
+            .control(
                 IconButton::in_title_bar("navigate-forward", AppIcon::Forward, "Forward")
                     .tooltip(self.trail_step(true, cx).map_or_else(|| "Forward to the next tab".to_string(), |(_, table)| format!("Forward to {table} in this tab")))
                     .named("Forward")
@@ -132,8 +147,16 @@ impl Workspace {
         // let shrink below its content, so flex alone isn't trusted): the
         // tabs scroll, and the drag room, the bar's end, Table details and
         // the gear stay on screen, however wide the end is.
-        let room = self.strip_room(window);
+        let room = self.strip_room(line, window);
         let (view, measure) = (cx.entity_id(), self.title_bar_measure.clone());
+        // The kit pads a full-screen bar's content by 0.75rem; taken back,
+        // the start begins at the window edge.
+        let start = h_flex()
+            .flex_none()
+            .h_full()
+            .when(full_screen, |this| this.ml(rems(-0.75)))
+            .child(controls)
+            .on_prepaint(track(&measure, view, |m, bounds| m.start_left = bounds.origin.x));
         // The chips for tabs out of view (board tabs-overflow, option B):
         // counted from the live scroll offset, laid over the strip's two
         // edges, taking no room.
@@ -143,13 +166,13 @@ impl Workspace {
         let rem = window.rem_size();
         let edge = || div().absolute().top_0().bottom_0().flex().items_center();
         let left_chip = (hidden_left > 0).then(|| {
-            edge().left(rem * 0.25).child(
-                HiddenTabsChip::new("hidden-tabs-left", StripSide::Left, hidden_left).on_click(cx.listener(|this, _, _, cx| this.scroll_tabs_page(false, cx))),
+            edge().left(px(0.)).child(
+                HiddenTabsChip::new("hidden-tabs-left", StripSide::Left, hidden_left).over_tabs().on_click(cx.listener(|this, _, _, cx| this.scroll_tabs_page(false, cx))),
             )
         });
         let right_chip = (hidden_right > 0).then(|| {
-            edge().right(rem * QUERY_TAB_BAR_RESERVED_REMS + rem * 0.25).child(
-                HiddenTabsChip::new("hidden-tabs-right", StripSide::Right, hidden_right).on_click(cx.listener(|this, _, _, cx| this.scroll_tabs_page(true, cx))),
+            edge().right(rem * QUERY_TAB_BAR_RESERVED_REMS).child(
+                HiddenTabsChip::new("hidden-tabs-right", StripSide::Right, hidden_right).over_tabs().on_click(cx.listener(|this, _, _, cx| this.scroll_tabs_page(true, cx))),
             )
         });
         // After the tabs' own layout this frame: when the counts differ from
@@ -212,7 +235,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .pr_2()
-            .child(controls)
+            .child(start)
             .child(tabs)
             // Empty bar to drag the window by, never less than 96px: the
             // tabs shrink (and scroll) before this does.
@@ -243,14 +266,17 @@ impl Workspace {
     /// The width the strip of tabs may take: what is left of the bar between
     /// where the strip starts and where its right end begins (less the
     /// drag room), from last frame's layout. Before the first layout, the
-    /// bar's old estimate. Never more than the window.
-    fn strip_room(&self, window: &Window) -> Pixels {
+    /// bar's old estimate. With the panel open the strip starts right after
+    /// its `line`, which is known now (the measured start is a frame late
+    /// while the panel is dragged). Never more than the window.
+    fn strip_room(&self, line: Option<Pixels>, window: &Window) -> Pixels {
         let rem = window.rem_size();
         let viewport = window.viewport_size().width;
         let m = self.title_bar_measure.get();
         let room = if m.known() {
             // The bar's own right padding (pr_2) and the drag room stay free.
-            m.container_right.min(viewport) - rem * 0.5 - m.end_width - rem * TITLE_BAR_DRAG_REMS - m.strip_left
+            let left = line.map_or(m.strip_left, |at| at + px(1.));
+            m.container_right.min(viewport) - rem * 0.5 - m.end_width - rem * TITLE_BAR_DRAG_REMS - left
         } else {
             viewport - rem * TITLE_BAR_RESERVED_REMS
         };

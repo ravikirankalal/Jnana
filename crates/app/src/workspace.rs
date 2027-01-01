@@ -75,9 +75,8 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState, Search},
-    kbd::Kbd,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
-    resizable::{h_resizable, resizable_panel},
+    resizable::{ResizableState, h_resizable, resizable_panel},
     status_bar::StatusBar,
     tab::{Tab, TabBar},
     tooltip::Tooltip,
@@ -358,6 +357,9 @@ pub struct Workspace {
     /// Where the title bar's strip and its right end really are (last
     /// frame): the strip stops where the bar's end begins.
     title_bar_measure: Rc<Cell<tab_chrome::BarMeasure>>,
+    /// The left panel's split: the title bar reads the panel's width from
+    /// it, so the tabs' start follows a drag of the border line.
+    split: Entity<ResizableState>,
     /// The counts of tabs out of view (left, right) the strip's chips were
     /// drawn with; a frame whose layout counts otherwise draws once more.
     hidden_tabs_drawn: Rc<Cell<(usize, usize)>>,
@@ -864,7 +866,10 @@ impl Workspace {
         let layout = PaneLayout::global(cx);
         let (show_sidebar, show_inspector) = (layout.is_sidebar_visible(), layout.is_inspector_visible());
         let split_share = jnana_ui::system::DraftShare::kept(layout.draft_split());
+        let split = cx.new(|_| ResizableState::default());
+        cx.observe(&split, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
+            split,
             focus_handle: cx.focus_handle(),
             focus_outside: false,
             explorer,
@@ -2720,9 +2725,9 @@ impl Render for Workspace {
                     // Off macOS the bar draws the close button, which would
                     // otherwise remove the window without saving.
                     .on_close_window(cx.listener(|this, _, window, cx| this.request_quit(window, cx)))
-                    // Full screen: the window buttons' 80px inset goes
-                    // (decision 17); only the inset changes.
-                    .when(window.is_fullscreen(), |bar| bar.pl(px(0.)))
+                    // The bar's first piece brings the room of the window
+                    // buttons itself (`BarStart`), so it starts at the edge.
+                    .pl(px(0.))
                     .when(self.front_environment(cx) == Some(jnana_db::Environment::Production), |bar| {
                         bar.border_t(px(2.)).border_color(theme.danger)
                     })
@@ -2731,6 +2736,9 @@ impl Render for Workspace {
             .child(
                 h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(
                     h_resizable("workspace-split")
+                        // The window's own state: the title bar reads the
+                        // panel's width from it while it is dragged.
+                        .with_state(&self.split)
                         // Remember the width the user gives the sidebar.
                         // It is told once, when the drag is over: a narrow
                         // panel's shorter words need a drawing of their own.

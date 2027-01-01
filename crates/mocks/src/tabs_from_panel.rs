@@ -137,8 +137,8 @@ fn strip(id: &str, tabs: Tabs, cx: &App) -> AnyElement {
                 .h(TAB_HEIGHT)
                 .overflow_hidden()
                 .child(h_flex().absolute().top_0().bottom_0().left(rems(-SCROLLED * TAB_REMS)).children(drawn(&MANY, 3)))
-                .child(edge().left(rems(0.25)).child(HiddenTabsChip::new(key(id, "hidden-left"), StripSide::Left, left)))
-                .child(edge().right(rems(0.25)).child(HiddenTabsChip::new(key(id, "hidden-right"), StripSide::Right, right)))
+                .child(edge().left(px(0.)).child(HiddenTabsChip::new(key(id, "hidden-left"), StripSide::Left, left).over_tabs()))
+                .child(edge().right(px(0.)).child(HiddenTabsChip::new(key(id, "hidden-right"), StripSide::Right, right).over_tabs()))
                 .into_any_element()
         }
         Tabs::None => div().flex_none().w_1().into_any_element(),

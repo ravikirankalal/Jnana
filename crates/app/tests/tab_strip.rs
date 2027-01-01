@@ -65,18 +65,92 @@ fn the_strip_never_reaches_under_the_bars_end(cx: &mut TestAppContext) {
         if count > have {
             open_tables(&ui, cx, count - have);
         }
-        for width in [520., 900., 1440.] {
+        // With the panel open, from the window's narrowest (880) up.
+        for width in [880., 1100., 1440.] {
             resize(&ui, cx, width);
             assert_strip_ends_before_the_bar_end(&ui, cx, &format!("{count} tabs at {width}px"));
         }
+        ui.press(cx, "secondary-b");
+        for width in [520., 900.] {
+            resize(&ui, cx, width);
+            assert_strip_ends_before_the_bar_end(&ui, cx, &format!("{count} tabs at {width}px, no panel"));
+        }
+        ui.press(cx, "secondary-b");
     }
+}
+
+/// Where the tabs start, and where the piece before them and the left
+/// panel end.
+fn edges(ui: &Ui, cx: &mut TestAppContext) -> (gpui_kit::Pixels, gpui_kit::Pixels, Option<gpui_kit::Pixels>) {
+    ui.look(cx, |window, _| {
+        let panel = shown(window, "connection-header").then(|| window.find("connection-header").bounds().right());
+        (window.find("tab-strip").bounds().left(), window.find("title-bar-start").bounds().right(), panel)
+    })
+}
+
+/// The tabs start right after the panel's border line, which stands on the
+/// first pixel past the panel.
+fn assert_tabs_start_at_the_line(ui: &Ui, cx: &mut TestAppContext, what: &str) -> gpui_kit::Pixels {
+    let (tabs, start, panel) = edges(ui, cx);
+    let panel = panel.expect("the panel is open");
+    assert!((tabs - panel - px(1.)).abs() <= px(0.5), "{what}: the tabs at {tabs:?}, the panel ends at {panel:?}");
+    assert!((start - tabs).abs() <= px(0.5), "{what}: nothing between the line {start:?} and the tabs {tabs:?}");
+    tabs
+}
+
+#[gpui_kit::test]
+fn the_tabs_start_at_the_panels_line_and_follow_it(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, VisualTestContext, point};
+
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 1440.);
+    let open = assert_tabs_start_at_the_line(&ui, cx, "open");
+
+    // Dragged wider: the tabs go with the line before the button is let go.
+    let line = open - px(0.5);
+    {
+        let mut visual = VisualTestContext::from_window(ui.window, cx);
+        visual.simulate_mouse_down(point(line, px(500.)), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_move(point(line + px(20.), px(500.)), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_move(point(line + px(60.), px(500.)), MouseButton::Left, Modifiers::default());
+    }
+    ui.look(cx, |_, _| ());
+    let dragged = assert_tabs_start_at_the_line(&ui, cx, "dragged");
+    assert!(dragged > open + px(30.), "{open:?} then {dragged:?}");
+    {
+        let mut visual = VisualTestContext::from_window(ui.window, cx);
+        visual.simulate_mouse_up(point(line + px(60.), px(500.)), MouseButton::Left, Modifiers::default());
+    }
+    settle(&ui, cx);
+    assert_tabs_start_at_the_line(&ui, cx, "let go");
+
+    // Closed: the tabs follow the controls, as before.
+    ui.press(cx, "secondary-b");
+    settle(&ui, cx);
+    let (tabs, start, panel) = edges(&ui, cx);
+    assert_eq!(panel, None);
+    assert!((start - tabs).abs() <= px(0.5) && tabs < open, "after the controls: {tabs:?}");
+    ui.press(cx, "secondary-b");
+    settle(&ui, cx);
+
+    // Full screen: the line is the same; only the toggle moves, over the rail.
+    ui.act(cx, |window, _| window.toggle_fullscreen());
+    settle(&ui, cx);
+    assert_tabs_start_at_the_line(&ui, cx, "full screen");
+    ui.look(cx, |window, _| {
+        let toggle = window.find("toggle-sidebar").bounds();
+        let centre = toggle.left() + toggle.size.width / 2.;
+        assert!((centre - jnana_ui::RAIL_WIDTH / 2.).abs() <= px(0.5), "on the rail's axis: {centre:?}");
+    });
+    // The state of the window is this test's own.
 }
 
 #[gpui_kit::test]
 fn names_shorten_only_when_the_row_does_not_fit(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
-    resize(&ui, cx, 1440.);
+    resize(&ui, cx, 1700.);
     open_tables(&ui, cx, 3);
     let titles: Vec<String> = ui.tabs(cx).iter().map(|t| ui.title(cx, t)).collect();
     let shown = labels(&ui, cx);
@@ -143,7 +217,7 @@ fn hidden_count(ui: &Ui, cx: &mut TestAppContext, side: &str) -> Option<usize> {
 fn chips_count_the_tabs_out_of_view_and_a_click_scrolls_toward_them(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
-    resize(&ui, cx, 900.);
+    resize(&ui, cx, 1100.);
     // Few tabs fit: no chip on either side.
     open_tables(&ui, cx, 2);
     assert_eq!((hidden_count(&ui, cx, "left"), hidden_count(&ui, cx, "right")), (None, None), "nothing is hidden");
