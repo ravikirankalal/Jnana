@@ -28,6 +28,18 @@ impl ResultsControls {
         self.held_rows = handover.map(|handover| HeldRows { from, handover, moved: (0, 0) });
     }
 
+    /// Whether rows' keyboard is held.
+    pub(crate) fn holds_rows(&self) -> bool {
+        self.held_rows.is_some()
+    }
+
+    /// The run the arrows were pressed for is over with no rows: they go.
+    pub(crate) fn forget_arrows(&mut self) {
+        if let Some(held) = self.held_rows.as_mut() {
+            held.moved = (0, 0);
+        }
+    }
+
     /// Nothing is held any more.
     pub(crate) fn drop_held_rows(&mut self) {
         self.held_rows = None;
@@ -68,7 +80,7 @@ impl ResultsControls {
             None => (ResultsGrid::whole_handover(old.read(cx), &self.key_names(), false), None),
         };
         let Some(handover) = handover else { return };
-        let from = from.filter(|from| from.is_focused(window));
+        // Whether the keyboard is still there is asked when the grid is drawn.
         table.update(cx, |t, cx| {
             ResultsGrid::take_over(t, handover, window, cx);
             if let Some(from) = from {

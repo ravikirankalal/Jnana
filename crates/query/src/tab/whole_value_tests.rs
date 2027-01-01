@@ -178,6 +178,10 @@ fn table_tab_moving(
                     tab.simulate(std::rc::Rc::new(move |script: &str, _, _| {
                         let second = if moved.get() { "7" } else { "2" };
                         let note = note.borrow();
+                        // An empty note: the server fails this run.
+                        if note.is_empty() {
+                            return None;
+                        }
                         let data: &[&[Option<&str>]] = &[&[Some("1"), Some(note.as_str())], &[Some(second), Some("two")]];
                         Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("note", "text")], data, false)))
                     }));
@@ -499,6 +503,89 @@ fn a_wait_given_up_gives_the_keyboard_back_to_the_rows(cx: &mut TestAppContext) 
     key(&mut vcx, "escape");
     assert!(rows_have_keyboard(&tab, &mut vcx));
     key(&mut vcx, "down");
+    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
+}
+
+const FIND: &str = if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" };
+
+fn found_words(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> String {
+    let controls = tab.read_with(vcx, |t, _| t.results_controls().clone());
+    controls.read_with(vcx, |c, cx| c.find_bar().read(cx).query(cx))
+}
+
+/// ⌘F while the rows load opens Find, which has the keyboard and keeps it:
+/// what is typed goes there, and no cell changes.
+#[gpui_kit::test]
+fn find_opens_while_the_rows_load_and_no_cell_is_typed_into(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    answer_late(&tab, &mut vcx);
+    key(&mut vcx, KEEP);
+    key(&mut vcx, FIND);
+    key(&mut vcx, "1");
+    key(&mut vcx, "2");
+    arrive(&mut vcx);
+    key(&mut vcx, "3");
+    key(&mut vcx, "enter");
+    assert_eq!(found_words(&tab, &mut vcx), "123");
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+    assert!(!grid(&tab, &mut vcx).read_with(&vcx, |t, _| t.delegate().is_typing()));
+}
+
+/// Letters typed while the rows weren't there don't run on into a cell.
+#[gpui_kit::test]
+fn letters_typed_while_the_rows_load_never_open_a_cell(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    answer_late(&tab, &mut vcx);
+    key(&mut vcx, KEEP);
+    key(&mut vcx, "1");
+    arrive(&mut vcx);
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    key(&mut vcx, "3");
+    assert!(!grid(&tab, &mut vcx).read_with(&vcx, |t, _| t.delegate().is_typing()));
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+    // A key that is no letter, pressed now, is meant; so are letters after it.
+    key(&mut vcx, "up");
+    key(&mut vcx, "3");
+    assert!(grid(&tab, &mut vcx).read_with(&vcx, |t, _| t.delegate().is_typing()));
+}
+
+/// The rows arrive while the keyboard is outside the tab (the palette,
+/// another tab): back in the tab, it goes on into them.
+#[gpui_kit::test]
+fn rows_that_arrive_while_the_keyboard_is_away_take_it_when_it_is_back(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 3);
+    answer_late(&tab, &mut vcx);
+    key(&mut vcx, KEEP);
+    let was = vcx.update(|window, cx| window.focused(cx).expect("the tab's"));
+    vcx.update(|window, cx| cx.focus_handle().focus(window, cx));
+    arrive(&mut vcx);
+    assert!(!rows_have_keyboard(&tab, &mut vcx));
+    vcx.update(|window, cx| was.focus(window, cx));
+    draw(&mut vcx);
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    key(&mut vcx, "down");
+    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
+}
+
+/// A run that brings no rows (it failed, or was stopped): the next rows take
+/// the keyboard.
+#[gpui_kit::test]
+fn the_rows_after_a_run_that_brought_none_take_the_keyboard(cx: &mut TestAppContext) {
+    let server = Rc::new(RefCell::new("n".repeat(100)));
+    let (tab, _controls, mut vcx) = table_tab_moving(cx, server.clone(), false, Default::default());
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    server.borrow_mut().clear();
+    key(&mut vcx, KEEP);
+    *server.borrow_mut() = "n".repeat(100);
+    run_again(&tab, &mut vcx);
+    assert!(rows_have_keyboard(&tab, &mut vcx));
     assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
 }
 

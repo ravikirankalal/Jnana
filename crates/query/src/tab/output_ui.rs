@@ -278,7 +278,10 @@ impl QueryTab {
         let cancel = stop.map(|(id, label)| {
             jnana_ui::IconButton::labelled(id, AppIcon::Stop, label)
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.keyboard_from_stop(window, cx);
+                    this.cancel(cx)
+                }))
         });
         let line = div()
             .id("running-line")

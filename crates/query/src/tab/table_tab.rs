@@ -129,7 +129,8 @@ impl QueryTab {
                 };
                 // Find in results (⌘F from anywhere in the tab, TT15) opens at
                 // the line's end; closed it draws nothing.
-                let end = self.rows_took().is_some().then(|| {
+                // While the rows load too, once asked for: it has the keyboard.
+                let end = (self.rows_took().is_some() || self.results_ui.read(cx).find_bar().read(cx).is_open()).then(|| {
                     let find = self.results_ui.read(cx).find_bar().clone();
                     h_flex().gap_1().items_center().child(find).children(self.copied_words(cx)).into_any_element()
                 });
@@ -191,6 +192,7 @@ impl QueryTab {
                     .key_context(TABLE_TAB_CONTEXT)
                     .track_focus(&self.focus_handle)
                     .size_full()
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.end_blind_typing()))
                     // Arrows pressed while the rows load move the chosen cell
                     // once they are here; with nothing under way the keyboard
                     // goes back to the rows instead.
@@ -269,6 +271,15 @@ impl QueryTab {
             }
             // Held for a run still loading, and the keyboard still there.
             None if tab.is_focused(window) => {}
+            // Held since a run that brought no rows, and run again by a
+            // button of the tab's (or from nowhere): held on, unless the
+            // person is in a field.
+            None if self.results_ui.read(cx).holds_rows()
+                && (window.focused(cx).is_none() || tab.contains_focused(window, cx))
+                && window.focused_input(cx).is_none() =>
+            {
+                tab.focus(window, cx);
+            }
             None => self.results_ui.update(cx, |c, _| c.drop_held_rows()),
         }
     }
@@ -289,13 +300,25 @@ impl QueryTab {
     /// there are once they are drawn, unless the person has put it elsewhere,
     /// and the arrows kept go with the run.
     pub(super) fn give_rows_keyboard_back(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else {
+            // No rows at all (a Stop, a load that failed): the next ones
+            // take the keyboard.
+            self.results_ui.update(cx, |c, _| c.forget_arrows());
+            return;
+        };
         let Some(from) = self.results_ui.update(cx, |c, _| c.take_held_rows()) else { return };
-        if let Some(table) = self.selected_table() {
-            // The grid looks whether `from` still has the keyboard.
-            table.update(cx, |t, cx| {
-                t.delegate_mut().take_keys_when_drawn(from);
-                cx.notify();
-            });
+        // The grid looks whether `from` still has the keyboard.
+        table.update(cx, |t, cx| {
+            t.delegate_mut().take_keys_when_drawn(from);
+            cx.notify();
+        });
+    }
+
+    /// A click on Stop leaves the keyboard on a button that goes: it is the
+    /// tab's again, for the next rows.
+    pub(super) fn keyboard_from_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table.is_some() && self.results_ui.read(cx).holds_rows() {
+            self.focus_handle.focus(window, cx);
         }
     }
 

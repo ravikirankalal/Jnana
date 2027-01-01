@@ -27,6 +27,7 @@
 //!   ghost, history_ui, statements_dialog, log, log_ui, output_tabs, not_sent,
 //!   waiting, sqlplus,
 //!   table_tab: one feature each, as their own headers say
+//! - blind_keys: what is typed while a table tab's rows aren't there
 //! - trail: the tables a table tab went through by foreign key
 //!
 //! Not here: the results grid (`crate::grid`), the table query bar
@@ -109,6 +110,7 @@ mod log_view;
 mod opened;
 mod output_tabs;
 pub(crate) mod not_sent;
+mod blind_keys;
 mod table_tab;
 mod waiting;
 mod editor_sync;
@@ -603,6 +605,8 @@ pub struct QueryTab {
     /// Keeps keyboard focus in the tab while the editor is hidden (output
     /// maximized), so the tab's and the window's shortcuts keep working.
     focus_handle: FocusHandle,
+    /// When a letter was last typed that had no rows to go to.
+    typed_blind: Option<std::time::Instant>,
     /// The tab's own entity id: who borrows from the connection pool.
     me: gpui_kit::EntityId,
     /// A run waiting for a query connection.
@@ -1101,7 +1105,8 @@ impl QueryTab {
             code_run_tick: None,
             code_run_waiting: false,
             last_run_step: None,
-            _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
+            typed_blind: None,
+            _subscriptions: subscriptions.into_iter().chain([results_sub, Self::watch_blind_keys(cx)]).collect(),
         };
         this.title = this.compute_title(cx);
         this.refresh_text_marks(cx);

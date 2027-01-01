@@ -199,6 +199,11 @@ impl ResultsGrid {
         self.keys_from.is_some()
     }
 
+    /// Where the keyboard is still to come from.
+    pub(crate) fn keys_owed(&self) -> Option<&gpui_kit::FocusHandle> {
+        self.keys_from.as_ref()
+    }
+
     /// What [`Self::take_keys_when_drawn`] asked for, once.
     pub(crate) fn take_keys_from(&mut self) -> Option<gpui_kit::FocusHandle> {
         self.keys_from.take()

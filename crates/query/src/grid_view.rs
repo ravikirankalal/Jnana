@@ -476,9 +476,17 @@ impl Render for GridView {
             let width = Some(bounds.size.width);
             // The grid is in this frame now: the keyboard may come to it.
             let table = view.read(cx).table.clone();
-            if let Some(from) = table.update(cx, |t, _| t.delegate_mut().take_keys_from()) {
+            if table.read(cx).delegate().awaits_keys() {
                 window.defer(cx, move |window, cx| {
-                    if from.is_focused(window) {
+                    let Some(from) = table.read(cx).delegate().keys_owed().cloned() else { return };
+                    // With the keyboard outside (the palette, another tab) it
+                    // stays owed until it is back where it was; put elsewhere
+                    // in this tab, it is owed no more.
+                    let here = from.is_focused(window);
+                    if here || from.contains_focused(window, cx) {
+                        table.update(cx, |t, _| t.delegate_mut().take_keys_from());
+                    }
+                    if here {
                         table.focus_handle(cx).focus(window, cx);
                     }
                 });
