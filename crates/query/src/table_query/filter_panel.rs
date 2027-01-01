@@ -2,8 +2,9 @@
 //! conditions", one row per condition (typed column, operators by type,
 //! value), "+ Add condition" and Apply.
 //!
-//! Not here: the bar's pills and the "+ Filter" button that open it (`render`),
-//! or what applying does to the query (`ResultsControls::query_changed`).
+//! Not here: the button that opens it, what stands over it in a table tab and
+//! a query tab's pills (`render`), or what applying does to the query
+//! (`ResultsControls::query_changed`).
 
 use super::*;
 use jnana_ui::system::SegmentedChoice;
@@ -11,6 +12,9 @@ use jnana_ui::system::SegmentedChoice;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterPanelEvent {
     Apply { filters: Vec<Filter>, any: bool },
+    /// The row of a condition the query already had was removed: a table tab
+    /// takes it out of its query at once.
+    Removed(Filter),
 }
 
 struct Condition {
@@ -20,6 +24,8 @@ struct Condition {
     op: FilterOp,
     value: Entity<InputState>,
     value2: Entity<InputState>,
+    /// The filter of the query the row was loaded from, if it was.
+    applied: Option<Filter>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -34,6 +40,7 @@ pub struct FilterPanel {
     any: bool,
     next_id: usize,
     problem: Option<SharedString>,
+    focus: Option<gpui_kit::FocusHandle>,
 }
 
 impl EventEmitter<FilterPanelEvent> for FilterPanel {}
@@ -48,6 +55,9 @@ impl FilterPanel {
         for f in filters {
             let column = self.columns.iter().position(|c| c.name == f.column).unwrap_or(0);
             self.push(column, f.op, &f.value, &f.value2, window, cx);
+            if let Some(row) = self.conditions.last_mut() {
+                row.applied = Some(f.clone());
+            }
         }
         let add = add.and_then(|name| self.columns.iter().position(|c| c.name == name));
         if add.is_some() || self.conditions.is_empty() {
@@ -78,7 +88,13 @@ impl FilterPanel {
         };
         let subscriptions = [cx.subscribe_in(&value, window, on_enter), cx.subscribe_in(&value2, window, on_enter)];
         self.next_id += 1;
-        self.conditions.push(Condition { id: self.next_id, column, op, value, value2, _subscriptions: subscriptions });
+        self.conditions.push(Condition { id: self.next_id, column, op, value, value2, applied: None, _subscriptions: subscriptions });
+    }
+
+    /// Keeps the keyboard in the panel when what held it has gone (a removed
+    /// row, a removed chip over it), so Esc still closes the popover.
+    pub(super) fn hold_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.get_or_insert_with(|| cx.focus_handle()).focus(window, cx);
     }
 
     fn kind(&self, column: usize) -> FilterKind {
@@ -253,17 +269,23 @@ impl Render for FilterPanel {
                     .when(!cond.op.takes_value(), |this| this.child(div().flex_1()))
                     .child(
                         jnana_ui::IconButton::new(format!("remove-condition-{}", cond.id), AppIcon::Close, "Remove condition")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 if ix < this.conditions.len() {
-                                    this.conditions.remove(ix);
+                                    let row = this.conditions.remove(ix);
+                                    this.hold_keyboard(window, cx);
+                                    if let Some(filter) = row.applied {
+                                        cx.emit(FilterPanelEvent::Removed(filter));
+                                    }
                                 }
                                 cx.notify();
                             })),
                     ),
             );
         }
+        let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         v_flex()
             .id("filter-rows")
+            .track_focus(&focus)
             // 560 px less the popover's padding, as the board's popover.
             .w(rems(35.7333))
             .gap_2()

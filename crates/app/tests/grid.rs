@@ -71,16 +71,54 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total LIMIT 1000;"));
     sort_mark(&ui, cx, 2, "total");
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 1000;"));
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "sort-chip"), "the sort is a pill");
-        assert!(shown(w, "table-query-bar-clear"));
-    });
+    // The sort is a chip in Filter's popover, with Clear all for it.
+    ui.look(cx, |w, _| assert!(!shown(w, "sort-chip"), "one line: nothing set stands on it"));
+    ui.click(cx, "table-query-bar-filter");
+    ui.look(cx, |w, _| assert!(shown(w, "sort-chip") && shown(w, "table-set-clear")));
 
-    // Clear all goes back to the plain table query.
-    ui.click(cx, "table-query-bar-clear");
+    // Clear all goes back to the plain table query and closes the popover,
+    // the keyboard on Filter.
+    ui.click(cx, "table-set-clear");
     cx.run_until_parked();
     let runs = ui.run_requests(cx, &tab);
     assert_eq!(runs.last().map(String::as_str), Some("SELECT * FROM public.orders LIMIT 1000;"));
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "table-set-clear"));
+        assert_eq!(w.find("table-query-bar-filter").focused(), Some(true));
+    });
+}
+
+/// Filter's popover by keys: a condition applied with ↵ leaves the keyboard
+/// on Filter, which says how many there are; the × of an applied condition
+/// takes it out and runs at once, as its chip did.
+#[gpui_kit::test]
+fn a_table_tabs_condition_is_counted_and_removed_in_filters_popover(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    let last = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let last = ui.run_requests(cx, &tab).last().cloned().unwrap_or_default();
+        ui.settle_connection(cx);
+        ui.replay(cx, &tab, 1, orders(0));
+        last
+    };
+
+    ui.click(cx, "table-query-bar-filter");
+    ui.type_text(cx, "1");
+    ui.press(cx, "enter");
+    assert!(last(cx).contains("WHERE"), "applied");
+    ui.look(cx, |w, _| assert_eq!(w.find("table-query-bar-filter").focused(), Some(true), "back on the button"));
+
+    ui.click(cx, "table-query-bar-filter");
+    ui.click(cx, "remove-condition-2");
+    assert!(!last(cx).contains("WHERE"), "gone and run at once");
+    ui.press(cx, "escape");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "add-condition"), "Esc still closes the popover");
+        assert_eq!(w.find("table-query-bar-filter").focused(), Some(true));
+    });
 }
 
 #[gpui_kit::test]

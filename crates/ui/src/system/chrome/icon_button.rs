@@ -321,9 +321,10 @@ impl IconButton {
         self
     }
 
-    /// A composite that shows the button only on hover or focus (EventRow)
-    /// tracks its focus.
-    pub(crate) fn track_focus(mut self, focus: &gpui_kit::FocusHandle) -> Self {
+    /// For who moves the keyboard to this button: a composite that shows it
+    /// only on hover or focus (EventRow), or a screen that gives the keyboard
+    /// back to it when what it opened closes (the table's Filter).
+    pub fn track_focus(mut self, focus: &gpui_kit::FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
     }
@@ -762,6 +763,15 @@ mod tests {
 
     use super::*;
     use crate::system::harness;
+
+    #[gpui_kit::test]
+    fn a_caller_can_give_it_the_keyboard(cx: &mut TestAppContext) {
+        let focus = cx.update(|cx| cx.focus_handle());
+        let held = focus.clone();
+        let window = harness::mount(cx, move |_, _| IconButton::labelled("filter", AppIcon::Filter, "Filter").track_focus(&held).into_any_element());
+        harness::look(cx, window, |window, cx| focus.focus(window, cx));
+        harness::look(cx, window, |window, _| assert_eq!(window.find("filter").focused(), Some(true)));
+    }
 
     #[gpui_kit::test]
     fn a_bar_button_keeps_its_size_when_hovered(cx: &mut TestAppContext) {

@@ -513,7 +513,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Anything that turns or slides while work goes on is drawn at 30 frames a second at most (`ANIMATION_FPS`): the library's `Spinner`, `busy` and `ProgressBar`, never the kit's `Spinner`, `Button::loading` or indeterminate `Progress`, which ask for every screen frame and can stall the window.
 - Foreign keys (board `foreign-keys`): a key column's header says where it leads after its type; cells at rest carry nothing, and the pointed and the selected one show an arrow at the left end (⌄ where rows point to the value). Once a key is followed, a trail over the query names each table on the way.
 - The docked Activity panel is gone (phase 29, below).
-- The query block (`QueryBar`, board `table-query-bar`) sits above the tab row: the table query read-only in SQL colours, with no label, box or caret, over its controls; one hairline under the block. Run's dot is the one "not yet run" mark.
+- The query block (`QueryBar`, board `table-query-bar`) sits above the tab row on one line: Views, the table query read-only in SQL colours (no label, box or caret), then Filter, Limit and Run at the right end; one hairline under it. Filter carries the number of conditions and holds, in its popover, the sort, grouping and hidden columns (`SetLine`) over the conditions. Run's dot is the one "not yet run" mark.
 
 ## Activity beside the results (phase 29, board `result-activity`)
 

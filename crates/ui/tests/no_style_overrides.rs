@@ -81,7 +81,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
-        &["primary", "primary_on", "dot", "dot_says", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "tone", "named", "loading", "on_menu_open_change"],
+        &["primary", "primary_on", "dot", "dot_says", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "tone", "named", "loading", "on_menu_open_change", "track_focus"],
     ),
     (
         "IconButton::in_title_bar",
@@ -94,7 +94,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "IconButton::labelled",
         &[
             "primary", "tone", "pressed", "selected", "expanded", "disabled_because", "tooltip", "shortcut", "on_click", "dropdown_menu", "dropdown_menu_with_anchor",
-            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge", "under_way", "count",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge", "under_way", "count", "track_focus",
         ],
     ),
     ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
