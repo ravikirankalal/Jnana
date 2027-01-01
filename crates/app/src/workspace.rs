@@ -74,7 +74,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     h_flex,
-    input::{Input, InputEvent, InputState, Search},
+    input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{ResizableState, h_resizable, resizable_panel},
     status_bar::StatusBar,
@@ -92,7 +92,7 @@ use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileEvent, ProfileSto
 use jnana_ui::status::{ConnAction, ConnState, ConnWord, StatusMark};
 use jnana_db::fmt;
 use jnana_ui::actions::{
-    CancelRun, CloseTab, ExplainAnalyze, ExplainStatement, FormatSql,
+    CancelRun, CloseTab, ExplainAnalyze, ExplainStatement,
     NavigateBack, NavigateForward, NewConnection, NewTab, OpenPalette, OpenPreferences,
     QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleDetails, ToggleSidebar,
     ShowConnectionsView, ShowDatabaseView, ShowScriptsView, NewTableTab,

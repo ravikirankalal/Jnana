@@ -22,8 +22,8 @@
 use gpui_kit::base::{TestSupportExt as _, Transition, transition};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px, relative, rems,
+    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px, relative, rems, size,
 };
 
 use crate::system::IconButton;
@@ -34,6 +34,8 @@ const GAP: f32 = 2.;
 /// One line of code, and how far it stands from the editor's edges: clear of
 /// its scrollbar.
 const LINE: f32 = 22.;
+/// Their distance from the editor's top, in pixels.
+const TOP: f32 = 2.;
 
 /// The pointer in the corner since the caret was at `at`.
 #[derive(Default)]
@@ -57,6 +59,15 @@ impl EditorTools {
     /// while they show.
     pub fn new(id: impl Into<SharedString>, here: bool) -> Self {
         Self { id: id.into(), here, reached: None, tools: Vec::new(), note: None }
+    }
+
+    /// What `tools` commands take of the editor's top right corner, from its
+    /// right edge and its top: for the screen to tell whether a line of code
+    /// reaches them.
+    pub fn corner_reach(tools: usize, rem: Pixels) -> Size<Pixels> {
+        let count = tools as f32;
+        let width = (count * BUTTON + (count - 1.).max(0.) * GAP) / 15.;
+        size(rems(1. + width).to_pixels(rem), px(TOP) + rems(LINE / 15.).to_pixels(rem))
     }
 
     /// The line with the caret reaches them: the caret's place in the text,
@@ -129,7 +140,7 @@ impl RenderOnce for EditorTools {
             .id(id.clone())
             .test_support()
             .absolute()
-            .top(px(2.))
+            .top(px(TOP))
             .right(rems(1.))
             .max_w(relative(0.9))
             .gap_2()
@@ -181,6 +192,19 @@ mod tests {
         here.set(false);
         assert!(!there(cx, window));
         assert_eq!(note(cx), before);
+    }
+
+    /// What the screen is told they take is where they stand.
+    #[gpui_kit::test]
+    fn the_corner_reaches_where_it_says(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 600., 200., |_, _| div().id("editor").test_support().relative().size_full().child(tools(true, None)).into_any_element());
+        assert!(there(cx, window));
+        harness::look(cx, window, |window, _| {
+            let (editor, corner) = (window.find("editor").bounds(), window.find("ed-corner").bounds());
+            let reach = EditorTools::corner_reach(3, window.rem_size());
+            assert!((editor.right() - reach.width - corner.left()).abs() <= px(0.5), "{corner:?} in {editor:?}, {reach:?}");
+            assert!((editor.top() + reach.height - corner.bottom()).abs() <= px(0.5), "{corner:?}");
+        });
     }
 
     /// The caret's line reaches them: gone, until the pointer comes for them;

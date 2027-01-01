@@ -147,6 +147,69 @@ fn a_narrow_naming_note_keeps_its_mark_beside_its_words(cx: &mut TestAppContext)
     });
 }
 
+/// Format, Wrap and Find stand in the editor's corner while it has the
+/// keyboard; not outside it, not over the line being typed, not over Find; and
+/// a naming note stands left of them.
+#[gpui_kit::test]
+fn the_editors_tools_stand_in_its_corner_while_it_is_typed_in(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, String::new(), false, window, cx))))
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_resize(gpui_kit::size(gpui_kit::px(700.), gpui_kit::px(700.)));
+    // A few frames: what reaches the corner is measured, then drawn.
+    let there = |vcx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+        }
+        vcx.update(|window, _| window.try_find("query-editor-tools").is_some())
+    };
+    let type_in = |vcx: &mut VisualTestContext, text: &str| {
+        let text = text.to_string();
+        tab.update_in(vcx, |t, window, cx| {
+            t.editor().focus_handle(cx).focus(window, cx);
+            t.insert_at_cursor(&text, window, cx);
+        });
+    };
+    type_in(&mut vcx, "SELECT 1");
+    assert!(there(&mut vcx), "while typing");
+    vcx.update(|window, _| window.blur());
+    assert!(!there(&mut vcx), "gone with the keyboard outside the editor");
+
+    type_in(&mut vcx, &" , a_rather_long_column_name".repeat(6));
+    assert!(!there(&mut vcx), "the line being typed reaches them");
+    type_in(&mut vcx, "\n");
+    assert!(there(&mut vcx), "the caret left that line");
+
+    tab.update_in(&mut vcx, |t, window, cx| t.open_find(window, cx));
+    assert!(!there(&mut vcx), "Find stands there");
+
+    let (handle, tab) = cx
+        .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, "SELECT * FROM orders;\n".into(), false, window, cx))))
+        .expect("open a second window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    tab.update_in(&mut vcx, |t, window, cx| {
+        t.set_connection(Some(id), cx);
+        t.editor().focus_handle(cx).focus(window, cx);
+        t.name_queries_in_file(window, cx);
+    });
+    // Down off the named first line, so nothing reaches the corner.
+    vcx.simulate_keystrokes("down down down");
+    assert!(there(&mut vcx));
+    vcx.update(|window, _| {
+        let (note, tools) = (window.find("query-name-note").bounds(), window.find("query-editor-tools").bounds());
+        assert!(note.right() <= tools.left(), "the note stands left of them: {note:?} {tools:?}");
+    });
+}
+
 /// The note after naming goes by itself after 6 s; the pointer over it stops
 /// that time, and a newer note has its own.
 #[gpui_kit::test]

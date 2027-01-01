@@ -429,10 +429,10 @@ impl QueryTab {
         self.statements.get(0).and_then(|s| s.name()).map(|n| SharedString::from(n.to_string()))
     }
 
-    /// The note after a run that named: floating over the editor's top
-    /// right, or, in a narrow editor, a row under it that wraps.
-    pub(super) fn render_name_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let narrow = self.editor_narrow;
+    /// The note after a run that named: floating in the editor's top right
+    /// corner (left of its tools, which place it), or, with `under`, a row
+    /// under the code that wraps.
+    pub(super) fn render_name_note(&self, under: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.name_note.as_ref()?;
         // The pill is about the text the naming left: any edit since hides it.
         if self.editor.read(cx).value().as_ref() != current.text_after {
@@ -471,10 +471,10 @@ impl QueryTab {
                     }
                 })
                 .map(|this| {
-                    if narrow {
+                    if under {
                         this.w_full().flex_none().flex_wrap().border_t_1()
                     } else {
-                        this.absolute().top_2().right_4().max_w(relative(0.9)).border_1().rounded(theme.radius).shadow_md().occlude()
+                        this.max_w(relative(1.)).border_1().rounded(theme.radius).shadow_md().occlude()
                     }
                 })
                 .pl_2p5()

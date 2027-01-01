@@ -21,6 +21,7 @@
 //! - output_ui: drawing the output bar, receipt, Raw view and results body
 //! - render: the tab's `Render`, `Focusable` and its key actions
 //! - editor_sync: title, statements and text marks, registry events, problems
+//! - editor_tools_ui: Format, Wrap and Find in the editor's corner
 //! - tab_api / table_api: the tab's accessors for the app, and a table tab's
 //! - agent_ui, agent_work, names_ui, gate_ui, session_ui, file_tab, gutter,
 //!   ghost, history_ui, statements_dialog, log, log_ui, output_tabs, not_sent,
@@ -111,6 +112,7 @@ pub(crate) mod not_sent;
 mod table_tab;
 mod waiting;
 mod editor_sync;
+mod editor_tools_ui;
 mod explain;
 mod card;
 pub use card::CardSql;
@@ -776,6 +778,8 @@ pub struct QueryTab {
     /// The editor is too narrow for the note to float over it
     /// ([`names_ui::FLOATS_FROM`]), as last drawn.
     editor_narrow: bool,
+    /// The line with the caret reaches the editor's tools, as last measured.
+    tools_reached: bool,
     /// The reason an agent gave for the next run (MCP run_file), kept with
     /// its names in History; cleared by that run.
     next_run_reason: Option<String>,
@@ -1050,6 +1054,7 @@ impl QueryTab {
             run_ignored: false,
             name_note: None,
             editor_narrow: false,
+            tools_reached: false,
             next_run_reason: None,
             not_restored: None,
             agent_strip: None,
