@@ -156,6 +156,7 @@ impl QueryTab {
                 self.results_ui.update(cx, |c, cx| c.read_done(cx));
                 cx.emit(QueryTabEvent::RunningChanged);
             }
+            self.give_rows_keyboard_back_if_idle(cx);
             self.explain_run = None;
         }
         self.connection = connection;
