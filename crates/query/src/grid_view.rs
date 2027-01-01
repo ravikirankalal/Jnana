@@ -438,6 +438,7 @@ impl Render for GridView {
                 .into_any_element()
         };
         let view = cx.entity();
+        let viewport = self.table.read(cx).delegate().viewport.clone();
         // A table tab's keys: which cell the pointer is on, told by one
         // listener for the whole grid.
         let pointing_keys = (live && matches!(self.host, Host::Tab) && self.table.read(cx).delegate().follows_cells())
@@ -455,6 +456,8 @@ impl Render for GridView {
         root.child(gestures(&self.pointing)).child(grid).children(pointing_keys).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
             #[cfg(test)]
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
+            viewport.set(Some(bounds));
+            ResultsGrid::settle_out_of_sight(&view.read(cx).table.clone(), bounds, window, cx);
             let width = Some(bounds.size.width);
             // The grid is in this frame now: the keyboard may come to it.
             let table = view.read(cx).table.clone();

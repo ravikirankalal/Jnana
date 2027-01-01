@@ -237,7 +237,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("DiffTable::new", &["row", "on_undo", "on_cell"]),
     ("DiffRow::new", &["by", "also", "failed", "undo_label"]),
     // Board "cell-editing".
-    ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer"]),
+    ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer", "tall", "leftward", "upward"]),
     // Board "foreign-keys".
     ("Trail::new", &["stop"]),
     ("TrailStop::new", &["rows"]),

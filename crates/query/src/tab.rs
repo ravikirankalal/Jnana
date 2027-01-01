@@ -151,6 +151,8 @@ pub mod test_support;
 #[cfg(test)]
 mod cell_tab_tests;
 #[cfg(test)]
+mod long_cell_tests;
+#[cfg(test)]
 mod edge_tests;
 
 /// Numbers "Query N" titles across the app's tabs.
