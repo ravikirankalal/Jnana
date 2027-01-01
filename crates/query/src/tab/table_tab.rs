@@ -191,6 +191,16 @@ impl QueryTab {
                     .key_context(TABLE_TAB_CONTEXT)
                     .track_focus(&self.focus_handle)
                     .size_full()
+                    // Arrows pressed while the rows load move the chosen cell
+                    // once they are here.
+                    .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
+                        if this.focus_handle.is_focused(window)
+                            && !e.keystroke.modifiers.modified()
+                            && this.results_ui.update(cx, |c, _| c.move_held_rows(&e.keystroke.key))
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
                     // ⌘F finds in results from anywhere in the tab (TT15).
                     .on_action(cx.listener(|this, _: &FindInResults, window, cx| {
                         if this.activity_front {
@@ -241,6 +251,41 @@ impl QueryTab {
     }
 
     /// Follows the key of the selected cell of the table's own rows.
+    /// A table query is about to replace the rows: where the keyboard is in
+    /// them, the tab holds it until the new ones are drawn, with which cell
+    /// it was on (`crate::table_query`'s `held_rows`).
+    pub(super) fn hold_rows_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.focus_handle.clone();
+        let table = self.selected_table();
+        let in_rows = table.as_ref().filter(|t| {
+            t.read(cx).focus_handle(cx).is_focused(window) || (tab.is_focused(window) && t.read(cx).delegate().awaits_keys())
+        });
+        match in_rows {
+            Some(table) => {
+                self.results_ui.update(cx, |c, cx| c.hold_rows(table, tab.clone(), cx));
+                tab.focus(window, cx);
+            }
+            // Held for a run still loading, and the keyboard still there.
+            None if tab.is_focused(window) => {}
+            None => self.results_ui.update(cx, |c, _| c.drop_held_rows()),
+        }
+    }
+
+    /// The run is over and no new grid took the rows' keyboard (a load that
+    /// failed, or the same rows kept): back into the rows there are, unless
+    /// the person has put it elsewhere.
+    pub(super) fn give_rows_keyboard_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.results_ui.update(cx, |c, _| c.take_held_rows()) else { return };
+        if from.is_focused(window)
+            && let Some(table) = self.selected_table()
+        {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().take_keys_when_drawn(from);
+                cx.notify();
+            });
+        }
+    }
+
     fn follow_from_selection(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Activity and the rows kept from it have nothing to follow.
         if self.activity_front || self.opened_front().is_some() {

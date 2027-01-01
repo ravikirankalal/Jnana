@@ -594,6 +594,9 @@ pub struct QueryTab {
     /// [`QueryTab::simulate`]).
     #[cfg(any(test, feature = "test-support"))]
     simulated: Option<test_support::SimulatedRuns>,
+    /// How long a simulated run's rows take to arrive (at once unless set).
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_late: Option<std::time::Duration>,
     /// Keeps keyboard focus in the tab while the editor is hidden (output
     /// maximized), so the tab's and the window's shortcuts keep working.
     focus_handle: FocusHandle,
@@ -975,6 +978,8 @@ impl QueryTab {
             test_continue: None,
             #[cfg(any(test, feature = "test-support"))]
             simulated: None,
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_late: None,
             connection,
             number,
             title: SharedString::default(),

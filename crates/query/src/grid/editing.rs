@@ -31,8 +31,21 @@ pub(crate) struct Typing {
     pub lines: bool,
     /// ↵ is a new line there ([`ResultsGrid::enter_breaks`]).
     pub enter_breaks: bool,
+    /// The field is the panel's.
+    pub panel: bool,
     /// The agent that set the value the cell holds.
     pub agent: Option<SharedString>,
+}
+
+/// What the keys do while the panel is typed into, as its header and the
+/// line under the rows say it: one truth, from `enter_breaks`.
+pub(crate) fn panel_keys(enter_breaks: bool) -> (&'static str, &'static str) {
+    match (enter_breaks, cfg!(target_os = "macos")) {
+        (true, true) => ("↵ new line · ⌘↵ keep · Esc drop", "↵ line · ⌘↵ keep · Esc"),
+        (true, false) => ("Enter new line · Ctrl+Enter keep · Esc drop", "Enter line · Ctrl+Enter keep · Esc"),
+        (false, true) => ("↵ keep · Esc drop", "↵ keep · Esc"),
+        (false, false) => ("Enter keep · Esc drop", "Enter keep · Esc"),
+    }
 }
 
 pub(super) struct CellEditor {
@@ -364,6 +377,7 @@ impl ResultsGrid {
         Some(Typing {
             lines: editor.field.is_lines(),
             enter_breaks: self.enter_breaks(),
+            panel: editor.panel,
             misfit: (checked && self.rule(col).takes != Takes::Any)
                 .then(|| editor.read.misfit.get_or_init(|| self.misfit(col, Some(&editor.field.value(cx)))).clone())
                 .flatten(),

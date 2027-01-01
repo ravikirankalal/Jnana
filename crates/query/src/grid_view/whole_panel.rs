@@ -47,15 +47,11 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
     let note = grid.value_note();
     let muted = cx.theme().muted_foreground;
     let reading = view.area.focus_handle(cx).contains_focused(window, cx);
-    let mac = cfg!(target_os = "macos");
     // Typing: what ↵ does here, said in the header (and to a screen reader).
-    let hint = match (typed.is_some(), grid.enter_breaks()) {
-        (true, true) if mac => "↵ new line · ⌘↵ keep · Esc drop",
-        (true, true) => "Enter new line · Ctrl+Enter keep · Esc drop",
-        (true, false) if mac => "↵ keep · Esc drop",
-        (true, false) => "Enter keep · Esc drop",
-        (false, _) if reading => "Esc closes",
-        (false, _) => CLOSES,
+    let hint = match typed.is_some() {
+        true => crate::grid::panel_keys(grid.enter_breaks()).0,
+        false if reading => "Esc closes",
+        false => CLOSES,
     };
     let shut = table.clone();
     let mut panel = DockedPanel::new("whole-value", view.column.clone())
