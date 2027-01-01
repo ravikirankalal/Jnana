@@ -292,7 +292,16 @@ impl Workspace {
                                 .min_w_0()
                                 .gap_2()
                                 .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.link))
-                                .child(div().min_w_0().truncate().child(text)),
+                                // Cut short of room, the whole in its tooltip.
+                                .child({
+                                    let whole = text.clone();
+                                    div()
+                                        .id("apply-notice-words")
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx))
+                                        .child(text)
+                                }),
                         )
                         .child(
                             h_flex()
