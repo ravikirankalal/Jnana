@@ -125,7 +125,7 @@ pub(crate) struct Arg {
 
 /// Display width of `s` in a monospace terminal (wide East Asian
 /// characters take two cells).
-pub fn width(s: &str) -> usize {
+pub(crate) fn width(s: &str) -> usize {
     s.chars().map(char_width).sum()
 }
 

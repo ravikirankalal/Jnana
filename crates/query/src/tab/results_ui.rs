@@ -54,10 +54,8 @@ impl QueryTab {
                 // Another cell or row chosen: an open cell left behind is
                 // settled, its field's own leaving or not.
                 TableEvent::SelectCell(..) | TableEvent::SelectRow(..) => {
-                    let row = matches!(event, TableEvent::SelectRow(..));
                     table.update(cx, |t, cx| {
                         let cell = t.selected_cell();
-                        t.delegate_mut().selection_moved(cell.filter(|_| !row));
                         t.delegate_mut().keyboard_on(cell);
                         cx.notify();
                     });
@@ -74,7 +72,6 @@ impl QueryTab {
                         this.results_ui.update(cx, |c, cx| c.close_cell(cx));
                     }
                     table.update(cx, |t, cx| {
-                        t.delegate_mut().selection_moved(None);
                         t.delegate_mut().clear_picked();
                         cx.notify();
                     });
@@ -241,11 +238,7 @@ impl QueryTab {
                     }))
                     .separator();
             }
-            let whole = table.clone();
             let mut menu = menu
-                .item(PopupMenuItem::new("Show whole value").action(Box::new(ShowWholeValue)).on_click(move |_, window, cx| {
-                    whole.update(cx, |t, cx| ResultsGrid::open_whole(t, window, cx));
-                }))
                 .menu("Copy value", Box::new(CopyCell))
                 .item(
                     PopupMenuItem::new(format!("Copy {rows_label}")).action(Box::new(CopyResults)).on_click(move |_, window, cx| {

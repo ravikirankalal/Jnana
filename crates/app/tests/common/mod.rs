@@ -309,9 +309,15 @@ impl Ui {
         })
     }
 
-    /// The table the inspector shows.
-    pub fn inspected(&self, cx: &mut TestAppContext) -> Option<(String, String)> {
-        self.workspace.read_with(cx, |ws, cx| ws.inspector().read(cx).object().map(|(_, s, n)| (s.to_string(), n.to_string())))
+    /// The table the inspector shows, and the table tab it names ("From tab …").
+    pub fn inspected(&self, cx: &mut TestAppContext) -> (Option<(String, String)>, Option<String>) {
+        self.workspace.read_with(cx, |ws, cx| {
+            let inspector = ws.inspector().read(cx);
+            (
+                inspector.object().map(|(_, s, n)| (s.to_string(), n.to_string())),
+                inspector.from_tab().map(|t| t.to_string()),
+            )
+        })
     }
 
     /// Waits until the test connection is no longer connecting. Its attempts

@@ -136,7 +136,7 @@ impl ResultsControls {
             return table.selected_cell().map(|_| ("↵ edit · type to replace · arrows move".to_string(), "↵ edit · arrows".to_string()));
         };
         let null = if cfg!(target_os = "macos") { "⌘⇧N" } else { "Ctrl+Shift+N" };
-        let was: String = cell.was.clone().unwrap_or_else(|| "NULL".into());
+        let was: String = cell.was.as_deref().map_or("NULL", jnana_db::stand_in_words).chars().take(40).collect();
         const KEYS: &str = "Tab right · ↵ below · Esc undo";
         const SHORT: &str = "Tab → · ↵ ↓ · Esc";
         // In several lines Enter still moves on; a break is typed with Alt.
@@ -149,7 +149,7 @@ impl ResultsControls {
             (Some(why), _) => (format!("{why} · was {was} · Esc undo"), format!("{why} · Esc")),
             // A value an agent set: whose it is, and that Esc leaves it.
             (None, Some(agent)) => {
-                let old = if !cell.new && cell.moved { format!("was {was}, ") } else { String::new() };
+                let old = if !cell.new && cell.was != cell.holds { format!("was {was}, ") } else { String::new() };
                 (format!("{old}set by {agent} · Tab right · ↵ below · Esc keeps its value"), format!("{old}set by {agent} · {SHORT}"))
             }
             (None, None) if cell.new && !cell.given && cell.empty => (format!("default: the database fills it · {KEYS}"), format!("default · {SHORT}")),

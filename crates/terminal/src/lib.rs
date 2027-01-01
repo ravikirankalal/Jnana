@@ -7,7 +7,6 @@
 pub mod agent_text;
 pub mod block;
 mod complete;
-mod drawn;
 pub mod files;
 pub mod grid_host;
 mod highlight;

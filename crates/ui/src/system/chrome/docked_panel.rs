@@ -1,13 +1,12 @@
-//! DockedPanel: what belongs to a grid, docked at its bottom edge above the
-//! line under the rows: a table tab's own Activity (phase 22, DS22 part 5,
-//! TT11), the selected cell's whole value (board "whole-value").
+//! DockedPanel: a table tab's own Activity, docked at the grid's bottom
+//! edge above the paging line (phase 22, DS22 part 5, TT11).
 //!
 //! [`DockedSplit`] lays the grid and the panel out as the kit's vertical
 //! split (decision 1: the grid ends at the panel's top edge, so no row or
 //! scrollbar hides behind it). The panel is a hairline edge, a 6 px grip
 //! row (the drag target, and a focus stop: ↑ ↓ resize by 8 px, ⇧ by 32,
 //! Home and End to the largest and smallest), a 28 px header (title, its
-//! context, its commands, "Esc closes", ×) and the body the caller gives it.
+//! context, "Esc closes", ×) and the body the caller gives it.
 //!
 //! Esc closes it only when focus is inside it ([`DOCKED_CONTEXT`]); the
 //! caller's `on_close` returns focus to the toggle. Its height is
@@ -48,8 +47,6 @@ pub struct DockedPanel {
     id: SharedString,
     title: SharedString,
     context: Option<SharedString>,
-    actions: Vec<IconButton>,
-    hint: Option<SharedString>,
     focus: Option<FocusHandle>,
     on_close: Option<OnClose>,
     body: Option<AnyElement>,
@@ -58,20 +55,7 @@ pub struct DockedPanel {
 impl DockedPanel {
     /// `title` is what the panel holds ("Activity").
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), title: title.into(), context: None, actions: Vec::new(), hint: None, focus: None, on_close: None, body: None }
-    }
-
-    /// A command on what it holds, in the header ("Copy value").
-    pub fn action(mut self, button: IconButton) -> Self {
-        self.actions.push(button);
-        self
-    }
-
-    /// How it closes from where the keyboard is now, in place of "Esc
-    /// closes", which is so only from inside; empty says nothing.
-    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
-        self.hint = Some(hint.into());
-        self
+        Self { id: id.into(), title: title.into(), context: None, focus: None, on_close: None, body: None }
     }
 
     /// Whose it is, after the title in muted ("this tab · lab.cart_lines").
@@ -174,7 +158,7 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
     } else if grip_focused {
         "↑ ↓ resize".into()
     } else {
-        panel.hint.unwrap_or_else(|| "Esc closes".into())
+        "Esc closes".into()
     };
     let engaged = resizing || grip_focused;
     let on_key = {
@@ -192,7 +176,6 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
     let close_key = panel.on_close.clone();
     let grip = div()
         .id(SharedString::from(format!("{id}-grip")))
-        .test_support()
         .h(px(6.))
         .w_full()
         .flex()
@@ -201,7 +184,7 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
         .cursor_row_resize()
         .track_focus(&grip_focus)
         .tab_stop(true)
-        .aria_label(SharedString::from(format!("Resize {}", panel.title)))
+        .aria_label(SharedString::from("Resize Activity"))
         .on_key_down(on_key)
         .child(
             div()
@@ -220,13 +203,10 @@ fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut
         .pr(rems(10. / 15.))
         .child(words(panel.title.clone()).id(SharedString::from(format!("{id}-title"))).text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD))
         .when_some(panel.context.clone(), |row, context| {
-            row.child(div().min_w_0().child(words(context).id(SharedString::from(format!("{id}-context"))).text_size(rems(13. / 15.)).text_color(theme.muted_foreground).truncate()))
+            row.child(words(context).id(SharedString::from(format!("{id}-context"))).text_size(rems(13. / 15.)).text_color(theme.muted_foreground).truncate())
         })
         .child(div().flex_1())
-        .when(!hint.is_empty(), |row| {
-            row.child(div().flex_none().child(words(hint).id(SharedString::from(format!("{id}-hint"))).text_size(rems(12. / 15.)).text_color(theme.muted_foreground)))
-        })
-        .children(panel.actions)
+        .child(words(hint).id(SharedString::from(format!("{id}-hint"))).text_size(rems(12. / 15.)).text_color(theme.muted_foreground))
         .child(IconButton::in_bar(format!("{id}-close"), AppIcon::Close, format!("Close {}", panel.title)).on_click(move |_, window, cx| {
             if let Some(close) = &close {
                 close(window, cx);
@@ -314,30 +294,6 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("activity-close", cx));
         assert_eq!(closed.get(), 1);
-    }
-
-    /// Its own commands stand before the ×, and the hint says what closes it
-    /// from where the keyboard is.
-    #[gpui_kit::test]
-    fn its_commands_and_its_own_hint_stand_in_the_header(cx: &mut TestAppContext) {
-        let copied = Rc::new(Cell::new(0));
-        let seen = copied.clone();
-        let window = harness::mount(cx, move |_, _| {
-            let seen = seen.clone();
-            let copy = IconButton::in_bar("copy", AppIcon::Copy, "Copy value").on_click(move |_, _, _| seen.set(seen.get() + 1));
-            div()
-                .h(px(500.))
-                .child(docked_split("t", div().size_full()).panel(Some(DockedPanel::new("value", "note").hint("⇧↵ closes").action(copy).child(div()))))
-                .into_any_element()
-        });
-        harness::look(cx, window, |window, _| {
-            let words = harness::labels(window);
-            assert!(words.iter().any(|w| w == "⇧↵ closes") && !words.iter().any(|w| w == "Esc closes"), "{words:?}");
-            assert!(window.find("copy").bounds().right() <= window.find("value-close").bounds().left());
-            assert_eq!(window.find("value-grip").label(), Some("Resize note"));
-        });
-        harness::act(cx, window, |window, cx| window.click("copy", cx));
-        assert_eq!(copied.get(), 1);
     }
 
     /// Esc with focus in the panel closes it and does nothing else: the

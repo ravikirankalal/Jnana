@@ -65,14 +65,6 @@ impl ResultsControls {
         matches!(ForeignKeys::global(cx).read(cx).out_of(connection, &schema, &table.target.name), Known::Reading)
     }
 
-    /// Whether the keys of the table on show were never asked of a server:
-    /// there is no connection to ask.
-    pub(super) fn keys_unread(&self, cx: &App) -> bool {
-        let Some((connection, schema)) = self.keyed_rows(cx) else { return false };
-        let Some(table) = self.table.as_ref() else { return false };
-        matches!(ForeignKeys::global(cx).read(cx).out_of(connection, &schema, &table.target.name), Known::NotAsked)
-    }
-
     /// Why the keys of the table on show couldn't be read, if they couldn't.
     pub(super) fn keys_failed(&self, cx: &App) -> Option<SharedString> {
         let (connection, schema) = self.keyed_rows(cx)?;

@@ -356,7 +356,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "inspector_read",
-            "description": "The inspector: visible, the object, kept (the user chose the table, so it stays while tabs change), the tab open, why details can't be read, pinned_columns (those the user pinned; an agent can't pin), and the details read so far (parts_read, kind, row_estimate, size_bytes, columns, indexes, constraints, ddl).",
+            "description": "The inspector: visible, the object, from_tab, kept (the user chose the table, so it stays while tabs change), the tab open, why details can't be read, pinned_columns (those the user pinned; an agent can't pin), and the details read so far (parts_read, kind, row_estimate, size_bytes, columns, indexes, constraints, ddl).",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({

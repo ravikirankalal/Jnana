@@ -1,11 +1,9 @@
 //! Drawing a tab's Activity (phase 29, boards `result-activity` and
 //! `activity-open`): the blocks of [`super::log`] as `LogBlock`s, oldest
-//! first and the newest at the bottom, a result as its first five rows as the
-//! engine's client prints them (no count line of the client's: the block's own
-//! count stands), its count and "Open" (the tab it opens has the grid), the
-//! blocks' commands (go to the statement, copy, show Jnana's own reads) and ⌘F
-//! over its statements. It has no prompt and takes no input. Blocks far out of
-//! view are spacers, so a long log stays
+//! first and the newest at the bottom, a result as its first five rows, its
+//! count and "Open", the blocks' commands (go to the statement, copy, show
+//! Jnana's own reads) and ⌘F over its statements. It has no prompt and takes no input. Blocks
+//! far out of view are spacers and their grids wait, so a long log stays
 //! cheap; a first look builds the newest blocks and measures the older ones
 //! over the next frames. Colours are made once a statement. It follows new
 //! blocks only from its foot, as the Terminal does. `JNANA_TIMING` logs the
@@ -13,8 +11,7 @@
 //!
 //! Not here: what the log holds ([`super::log`]), the view that draws this
 //! only when it has to ([`super::log_view`]), the block itself
-//! (`jnana_ui::system`), the client's printing (`jnana_db::console`), the tab
-//! row
+//! (`jnana_ui::system`), the grid (`crate::mounted`), the tab row
 //! (`output_ui`, `table_tab`), what "Open" does ([`super::opened`]), the
 //! Agent panel.
 
@@ -29,23 +26,22 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
 };
 use jnana_activity::OpenActivityQuery;
 use jnana_activity::groups::{self, Own};
-use jnana_db::console::{Console, LineRole, drawn_value};
-use jnana_db::{ActivityEntry, Engine, Origin, Outcome, ResultSet, StatementKind, StatementResult, fmt};
+use jnana_db::{ActivityEntry, Engine, Origin, ResultSet, fmt};
 use jnana_terminal::block::step_selection;
 use jnana_terminal::{NextBlock, OpenBlockMenu, OpenBlockResult, PrevBlock};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, FindInResults, RESULTS_CONTEXT};
 use jnana_ui::sql_hl::Styles;
 use jnana_ui::system::{
-    AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, TxnEnding, UNIT_EDGE, UNIT_ROW, WhoMark, follows, offscreen_spacers, result_type, spacer, sql_type,
+    AgentTrigger, LogActor, LogBlock, MarkKind, NoteTone, TxnEnding, UNIT_EDGE, UNIT_ROW, WhoMark, follows, offscreen_spacers, spacer, sql_type,
 };
 use jnana_ui::{AppIcon, AppPrefs, IconButton};
 
-use super::log::{Block, BlockText, KEPT_ENTRIES, Key, KeptResult, ResultText};
+use super::log::{Block, BlockText, KEPT_ENTRIES, Key, KeptResult};
 use super::not_sent::{NotSentRow, RowKind};
 use super::{OpenMenu, QueryTab, empty_state};
 use crate::formats::{FormatOptions, ResultRows};
@@ -53,8 +49,13 @@ use crate::formats::{FormatOptions, ResultRows};
 /// Rows a result shows in Activity, over its count and "Open" (the user's:
 /// five, where the Terminal shows ten before "Show all").
 const ROWS_SHOWN: usize = 5;
+/// Grids made in one frame at most for blocks not on screen: each costs far
+/// more than its block. Those on screen are made at once.
+const GRIDS_PER_FRAME: usize = 2;
 /// The newest blocks a first look builds: a screenful and more.
 const TAIL: usize = 16;
+/// The newest blocks whose grids count as on screen before any has bounds.
+const SCREEN: usize = 5;
 /// Older blocks measured in one frame after that.
 const BACKFILL: usize = 8;
 
@@ -102,38 +103,19 @@ fn say_not_shown(told: Option<String>, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// A result's first `rows` rows as the engine's client prints them, with the
-/// user's terminal settings. The client's count line is left out: it would
-/// count these rows only.
-fn printed(result: &KeptResult, rows: usize, cx: &App) -> Vec<SharedString> {
-    let engine = result.source.engine;
-    let cells = result.cells[..rows * result.columns.len()].iter().map(|v| v.as_deref().map(|v| drawn_value(v).into())).collect();
-    let statement = StatementResult {
-        sql: result.source.sql.clone(),
-        outcome: Outcome::Rows(ResultSet { columns: result.columns.clone(), cells, truncated: false }),
-        elapsed: std::time::Duration::ZERO,
-        error_kind: None,
-        note: None,
-        kind: StatementKind::Read,
-        warnings: 0,
-        sent: None,
-    };
-    let formatter = Console::new_with(engine, AppPrefs::global(cx).prefs().terminal.for_engine(engine)).formatter();
-    let mut lines: Vec<SharedString> =
-        formatter.format_lines(&statement, false).into_iter().filter(|l| l.role != LineRole::Footer).map(|l| l.text.into()).collect();
-    while lines.last().is_some_and(|l| l.is_empty()) {
-        lines.pop();
-    }
-    lines
-}
-
 impl QueryTab {
-    /// The printed lines of entry `seq`'s result and their scroll, made the
-    /// first time.
-    fn result_text(&self, seq: u64, result: &KeptResult, cx: &App) -> (Rc<[SharedString]>, ScrollHandle) {
-        let mut words = self.log.words.borrow_mut();
-        let text = words.entry(seq).or_insert_with(|| ResultText { lines: printed(result, result.kept().min(ROWS_SHOWN), cx).into(), scroll: ScrollHandle::new() });
-        (text.lines.clone(), text.scroll.clone())
+    /// Whether the block of entry `seq` shows a grid it has not got yet.
+    fn wants_log_grid(&self, seq: u64) -> bool {
+        !self.log.grids.contains_key(&seq) && self.log.results.get(&seq).is_some_and(|r| !r.columns.is_empty() && r.total > 0)
+    }
+
+    /// How far a block was from what shows, by last frame's bounds (0 on
+    /// screen); `None` for a block not drawn yet.
+    fn log_distance(&self, key: &Key) -> Option<f32> {
+        let (_, item) = self.log.items.iter().find(|(k, _)| k == key)?;
+        let b = self.log.scroll.bounds_for_item(*item)?;
+        let (view, shift) = (self.log.scroll.bounds(), self.log.scroll.offset().y);
+        Some(f32::from(view.top() - (b.bottom() + shift)).max(f32::from(b.top() + shift - view.bottom())).max(0.))
     }
 
     /// Colours new statements as they are logged, so the switch to Activity
@@ -191,6 +173,24 @@ impl QueryTab {
         text.clone()
     }
 
+    /// The grid's spoken name for `shown` rows, made when they change.
+    fn grid_said(&self, seq: u64, result: &KeptResult, shown: usize, there: bool) -> SharedString {
+        let mut words = self.log.words.borrow_mut();
+        let kept = words.entry(seq).or_default();
+        if let Some((rows, made, said)) = &kept.said
+            && (*rows, *made) == (shown, there)
+        {
+            return said.clone();
+        }
+        let total = result.total;
+        let what = if shown < total { format!("first {shown} of {total} rows") } else { format!("{total} row{}", if total == 1 { "" } else { "s" }) };
+        let names = result.columns.iter().map(|c| c.name.to_string()).collect::<Vec<_>>().join(", ");
+        let loading = if there { "" } else { " loading" };
+        let said = SharedString::from(format!("Result grid{loading}, {what}, columns {names}"));
+        kept.said = Some((shown, there, said.clone()));
+        said
+    }
+
     /// The height a block not built yet is guessed to have: its rows of the
     /// block's, so that it does not jump when it is built (a wrapped line, an
     /// error or a second note can still add to it).
@@ -209,17 +209,13 @@ impl QueryTab {
         };
         // The hairline and the space in it, then the head.
         let frame = px(1.) + rem * (2. * UNIT_EDGE) + row;
-        // The printed rows (none without any) on their surface, and the
+        // The grid's header and first rows (none without any), and the
         // result's last line.
-        let printed = result.map_or(px(0.), |r| match (r.kept(), block) {
-            (0, _) => row,
-            (_, Block::Entry(e)) => {
-                let line = px(f32::from(result_type(cx.theme()).1).round());
-                rem * (2. * 0.0933) + line * self.result_text(e.seq, r, cx).0.len() as f32 + row
-            }
-            _ => row,
+        let grid = result.map_or(px(0.), |r| match r.kept() {
+            0 => row,
+            rows => crate::mounted::estimated_height(rows.min(ROWS_SHOWN), cx) + row,
         });
-        frame + row * (above + usize::from(said)) as f32 + sql_type(cx).1 * lines as f32 + printed
+        frame + row * (above + usize::from(said)) as f32 + sql_type(cx).1 * lines as f32 + grid
     }
 
     /// The blocks' keys that hold `query` in their statement, in order.
@@ -493,21 +489,27 @@ impl QueryTab {
         block
     }
 
-    /// The result's first rows as the client prints them, over its count and
-    /// "Open". A result without rows is its count alone.
+    /// The result's first rows as a grid, over its count and "Open". A
+    /// result without rows is its count alone.
     fn with_result(&self, mut block: LogBlock, seq: u64, result: &KeptResult, cx: &Context<Self>) -> LogBlock {
         let tab = cx.weak_entity();
         block = block.opens(result.total, move |window, cx| {
             _ = tab.update(cx, |this, cx| this.open_result(seq, window, cx));
         });
-        if result.kept() == 0 {
+        let shown = result.kept().min(ROWS_SHOWN);
+        if shown == 0 {
             return block;
         }
-        let (lines, scroll) = self.result_text(seq, result, cx);
-        for line in lines.iter() {
-            block = block.raw_line(line.clone());
+        if let Some(grid) = self.log.grids.get(&seq) {
+            let (height, grew) = grid.height(shown, cx);
+            if grew {
+                self.log.refit.set(true);
+            }
+            block.grid(self.grid_said(seq, result, shown, true), height, grid.element())
+        } else {
+            // Its turn comes in a frame or two: its box is held.
+            block.grid(self.grid_said(seq, result, shown, false), crate::mounted::estimated_height(shown, cx), div())
         }
-        block.scroll(&scroll)
     }
 
     /// Jnana's own statements, folded.
@@ -673,6 +675,48 @@ impl QueryTab {
         if unmeasured > 0 && following {
             self.log.refit.set(true);
         }
+        let mut wanted: Vec<(bool, f32, usize, u64)> = keys
+            .iter()
+            .zip(&blocks)
+            .enumerate()
+            .filter(|(_, (key, _))| !spacers.contains_key(*key) && !measuring.contains(*key))
+            .filter_map(|(ix, (key, block))| {
+                let Block::Entry(e) = block else { return None };
+                let seq = Some(e.seq).filter(|seq| self.wants_log_grid(*seq))?;
+                let away = self.log_distance(key);
+                let shown = away == Some(0.) || (following && ix + SCREEN >= keys.len());
+                Some((shown, away.unwrap_or(0.), ix, seq))
+            })
+            .collect();
+        // On screen first, then the nearest; among equals, the newest.
+        wanted.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)));
+        let mounted_before = self.log.mounts;
+        let mut mounted_on_screen = false;
+        // Every grid on screen now, and the first few of the others; the
+        // rest come in the frames that follow.
+        let mut others = 0;
+        for (shown, _, _, seq) in wanted {
+            if !shown {
+                others += 1;
+                if others > GRIDS_PER_FRAME {
+                    self.log.refit.set(true);
+                    continue;
+                }
+            }
+            let Some(r) = self.log.results.get(&seq) else { continue };
+            let rows = r.kept().min(ROWS_SHOWN);
+            let rows = ResultSet { columns: r.columns.clone(), cells: r.cells[..rows * r.columns.len()].to_vec(), truncated: false };
+            let grid = crate::mounted_grid(rows, window, cx);
+            self.log.grids.insert(seq, grid);
+            self.log.mounts += 1;
+            mounted_on_screen |= shown;
+        }
+        // Whether a new grid holds its rows is known once it has painted:
+        // one more frame, as nothing else redraws the log for it. One made
+        // out of sight can wait for the next frame anyway.
+        if mounted_on_screen {
+            self.log.refit.set(true);
+        }
         self.log.measured.extend(keys.iter().filter(|k| !spacers.contains_key(*k)).cloned());
         self.log.items = keys.iter().cloned().zip(0..).collect();
         let (total, spaced) = (keys.len(), spacers.len());
@@ -753,7 +797,8 @@ impl QueryTab {
         {
             self.log.work.built = total - spaced;
         }
-        // Blocks are still to be measured: another frame does some.
+        // A grid found its rows past its box, or waits its turn: another
+        // frame draws it.
         if self.log.refit.replace(false) {
             #[cfg(test)]
             {
@@ -762,7 +807,13 @@ impl QueryTab {
             window.request_animation_frame();
         }
         if timed {
-            let what = format!("{} of {total} blocks built ({} only to measure)", total - spaced, measuring.len());
+            let mounted = self.log.mounts - mounted_before;
+            let what = format!(
+                "{} of {total} blocks built ({} only to measure), {mounted} grids made, {} held",
+                total - spaced,
+                measuring.len(),
+                self.log.grids.len(),
+            );
             if let Some(switched) = self.log.switched.take() {
                 ::log::warn!("activity switch: first frame began {:.0} ms after the switch, built in {:.0} ms: {what}", (began - switched).as_secs_f64() * 1000., millis(began));
                 window.on_next_frame(move |_, _| ::log::warn!("activity switch: that frame was done {:.0} ms after the switch", millis(switched)));

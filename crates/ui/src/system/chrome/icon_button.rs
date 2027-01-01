@@ -9,7 +9,7 @@
 //! | --- | --- | --- |
 //! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
 //! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
-//! | [`IconButton::in_bar`] | a bar (a table tab's, a schema tab's, a panel's head) | ghost or primary, a 24 px square that never changes size, wider only for a `count` beside its icon; the label is its tooltip and name |
+//! | [`IconButton::in_bar`] | a bar (a table tab's, a schema tab's, a panel's head) | ghost or primary, a 24 px square that never changes size; the label is its tooltip and name |
 //! | [`IconButton::in_title_bar`] | the title bar's row (sidebar, back and forward, "+", tab list, ⋯, Table details, Preferences) | as `in_bar`, at the row's optical size |
 //! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
 //! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 20 px icon |
@@ -307,8 +307,7 @@ impl IconButton {
         self
     }
 
-    /// A count ([`CountBadge`]), after a bar button's icon or a labelled one's
-    /// words: none at 0, "99+" from 100.
+    /// A count on its corner ([`CountBadge`]): none at 0, "99+" from 100.
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
         self
@@ -321,10 +320,9 @@ impl IconButton {
         self
     }
 
-    /// For who moves the keyboard to this button: a composite that shows it
-    /// only on hover or focus (EventRow), or a screen that gives the keyboard
-    /// back to it when what it opened closes (the table's Filter).
-    pub fn track_focus(mut self, focus: &gpui_kit::FocusHandle) -> Self {
+    /// A composite that shows the button only on hover or focus (EventRow)
+    /// tracks its focus.
+    pub(crate) fn track_focus(mut self, focus: &gpui_kit::FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
     }
@@ -445,7 +443,8 @@ fn clicked(button: Button, on_click: Option<OnClick>, opens: bool) -> Button {
 }
 
 impl IconButton {
-    /// The bar role: the button, with the dot laid over its corner.
+    /// The bar role: the button, with the dot and the count laid over its
+    /// corner.
     fn render_bar(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let id = self.id.clone();
         let enabled = self.disabled.is_none();
@@ -486,11 +485,6 @@ impl IconButton {
             };
             let icon = div().id(SharedString::from(format!("{id}-glyph"))).test_support().flex_none().child(icon);
             button.w(rems(24. / 15.)).min_w(rems(24. / 15.)).child(icon)
-        };
-        // A count takes its own room: over the icon it hid it.
-        let button = match self.count.filter(|n| *n > 0) {
-            Some(n) => button.w_auto().px(rems(4. / 15.)).child(CountBadge::new(n).owned_by(&id)),
-            None => button,
         };
         let button = button
             .accessibility_label(name)
@@ -554,6 +548,7 @@ impl IconButton {
                         .border_color(theme.background),
                 )
             })
+            .when_some(self.count.filter(|n| *n > 0), |wrap, n| wrap.child(CountBadge::new(n).owned_by(&id)))
             .into_any_element()
     }
 }
@@ -705,10 +700,6 @@ impl RenderOnce for IconButton {
             }
             None => button,
         };
-        let button = match self.count.filter(|n| *n > 0 && role == Role::Labelled) {
-            Some(n) => button.child(CountBadge::new(n).owned_by(&id)),
-            None => button,
-        };
         let button = match self.under_way.filter(|_| role == Role::Labelled) {
             Some(fraction) => {
                 let bar = ProgressBar::new(SharedString::from(format!("{id}-bar")), self.label.clone());
@@ -766,15 +757,6 @@ mod tests {
 
     use super::*;
     use crate::system::harness;
-
-    #[gpui_kit::test]
-    fn a_caller_can_give_it_the_keyboard(cx: &mut TestAppContext) {
-        let focus = cx.update(|cx| cx.focus_handle());
-        let held = focus.clone();
-        let window = harness::mount(cx, move |_, _| IconButton::labelled("filter", AppIcon::Filter, "Filter").track_focus(&held).into_any_element());
-        harness::look(cx, window, |window, cx| focus.focus(window, cx));
-        harness::look(cx, window, |window, _| assert_eq!(window.find("filter").focused(), Some(true)));
-    }
 
     #[gpui_kit::test]
     fn a_bar_button_keeps_its_size_when_hovered(cx: &mut TestAppContext) {
@@ -881,18 +863,17 @@ mod tests {
         assert_eq!(clicks.get(), 1);
     }
 
-    /// A count stays inside its button and clear of its icon (phase 23: one
-    /// hung past the corner was cut; phase 42: one inside it hid the icon).
-    /// One figure, two, and "99+"; at none the button keeps its square.
+    /// A count stays inside its button (phase 23 boards: on the 28 px line
+    /// under a table tab's rows, a badge hung above the corner crossed the
+    /// line's top border and was cut). One figure, two, and "99+".
     #[gpui_kit::test]
-    fn a_count_stands_beside_the_icon_inside_its_button(cx: &mut TestAppContext) {
+    fn a_count_stays_inside_its_button(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             gpui_kit::component::h_flex()
                 .gap(rems(8. / 15.))
                 .child(IconButton::in_bar("one", AppIcon::Activity, "Activity").count(3))
                 .child(IconButton::in_bar("two", AppIcon::Activity, "Activity").count(42))
                 .child(IconButton::in_bar("many", AppIcon::Activity, "Activity").count(120).pressed(true))
-                .child(IconButton::in_bar("none", AppIcon::Activity, "Activity").count(0))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
@@ -904,11 +885,7 @@ mod tests {
                     badge.top() >= button.top() && badge.right() <= button.right() && badge.left() >= button.left() && badge.bottom() <= button.bottom(),
                     "{id}: the badge {badge:?} stays inside its button {button:?}"
                 );
-                let icon = window.find(SharedString::from(format!("{id}-glyph"))).bounds();
-                assert!(icon.size.width > gpui_kit::px(0.) && icon.right() <= badge.left() && icon.left() >= button.left(), "{id}: {icon:?} beside {badge:?}");
-                assert_eq!(button.size.height, gpui_kit::px(24.), "{id}");
             }
-            assert_eq!(window.find("none").bounds().size, gpui_kit::size(gpui_kit::px(24.), gpui_kit::px(24.)));
         });
     }
 
@@ -1154,24 +1131,6 @@ mod tests {
             assert_eq!(on("disclosure"), None, "it says expanded instead");
             assert_eq!(on("popover"), None);
             assert_eq!(on("plain"), None);
-        });
-    }
-
-    /// A labelled button's count stands after its words, inside it, and none
-    /// is drawn at 0.
-    #[gpui_kit::test]
-    fn a_labelled_button_counts_after_its_words(cx: &mut TestAppContext) {
-        let window = harness::mount(cx, |_, _| {
-            gpui_kit::component::h_flex()
-                .child(IconButton::labelled("two", AppIcon::Filter, "Filter").count(2).named("Filter, 2 conditions"))
-                .child(IconButton::labelled("none", AppIcon::Filter, "Filter").count(0))
-                .into_any_element()
-        });
-        harness::look(cx, window, |window, _| {
-            let (button, count) = (window.find("two").bounds(), window.find("two-count").bounds());
-            assert!(count.size.width > gpui_kit::px(0.) && count.right() <= button.right() && count.left() > button.left(), "{count:?} in {button:?}");
-            assert_eq!(window.find("two").label(), Some("Filter, 2 conditions"));
-            assert!(window.try_find("none-count").is_none());
         });
     }
 

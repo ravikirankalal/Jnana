@@ -2,28 +2,9 @@
 //! the terminal can colour values by type ([`super::Console::format_lines`]).
 //! The lines' text joined with `\n` is exactly [`super::Console::format`].
 
-use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::ValueKind;
-
-/// The most of one value a block draws, in characters and in lines.
-pub const DRAWN_CHARS: usize = 500;
-pub const DRAWN_LINES: usize = 5;
-
-/// `value` as a Terminal block and a tab's Activity draw it: cut to
-/// [`DRAWN_CHARS`] and [`DRAWN_LINES`] with "…", and a tab as "→", one column
-/// wide, as the client counted it. What is copied, exported or saved is the
-/// value itself.
-pub fn drawn_value(value: &str) -> Cow<'_, str> {
-    let long = value.char_indices().nth(DRAWN_CHARS).map(|(at, _)| at);
-    let tall = value.match_indices('\n').nth(DRAWN_LINES - 1).map(|(at, _)| at);
-    let shown = match long.into_iter().chain(tall).min() {
-        Some(at) => Cow::Owned(format!("{}…", &value[..at])),
-        None => Cow::Borrowed(value),
-    };
-    if shown.contains('\t') { Cow::Owned(shown.replace('\t', "→")) } else { shown }
-}
 
 /// One line of a formatted result, with what each part of it is.
 #[derive(Debug, Clone, PartialEq, Eq)]

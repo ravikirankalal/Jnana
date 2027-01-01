@@ -108,13 +108,9 @@ fn a_result_in_activity_is_five_rows_its_count_and_open_which_chooses_the_runs_t
     let (tab, mut vcx) = file_tab(cx);
     let seq = ran(&tab, &mut vcx, "SELECT id FROM a;", 8);
     show_activity(&tab, &mut vcx);
-    assert!(there(&mut vcx, format!("log-{seq}-raw")) && there(&mut vcx, format!("log-{seq}-open")));
+    assert!(there(&mut vcx, format!("log-{seq}-grid")) && there(&mut vcx, format!("log-{seq}-open")));
     assert!(says(&mut vcx, "8 rows"));
-    let printed = vcx.update(|window, _| window.find(SharedString::from(format!("log-{seq}-raw"))).label().map(str::to_string).unwrap_or_default());
-    assert_eq!(printed.lines().count(), 7, "the headings, their rule and five rows: {printed}");
-    assert!(printed.lines().next().is_some_and(|l| l.trim() == "id"), "{printed}");
-    assert!(!printed.contains("rows)"), "no count line of the client's: {printed}");
-    for gone in ["grid", "show-all", "bar", "view-less"] {
+    for gone in ["show-all", "bar", "view-less"] {
         assert!(!there(&mut vcx, format!("log-{seq}-{gone}")), "no {gone}");
     }
     click(&tab, &mut vcx, format!("log-{seq}-open"));

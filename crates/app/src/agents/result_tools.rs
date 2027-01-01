@@ -59,9 +59,6 @@ fn tsv_arg(args: &Value) -> Result<bool, AgentError> {
 
 fn show_as(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let form = form_arg(args)?;
-    // The answer says the form in the caller's word: the bar calls "table"
-    // Raw and "raw" Unaligned.
-    let word = str_arg(args, "as").unwrap_or_default().trim().to_string();
     let tab = readable_terminal(client, args, t, cx)?;
     show_tab(&tab, t, cx)?;
     let block = block_of(&tab, args, cx)?;
@@ -69,7 +66,7 @@ fn show_as(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res
     let text = cx.update(|cx| tab.read(cx).shown_result(block)).unwrap_or_default();
     let truncated = text.len() > MAX_TEXT;
     let text: String = if truncated { text.chars().take(MAX_TEXT).collect() } else { text };
-    Ok(json!({ "block": block, "show_as": word, "text": text, "truncated": truncated }))
+    Ok(json!({ "block": block, "show_as": form.label(), "text": text, "truncated": truncated }))
 }
 
 /// `<jnana folder>/exports/<name>_<date>.<ext>`, numbered when it exists.

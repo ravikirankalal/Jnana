@@ -246,14 +246,9 @@ impl ResultsGrid {
 
     /// What the database has committed in a cell, as far as the grid knows.
     pub(crate) fn committed_value(&self, row: usize, col: usize) -> Option<String> {
-        self.committed_ref(row, col).map(str::to_string)
-    }
-
-    /// [`Self::committed_value`], not copied.
-    pub(super) fn committed_ref(&self, row: usize, col: usize) -> Option<&str> {
         match self.edit.as_ref().and_then(|e| e.before.get(&row)) {
-            Some(before) => before.get(col).and_then(|v| v.as_deref()),
-            None => self.cell(row, col),
+            Some(before) => before.get(col).and_then(|v| v.as_deref()).map(str::to_string),
+            None => self.cell(row, col).map(str::to_string),
         }
     }
 

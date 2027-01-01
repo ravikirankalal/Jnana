@@ -500,8 +500,8 @@ impl ResultsControls {
         Ok(())
     }
 
-    /// Whether the table query's conditions and sort are the agent's (17l):
-    /// it set the query and the user hasn't changed it since.
+    /// Whether the bar's pills are the agent's (17l): it set the table
+    /// query and the user hasn't changed it since.
     pub fn agent_pills(&self) -> bool {
         self.agent_set.as_ref().is_some_and(|q| *q == self.query && q.is_refined())
     }

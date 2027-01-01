@@ -417,9 +417,8 @@ impl TableDelegate for ResultsGrid {
         }
         let (Some(c), Some(r)) = (self.data_col(col_ix), data_row) else { return div().into_any_element() };
         let kind = self.columns[c].kind;
-        // The cell being typed into (one typed into in the panel stays as it
-        // is here).
-        if self.editor.as_ref().is_some_and(|e| e.cell == (r, c) && !e.panel) {
+        // The cell being typed into.
+        if self.editor.as_ref().is_some_and(|e| e.cell == (r, c)) {
             return self.render_open_cell(c, window, cx);
         }
         // The pointed and the selected cell alone may have a foreign key's
@@ -497,36 +496,9 @@ impl TableDelegate for ResultsGrid {
             .when(self.mono(kind), |this| this.font_family(mono.clone()).text_size(rems(COMPACT_TEXT)))
             .when_some(look.and_then(|l| l.ink(cx)), |this, ink| this.text_color(ink))
             .when(look.is_some_and(EditLook::struck), |this| this.line_through());
-        // A cut cell offers the rest: a button at its end, and in a grid not
-        // being edited a double click (a grouped row opens its rows).
-        let cut = self.paneled && look.is_none() && value.is_some_and(|v| self.is_cut(c, v));
         let cell = match text {
             None => cell.italic().text_color(muted).child(self.no_value(r, c)).into_any_element(),
-            Some(text) if !cut => cell.child(div().truncate().child(text)).into_any_element(),
-            Some(text) => {
-                let group = SharedString::from(format!("cut-{r}-{c}"));
-                let shown = IconButton::new(SharedString::from(format!("whole-{r}-{c}")), AppIcon::Maximize, "Show whole value");
-                let shown = if self.key_cell == Some((row_ix, col_ix)) { shown } else { shown.reveal_on_hover(group.clone()) };
-                let opens = !self.is_editing() && self.marks.as_ref().is_none_or(|m| m.group.is_none());
-                cell.group(group)
-                    .when(opens, |this| {
-                        this.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|table, e: &MouseDownEvent, window, cx| {
-                                if e.click_count == 2 {
-                                    Self::open_whole(table, window, cx);
-                                }
-                            }),
-                        )
-                    })
-                    .child(div().flex_1().min_w_0().truncate().child(text))
-                    .child(shown.on_click(cx.listener(move |table, _: &gpui_kit::ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        table.set_selected_cell(row_ix, col_ix, cx);
-                        Self::open_whole(table, window, cx);
-                    })))
-                    .into_any_element()
-            }
+            Some(text) => cell.child(div().truncate().child(text)).into_any_element(),
         };
         match way {
             Some(way) => self.render_way(cell, row_ix, col_ix, way, cx),

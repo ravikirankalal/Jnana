@@ -176,8 +176,23 @@ fn the_table_tabs_menu_the_palette_and_table_details_open_it(cx: &mut TestAppCon
     let ui = boot(cx);
     let orders = ui.open_table(cx, "public", "orders");
     ui.click(cx, gpui_kit::ElementId::from(("tab-menu", orders.entity_id().as_u64())));
-    ui.click_label(cx, "Edit schema");
+    // The menu's item, not Table details' button of the same name.
+    ui.act(cx, |window, cx| {
+        window.render_frame(cx);
+        let button = window.try_find("inspector-edit-schema").map(|b| b.bounds());
+        let item = window
+            .find_all_by_label("Edit schema")
+            .into_iter()
+            .filter(|e| e.visible())
+            .map(|e| e.bounds().center())
+            .find(|at| !button.is_some_and(|b| b.contains(at)))
+            .expect("the menu offers Edit schema");
+        window.pointer_move(item, None, cx);
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    });
     assert_eq!(said(&ui, cx).as_deref(), Some("orders, edit schema"));
+    let tab = front(&ui, cx).expect("front");
 
     for typed in [">edit schema of orders", ">new table in"] {
         ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_table_tab(profile().id, "public".into(), "orders".into(), window, cx)));
@@ -188,10 +203,16 @@ fn the_table_tabs_menu_the_palette_and_table_details_open_it(cx: &mut TestAppCon
     }
     assert_eq!(tabs(&ui, cx), ["orders", "New table"]);
 
-    // Table details of the table tab: a double click on a column, where there
-    // is no editor.
+    // Table details of the table tab: its header's button.
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_table_tab(profile().id, "public".into(), "orders".into(), window, cx)));
+    ui.settle_connection(cx);
     let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
     let id = profile().id;
+    cx.update(|cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
+    cx.run_until_parked();
+    ui.click(cx, "inspector-edit-schema");
+    assert_eq!(front(&ui, cx), Some(tab));
+    // And a double click on a column, where there is no editor.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_table_tab(profile().id, "public".into(), "orders".into(), window, cx)));
     ui.settle_connection(cx);
     cx.update(|cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
@@ -611,6 +632,7 @@ fn table_details_are_closed_in_it_and_back_as_they_were_on_the_next_tab(cx: &mut
     run(&ui, cx, ShellCommand::ToggleDetails);
     ui.click(cx, "toggle-details");
     handle(&ui, cx, Intent::ShowDetails { connection: id, schema: "public".into(), name: "customers".into() });
+    handle(&ui, cx, Intent::HideDetails);
     assert!(!details_shown(&ui, cx) && details_left(&ui, cx).is_none());
     assert!(kept_open(cx), "the user's setting stands");
     ui.press(cx, "secondary-k");
@@ -621,7 +643,7 @@ fn table_details_are_closed_in_it_and_back_as_they_were_on_the_next_tab(cx: &mut
     to_tab(&ui, cx, first_query);
     assert!(details_shown(&ui, cx));
     assert_eq!(details_left(&ui, cx), Some(left), "with its width");
-    assert_eq!(ui.inspected(cx), Some(("public".into(), "orders".into())), "not the one asked for in between");
+    assert_eq!(ui.inspected(cx).0, Some(("public".into(), "orders".into())), "not the one asked for in between");
 
     // Closed by the user, it is still closed after a visit.
     run(&ui, cx, ShellCommand::ToggleDetails);

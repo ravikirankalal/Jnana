@@ -118,7 +118,7 @@ impl Inspector {
     /// How many lines the place has, once it is read.
     pub(super) fn key_count(&self, cx: &App) -> Option<usize> {
         let d = self.details()?;
-        if !self.place_shown().parts().iter().chain(super::Place::Keys.parts()).all(|part| self.has(*part)) {
+        if !self.place.parts().iter().chain(super::Place::Keys.parts()).all(|part| self.has(*part)) {
             return None;
         }
         let here = match self.points_here(cx) {

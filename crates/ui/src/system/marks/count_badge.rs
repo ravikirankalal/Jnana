@@ -1,12 +1,15 @@
-//! CountBadge: a highlighted count in a row, beside what it counts (the
-//! output's Activity tab, a Filter button's conditions). The kit Badge's rules
-//! (hidden at 0, "99+" from 100) with Jnana's tokens: the accent fill with
-//! on-accent figures (the kit's white figures read 2.7 : 1 on the dark
-//! accent), 14 px tall, 10 px tabular figures.
+//! CountBadge: a highlighted count, on a bar control's top-right corner
+//! (phase 22, DS22 part 3: the Activity toggle's rows) or in a row beside
+//! what it counts (the output's Activity tab). The kit Badge's rules (hidden at 0,
+//! "99+" from 100) with Jnana's tokens: the accent fill with on-accent
+//! figures (the kit's white figures read 2.7 : 1 on the dark accent), 14 px
+//! tall, 10 px tabular figures.
 //!
-//! Never over a corner: outside its owner's box it was cut by the line's
-//! border (phase 23), and inside a 24 px button it covered the icon (board
-//! `table-query-bar`, narrow).
+//! The owner lays it over its corner ([`crate::system::IconButton::count`]), inside
+//! the owner's box: flush with its top-right corner, a wider badge growing
+//! inward over the icon. Phase 22 hung it 3 px above and up to 9 px past
+//! the corner, so on the 28 px line under a table tab's rows the badge
+//! crossed the line's top border and was cut (found by the phase 23 boards).
 //!
 //! Not here: what is counted and when it is seen (the owner's).
 
@@ -22,11 +25,18 @@ use crate::system::tabular_figures;
 pub struct CountBadge {
     count: usize,
     id: Option<SharedString>,
+    in_row: bool,
 }
 
 impl CountBadge {
     pub fn new(count: usize) -> Self {
-        Self { count, id: None }
+        Self { count, id: None, in_row: false }
+    }
+
+    /// Stands in its owner's row, after the words, not on the corner.
+    pub fn in_row(mut self) -> Self {
+        self.in_row = true;
+        self
     }
 
     /// Its owner's id with `-count`, so tests find it.
@@ -49,13 +59,14 @@ impl RenderOnce for CountBadge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let text = Self::text(self.count);
-        // Sizes in rems of Jnana's 15 px.
+        // Flush with the owner's top-right corner, inside its box. Sizes in
+        // rems of Jnana's 15 px.
         let id = self.id.unwrap_or_else(|| "count-badge".into());
         h_flex()
             .id(id)
             .test_support()
             .when(text.is_none(), |badge| badge.hidden())
-            .flex_none()
+            .map(|badge| if self.in_row { badge.flex_none() } else { badge.absolute().top_0().right_0() })
             .h(rems(14. / 15.))
             .min_w(rems(14. / 15.))
             .px(rems(3. / 15.))

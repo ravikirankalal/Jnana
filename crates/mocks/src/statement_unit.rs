@@ -153,12 +153,12 @@ fn foot() -> Vec<AnyElement> {
 fn editor(cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (size, line_height) = jnana_ui::system::sql_type(cx);
-    let written: Vec<&'static str> = MULTI.lines().collect();
-    let lines = crate::editor_tools::sql_lines(&written, cx).into_iter().enumerate().map(|(n, (line, styles))| {
+    let lines = MULTI.lines().enumerate().map(|(n, line)| {
+        let styles = jnana_ui::sql_hl::highlights(line, theme).full_styles.clone();
         h_flex()
             .gap_3()
             .child(div().w(rems(1.5)).flex_none().text_right().text_color(theme.muted_foreground).child((n + 1).to_string()))
-            .child(StyledText::new(line).with_highlights(styles))
+            .child(StyledText::new(line.to_string()).with_highlights(styles))
     });
     v_flex()
         .id("su-editor")

@@ -60,11 +60,11 @@ use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeystrokeEvent, MouseUpEvent,
-    ParentElement as _, Pixels, PlatformInput, Render, RenderOnce, ScrollEvent, SharedString, StyleRefinement, Styled as _, Subscription, Window, div, point,
+    ParentElement as _, Pixels, PlatformInput, Render, RenderOnce, ScrollEvent, StyleRefinement, Styled as _, Subscription, Window, div, point,
     prelude::FluentBuilder as _, px, rems,
 };
 use jnana_ui::AppPrefs;
-use jnana_ui::system::{WhenSeen, docked_split};
+use jnana_ui::system::WhenSeen;
 
 use crate::grid::{ResultsGrid, StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, pointing_at, still_headers};
 
@@ -74,7 +74,6 @@ mod pointing;
 use pointing::{Pointing, follow, gestures};
 mod windowed;
 use windowed::{Wheel, Windowed};
-mod whole_panel;
 
 /// Where a grid sits: the two differ in their header and name.
 #[derive(Clone, Copy)]
@@ -439,7 +438,6 @@ impl Render for GridView {
                 .into_any_element()
         };
         let view = cx.entity();
-        let viewport = self.table.read(cx).delegate().viewport.clone();
         // A table tab's keys: which cell the pointer is on, told by one
         // listener for the whole grid.
         let pointing_keys = (live && matches!(self.host, Host::Tab) && self.table.read(cx).delegate().follows_cells())
@@ -454,25 +452,9 @@ impl Render for GridView {
             .size_full()
             .capture_action(move |_: &SelectPrevColumn, window, cx| into_cells(&left, window, cx))
             .capture_action(move |_: &SelectNextColumn, window, cx| into_cells(&right, window, cx));
-        // A tab's grid alone has the panel for a whole value under it; ↵ there
-        // on a grid not edited puts the keyboard into it.
-        let whole = match self.host {
-            Host::Tab => whole_panel::panel(&self.table, window, cx),
-            Host::Block => None,
-        };
-        let read = self.table.clone();
-        let split = SharedString::from(format!("whole-value-{}", self.table.entity_id()));
-        let root = root.on_action(move |_: &jnana_ui::actions::EditCell, window, cx| {
-            let taken = read.update(cx, |t, cx| !t.delegate().is_editing() && ResultsGrid::focus_whole(t, window, cx));
-            if !taken {
-                cx.propagate();
-            }
-        });
-        let grid = root.child(gestures(&self.pointing)).child(grid).children(pointing_keys).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
+        root.child(gestures(&self.pointing)).child(grid).children(pointing_keys).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
             #[cfg(test)]
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
-            viewport.set(Some(bounds));
-            ResultsGrid::settle_out_of_sight(&view.read(cx).table.clone(), bounds, window, cx);
             let width = Some(bounds.size.width);
             // The grid is in this frame now: the keyboard may come to it.
             let table = view.read(cx).table.clone();
@@ -508,10 +490,6 @@ impl Render for GridView {
                 let id = view.entity_id();
                 window.on_next_frame(move |_, cx| cx.notify(id));
             }
-        });
-        match self.host {
-            Host::Tab => docked_split(split, grid).panel(whole).into_any_element(),
-            Host::Block => grid.into_any_element(),
-        }
+        })
     }
 }

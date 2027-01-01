@@ -125,11 +125,8 @@ impl ResultsControls {
             return true;
         }
         let own = self.table.is_some() && self.applied.group.is_none() && self.shown.as_ref().is_some_and(|s| s.from_table);
-        // The keys couldn't be read, or there was no connection to read them
-        // from: the menu at the cell says why.
-        let unread = own && self.keys_unread(cx);
-        let why = self.keys_failed(cx).or_else(|| unread.then(|| "Not connected: the keys weren’t read.".into()));
-        if own && let Some(why) = why {
+        // The keys couldn't be read: the menu at the cell says why.
+        if own && let Some(why) = self.keys_failed(cx) {
             let cell = self.grid().and_then(|grid| {
                 let table = grid.read(cx);
                 let (row, col) = table.selected_cell()?;
@@ -141,10 +138,7 @@ impl ResultsControls {
                     let at = at.unwrap_or_else(|| window.mouse_position());
                     self.show_follow_menu(row, new_tab, at, window, cx);
                 }
-                None => {
-                    let words = if unread { why } else { format!("Couldn’t read the keys: {why}").into() };
-                    window.push_notification(Notification::warning(words), cx);
-                }
+                None => window.push_notification(Notification::warning(format!("Couldn’t read the keys: {why}")), cx),
             }
             return true;
         }

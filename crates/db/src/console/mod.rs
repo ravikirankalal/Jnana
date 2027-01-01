@@ -50,8 +50,7 @@ pub use ora::sqlplus_command;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
-pub use lines::{CellKind, CellSpan, DRAWN_CHARS, DRAWN_LINES, FormattedLine, LineRole, drawn_value};
-pub use scan::width as display_width;
+pub use lines::{CellKind, CellSpan, FormattedLine, LineRole};
 
 // ---------------------------------------------------------------------------
 // Public types
