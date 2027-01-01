@@ -49,7 +49,6 @@ pub const TABLE_DETAILS: Board = Board {
         EntryPoint { place: "\"Frequently used and pinned\", \"All columns\"", opens: "each folds and unfolds its section; remembered", new: true },
         EntryPoint { place: "the pin on a column's line, and Pin column in its menu", opens: "pins the column to the top; a pinned one's pin unpins it", new: true },
         EntryPoint { place: "double-click on a column", opens: "inserts its name in a query tab, else Edit schema on it", new: false },
-        EntryPoint { place: "Go to tab, with a query tab in front", opens: "the last table tab", new: false },
     ],
     size: (1380., 3200.),
     root: "table-details",

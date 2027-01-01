@@ -119,7 +119,6 @@ impl Pane {
             connection: self.id,
             chosen: chosen.map(named),
             followed: Some(named(followed)),
-            from_tab: None,
             front_table: front.map(named),
             open: front.map(named).into_iter().collect(),
         };
@@ -258,7 +257,7 @@ fn a_failed_read_says_what_and_tries_again(cx: &mut TestAppContext) {
 fn with_no_connection_the_panel_offers_to_connect(cx: &mut TestAppContext) {
     let pane = boot(cx, &["orders"]);
     let elsewhere = Uuid::new_v4();
-    let context = DetailsContext { connection: elsewhere, chosen: None, followed: Some(named("orders")), from_tab: None, front_table: None, open: Vec::new() };
+    let context = DetailsContext { connection: elsewhere, chosen: None, followed: Some(named("orders")), front_table: None, open: Vec::new() };
     cx.update(|cx| pane.inspector.update(cx, |i, cx| i.sync(Some(context), cx)));
     pane.click(cx, "inspector-connect");
     assert_eq!(pane.told(), vec![Intent::OpenConnection(elsewhere)]);

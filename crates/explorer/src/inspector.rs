@@ -66,8 +66,6 @@ pub struct DetailsContext {
     /// The table of the tab in front, else of the last table tab used, else
     /// the tree's selection.
     pub followed: Option<TableName>,
-    /// The tab `followed` comes from, when it isn't the one in front.
-    pub from_tab: Option<SharedString>,
     /// The table of the tab in front.
     pub front_table: Option<TableName>,
     /// The tables open in tabs.
@@ -230,7 +228,6 @@ pub struct Inspector {
     stale: bool,
     /// Another table took the panel: its filter and chosen column go.
     moved: bool,
-    from_tab: Option<SharedString>,
     front_table: Option<TableName>,
     open_tables: Vec<TableName>,
     /// The tab in front has an editor to insert a column name into.
@@ -315,7 +312,6 @@ impl Inspector {
             ddl_in_editor: None,
             stale: false,
             moved: false,
-            from_tab: None,
             front_table: None,
             open_tables: Vec::new(),
             can_insert: true,
@@ -347,7 +343,6 @@ impl Inspector {
             return;
         }
         self.connection = Some(object.0);
-        self.from_tab = None;
         self.take(Some(object), cx);
     }
 
@@ -355,7 +350,7 @@ impl Inspector {
     /// one. `None`: no connection is in front.
     pub fn sync(&mut self, context: Option<DetailsContext>, cx: &mut Context<Self>) {
         let Some(context) = context else {
-            (self.connection, self.from_tab, self.front_table, self.chosen) = (None, None, None, false);
+            (self.connection, self.front_table, self.chosen) = (None, None, false);
             self.open_tables.clear();
             self.blocked = None;
             self.take(None, cx);
@@ -363,18 +358,16 @@ impl Inspector {
         };
         let id = context.connection;
         let chosen = context.chosen.is_some();
-        let from_tab = context.from_tab.filter(|_| !chosen);
         let object = context.chosen.or(context.followed).map(|table| (id, table.schema, table.name));
         let same = self.connection == Some(id)
             && self.object == object
             && self.chosen == chosen
-            && self.from_tab == from_tab
             && self.front_table == context.front_table
             && self.open_tables == context.open;
         if same {
             return;
         }
-        (self.connection, self.chosen, self.from_tab) = (Some(id), chosen, from_tab);
+        (self.connection, self.chosen) = (Some(id), chosen);
         self.front_table = context.front_table;
         self.open_tables = context.open;
         self.take(object, cx);
@@ -400,11 +393,7 @@ impl Inspector {
     /// needs unless it is kept.
     pub fn show(&mut self, connection: Uuid, schema: SharedString, name: SharedString, cx: &mut Context<Self>) {
         self.connection = Some(connection);
-        let object = (connection, schema, name);
-        if self.object.as_ref() != Some(&object) {
-            self.from_tab = None;
-        }
-        self.take(Some(object), cx);
+        self.take(Some((connection, schema, name)), cx);
         self.ensure(cx);
     }
 
@@ -430,11 +419,6 @@ impl Inspector {
     /// See [`Inspector::set_can_insert`].
     pub fn can_insert(&self) -> bool {
         self.can_insert
-    }
-
-    /// The table tab named in the "From tab …" line, if shown.
-    pub fn from_tab(&self) -> Option<&SharedString> {
-        self.from_tab.as_ref()
     }
 
     /// What the inspector shows, for the automation driver: the place open

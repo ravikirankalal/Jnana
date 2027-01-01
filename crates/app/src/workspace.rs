@@ -568,7 +568,6 @@ impl Workspace {
                 self.inspector.update(cx, |inspector, cx| inspector.show(connection, schema, name, cx));
                 self.set_inspector_visible(true, cx);
             }
-            Intent::HideDetails => self.set_inspector_visible(false, cx),
             Intent::ChooseDetails { .. } if self.details_unavailable() => {}
             Intent::ChooseDetails { connection, schema, name } => {
                 self.choose_details(*connection, schema.clone(), name.clone(), cx);
@@ -585,7 +584,6 @@ impl Workspace {
                 PaneLayout::update(cx, |layout| layout.set_all_columns_folded(folded));
                 self.inspector.update(cx, |inspector, cx| inspector.set_all_folded(folded, cx));
             }
-            Intent::GoToTab(TabTarget::LastTableTab) => self.go_to_last_table_tab(window, cx),
             Intent::GoToTab(TabTarget::Tab(id)) => self.show_tab(*id, window, cx),
             Intent::InsertText(text) => {
                 // Never into a table tab: it has no editor to take it.
@@ -1372,16 +1370,6 @@ impl Workspace {
         self.add_tab(connection, tab, window, cx);
     }
 
-    /// Brings the table tab the inspector's details come from to the front.
-    fn go_to_last_table_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.conns.active_id().and_then(|id| self.last_table_tab_of(id)) else { return };
-        if self.conns.show_query(&tab) {
-            self.leave_start_page(cx);
-            self.focus_front(window, cx);
-            cx.notify();
-        }
-    }
-
     /// The table tab last in front on `connection`, while it is still open there.
     fn last_table_tab_of(&self, connection: Uuid) -> Option<Entity<QueryTab>> {
         let id = *self.last_table_tab.get(&connection)?;
@@ -1390,7 +1378,7 @@ impl Workspace {
 
     /// Points the inspector and the sidebar at the table of the tab in
     /// front: a table tab's own table, else (a regular tab) the table of the
-    /// last table tab used on the connection, which the inspector names.
+    /// last table tab used on the connection.
     fn sync_table_context(&mut self, cx: &mut Context<Self>) {
         // A schema or Edit schema tab in front is about its table, as a table
         // tab is.
@@ -1406,26 +1394,20 @@ impl Workspace {
         self.sync_page_panel(cx);
         self.save_split(cx);
         let Some(connection) = self.conns.active_id() else {
-            self.sync_details(None, None, cx);
+            self.sync_details(None, cx);
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
             self.sync_scripts(cx);
             return;
         };
         let front = self.active_tab().cloned();
         let own = front.as_ref().and_then(|tab| tab.read(cx).table_target().cloned().map(|t| (tab.entity_id(), t)));
-        let (target, from_tab) = match own {
-            _ if schema_front.is_some() => (schema_front, None),
+        let target = match own {
+            _ if schema_front.is_some() => schema_front,
             Some((id, target)) => {
                 self.last_table_tab.insert(connection, id);
-                (Some(target), None)
+                Some(target)
             }
-            None => match self.last_table_tab_of(connection) {
-                Some(tab) => {
-                    let tab = tab.read(cx);
-                    (tab.table_target().cloned(), Some(tab.title()))
-                }
-                None => (None, None),
-            },
+            None => self.last_table_tab_of(connection).and_then(|tab| tab.read(cx).table_target().cloned()),
         };
         let object = target.map(|t| (connection, t.schema().clone(), t.name().clone()));
         // With no tab to follow, what this connection's tree has selected.
@@ -1434,7 +1416,7 @@ impl Workspace {
             None => self.explorer.read(cx).selected_object(cx).filter(|o| o.0 == connection).map(|(_, schema, name)| (schema, name)),
         };
         let followed = followed.map(|(schema, name)| jnana_explorer::TableName { schema, name });
-        self.sync_details(followed, from_tab, cx);
+        self.sync_details(followed, cx);
         self.explorer.update(cx, |explorer, cx| explorer.reveal_table(object, cx));
         self.sync_scripts(cx);
     }

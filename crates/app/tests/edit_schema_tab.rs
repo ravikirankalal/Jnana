@@ -632,7 +632,6 @@ fn table_details_are_closed_in_it_and_back_as_they_were_on_the_next_tab(cx: &mut
     run(&ui, cx, ShellCommand::ToggleDetails);
     ui.click(cx, "toggle-details");
     handle(&ui, cx, Intent::ShowDetails { connection: id, schema: "public".into(), name: "customers".into() });
-    handle(&ui, cx, Intent::HideDetails);
     assert!(!details_shown(&ui, cx) && details_left(&ui, cx).is_none());
     assert!(kept_open(cx), "the user's setting stands");
     ui.press(cx, "secondary-k");
@@ -643,7 +642,7 @@ fn table_details_are_closed_in_it_and_back_as_they_were_on_the_next_tab(cx: &mut
     to_tab(&ui, cx, first_query);
     assert!(details_shown(&ui, cx));
     assert_eq!(details_left(&ui, cx), Some(left), "with its width");
-    assert_eq!(ui.inspected(cx).0, Some(("public".into(), "orders".into())), "not the one asked for in between");
+    assert_eq!(ui.inspected(cx), Some(("public".into(), "orders".into())), "not the one asked for in between");
 
     // Closed by the user, it is still closed after a visit.
     run(&ui, cx, ShellCommand::ToggleDetails);

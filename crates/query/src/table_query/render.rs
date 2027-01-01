@@ -166,7 +166,9 @@ impl ResultsControls {
                     });
                 })
                 .trigger(button)
-                .content(move |_, _, _| v_flex().gap_2().children(set).child(panel.clone()))
+                // Built once a frame: as children, which the popover takes
+                // once (`content` may be run again, and `set` can't be).
+                .child(v_flex().gap_2().children(set).child(panel))
                 .into_any_element()
         }
     }

@@ -28,7 +28,7 @@ fn open_table(ui: &Ui, cx: &mut TestAppContext, table: &str) {
 
 /// The table the panel is about, and whether it stays there.
 fn about(ui: &Ui, cx: &mut TestAppContext) -> (Option<String>, bool) {
-    let shown = ui.inspected(cx).0.map(|(_, name)| name);
+    let shown = ui.inspected(cx).map(|(_, name)| name);
     (shown, ui.workspace.read_with(cx, |ws, _| ws.details_kept()))
 }
 
@@ -101,14 +101,16 @@ fn the_shortcut_opens_the_panel_from_the_editor_a_grid_and_a_terminal(cx: &mut T
     assert!(visible(&ui, cx), "from the editor");
 
     ui.press(cx, "escape");
-    ui.click(cx, "inspector-close");
+    ui.press(cx, "secondary-i");
+    assert!(!visible(&ui, cx), "closed by the command");
     ui.replay_customers(cx, &tab);
     ui.click(cx, "results-grid");
     ui.press(cx, "secondary-shift-i");
     assert!(visible(&ui, cx), "from a grid");
 
     ui.press(cx, "escape");
-    ui.click(cx, "inspector-close");
+    ui.press(cx, "secondary-i");
+    assert!(!visible(&ui, cx), "closed by the command");
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(ShellCommand::NewTerminal, window, cx)));
     ui.press(cx, "secondary-shift-i");

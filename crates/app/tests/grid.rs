@@ -88,6 +88,33 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
     });
 }
 
+/// A condition typed while grouped stays on its column when the grouping
+/// stops and the result's columns change under the open popover.
+#[gpui_kit::test]
+fn a_typed_condition_keeps_its_column_when_grouping_stops(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+    ui.act(cx, |w, cx| w.within("results-grid").right_click(header(1), cx));
+    ui.click_label(cx, "Group by status");
+    ui.settle_connection(cx);
+    let grouped = rows(0, "SELECT status, count(*) FROM public.orders GROUP BY status", &[("status", "text"), ("count", "int8")], &[&[Some("paid"), Some("1")]], false);
+    ui.replay(cx, &tab, 1, grouped);
+
+    ui.click(cx, "table-query-bar-filter");
+    ui.type_text(cx, "paid");
+    ui.click(cx, "group-chip-remove");
+    ui.settle_connection(cx);
+    ui.replay(cx, &tab, 1, orders(0));
+
+    ui.click(cx, ("filter-value", 1usize));
+    ui.press(cx, "enter");
+    cx.run_until_parked();
+    let last = ui.run_requests(cx, &tab).last().cloned().unwrap_or_default();
+    assert!(last.contains("status") && last.contains("paid") && !last.contains("id ="), "on status still: {last}");
+}
+
 /// Filter's popover by keys: a condition applied with ↵ leaves the keyboard
 /// on Filter, which says how many there are; the × of an applied condition
 /// takes it out and runs at once, as its chip did.

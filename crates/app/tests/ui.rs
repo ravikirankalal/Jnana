@@ -156,27 +156,28 @@ fn shortcuts_keep_working_while_the_output_is_maximized(cx: &mut TestAppContext)
 // ---------------------------------------------------------------------------
 
 #[gpui_kit::test]
-fn inspector_toggles_with_the_shortcut_the_button_and_its_close(cx: &mut TestAppContext) {
+fn inspector_toggles_with_the_shortcut_and_the_button(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let visible = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.is_inspector_visible());
     assert!(!visible(cx));
     ui.look(cx, |w, _| {
-        assert!(!shown(w, "inspector-close"));
+        assert!(!shown(w, "inspector"));
         assert!(!pressed(&w.find("toggle-details")));
     });
 
     ui.press(cx, "secondary-i");
     assert!(visible(cx));
     ui.look(cx, |w, _| {
-        assert!(shown(w, "inspector-close"));
+        assert!(shown(w, "inspector"));
         assert!(pressed(&w.find("toggle-details")), "the toolbar button shows the pane is open");
     });
 
-    ui.click(cx, "inspector-close");
+    // The button at the bar's end closes it: the panel has no close of its own.
+    ui.click(cx, "toggle-details");
     assert!(!visible(cx));
     assert!(!cx.update(|cx| PaneLayout::global(cx).is_inspector_visible()));
     ui.look(cx, |w, _| {
-        assert!(!shown(w, "inspector-close"));
+        assert!(!shown(w, "inspector"));
         assert!(!pressed(&w.find("toggle-details")));
     });
 
@@ -184,6 +185,35 @@ fn inspector_toggles_with_the_shortcut_the_button_and_its_close(cx: &mut TestApp
     assert!(visible(cx));
     ui.press(cx, "secondary-i");
     assert!(!visible(cx));
+}
+
+/// With the panel open the button at the tab bar's end is there and pressed,
+/// whatever is in front, in the narrowest window too: it can always close it.
+#[gpui_kit::test]
+fn the_details_button_stands_pressed_wherever_the_panel_is_open(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let pressed_and_closes = |cx: &mut TestAppContext, what: &str| {
+        ui.look(cx, |w, _| {
+            assert!(shown(w, "inspector"), "{what}: the panel");
+            assert!(pressed(&w.find("toggle-details")), "{what}: pressed");
+        });
+        ui.click(cx, "toggle-details");
+        ui.look(cx, |w, _| assert!(!shown(w, "inspector"), "{what}: closed by it"));
+        ui.click(cx, "toggle-details");
+    };
+    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(880.), gpui_kit::px(560.)));
+    cx.run_until_parked();
+    ui.open_table(cx, "public", "orders");
+    pressed_and_closes(cx, "a table tab, narrowest window");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ShowSchema, window, cx)));
+    pressed_and_closes(cx, "a schema tab");
+    // The schema tab first, then the query and table tabs.
+    for _ in 0..3 {
+        ui.press(cx, "secondary-w");
+        ui.confirm_close(cx);
+    }
+    assert!(ui.tabs(cx).is_empty());
+    pressed_and_closes(cx, "no tab open");
 }
 
 // ---------------------------------------------------------------------------
@@ -646,17 +676,17 @@ fn the_front_table_tab_selects_its_table_in_the_sidebar_and_the_inspector(cx: &m
     let ui = boot(cx);
     let orders_tab = ui.open_table(cx, "public", "orders");
     assert_eq!(ui.revealed(cx), orders());
-    assert_eq!(ui.inspected(cx), (orders(), None));
+    assert_eq!(ui.inspected(cx), orders());
 
     let customers_tab = ui.open_table(cx, "public", "customers");
     assert_eq!(ui.revealed(cx), customers_table());
-    assert_eq!(ui.inspected(cx), (customers_table(), None));
+    assert_eq!(ui.inspected(cx), customers_table());
 
     // Switching tabs (here with Back) follows.
     ui.click(cx, "navigate-back");
     assert_eq!(ui.front(cx), orders_tab);
     assert_eq!(ui.revealed(cx), orders());
-    assert_eq!(ui.inspected(cx), (orders(), None));
+    assert_eq!(ui.inspected(cx), orders());
 
     ui.click_label(cx, "customers");
     assert_eq!(ui.front(cx), customers_tab);
@@ -667,29 +697,19 @@ fn the_front_table_tab_selects_its_table_in_the_sidebar_and_the_inspector(cx: &m
 fn a_regular_tab_keeps_the_last_table_tab_in_the_inspector(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.open_table(cx, "public", "orders");
-    let customers_tab = ui.open_table(cx, "public", "customers");
+    ui.open_table(cx, "public", "customers");
     ui.press(cx, "secondary-t");
     let query = ui.front(cx);
     assert!(!query.read_with(cx, |t, _| t.is_table_tab()));
-    assert_eq!(ui.inspected(cx), (customers_table(), Some("customers".into())), "the last table tab used");
+    assert_eq!(ui.inspected(cx), customers_table(), "the last table tab used");
     assert_eq!(ui.revealed(cx), customers_table(), "the sidebar keeps its table selected");
 
-    // Opening a table opened Table details (the panels follow the user).
+    // Opening a table opened Table details (the panels follow the user). Its
+    // header names the table; no line says which tab it came from.
     ui.look(cx, |w, _| {
-        assert!(shown(w, "inspector-from-tab"));
-        assert!(shown(w, "inspector-go-to-tab"));
+        assert!(shown(w, "inspector-header"));
+        assert!(!shown(w, "inspector-why"));
     });
-    ui.click(cx, "inspector-go-to-tab");
-    assert_eq!(ui.front(cx), customers_tab);
-    assert_eq!(ui.inspected(cx), (customers_table(), None));
-    ui.look(cx, |w, _| assert!(!shown(w, "inspector-from-tab"), "the front tab's own table: no note"));
-
-    // Closing that table tab: the regular tab has no table tab to follow.
-    ui.press(cx, "secondary-w");
-    let title = ui.title(cx, &query);
-    ui.click_label(cx, &title);
-    assert_eq!(ui.front(cx), query);
-    assert_eq!(ui.inspected(cx).1, None);
 }
 
 #[gpui_kit::test]
@@ -766,11 +786,11 @@ fn the_inspector_sits_under_the_query_tab_bar_beside_the_path_bar(cx: &mut TestA
     // Opening a table opens Table details.
     ui.open_table(cx, "public", "orders");
     ui.look(cx, |w, _| {
-        let close = w.find("inspector-close").bounds();
+        let head = w.find("inspector-refresh").bounds();
         let path = w.find("path-table").bounds();
         let details = w.find("toggle-details").bounds();
-        assert!((close.center().y - path.center().y).abs() < gpui_kit::px(2.), "the inspector header is in line with the path bar");
-        assert!(close.top() > details.bottom(), "below the query tab bar");
+        assert!((head.center().y - path.center().y).abs() < gpui_kit::px(2.), "the inspector header is in line with the path bar");
+        assert!(head.top() > details.bottom(), "below the query tab bar");
     });
 }
 

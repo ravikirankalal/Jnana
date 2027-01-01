@@ -666,9 +666,11 @@ impl ResultsControls {
         if from_table || self.table.is_none() {
             let columns = table.read(cx).delegate().columns().to_vec();
             let engine = self.table.as_ref().map(|t| t.engine);
-            self.filters.update(cx, |f, _| {
+            self.filters.update(cx, |f, cx| {
                 f.columns = columns;
                 f.engine = engine;
+                // An open popover looks its conditions' columns up again.
+                cx.notify();
             });
         }
         self.shown = Some(Shown {

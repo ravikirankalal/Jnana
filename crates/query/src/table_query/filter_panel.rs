@@ -19,8 +19,9 @@ pub enum FilterPanelEvent {
 
 struct Condition {
     id: usize,
-    /// Data column in `columns`.
-    column: usize,
+    /// The column by name: `columns` are the last result's, and change (a
+    /// grouping stopped), so a position would name another column.
+    column: String,
     op: FilterOp,
     value: Entity<InputState>,
     value2: Entity<InputState>,
@@ -53,28 +54,33 @@ impl FilterPanel {
         self.any = any;
         self.problem = None;
         for f in filters {
-            let column = self.columns.iter().position(|c| c.name == f.column).unwrap_or(0);
-            self.push(column, f.op, &f.value, &f.value2, window, cx);
+            self.push(f.column.clone(), f.op, &f.value, &f.value2, window, cx);
             if let Some(row) = self.conditions.last_mut() {
                 row.applied = Some(f.clone());
             }
         }
-        let add = add.and_then(|name| self.columns.iter().position(|c| c.name == name));
+        let add = add.and_then(|name| self.column(name)).map(|c| c.name.clone());
         if add.is_some() || self.conditions.is_empty() {
-            self.add_condition(add.unwrap_or(0), window, cx);
+            self.add_condition(add, window, cx);
         }
         cx.notify();
     }
 
-    fn add_condition(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let op = self.columns.get(column).map(|c| FilterKind::of(&c.type_name).default_op()).unwrap_or(FilterOp::Eq);
+    fn column(&self, name: &str) -> Option<&Column> {
+        self.columns.iter().find(|c| c.name == name)
+    }
+
+    /// A new condition on `column`, or on the first one.
+    fn add_condition(&mut self, column: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let column = column.or_else(|| self.columns.first().map(|c| c.name.clone())).unwrap_or_default();
+        let op = self.column(&column).map(|c| FilterKind::of(&c.type_name).default_op()).unwrap_or(FilterOp::Eq);
         self.push(column, op, "", "", window, cx);
         if let Some(c) = self.conditions.last() {
             c.value.update(cx, |input, cx| input.focus(window, cx));
         }
     }
 
-    fn push(&mut self, column: usize, op: FilterOp, value: &str, value2: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn push(&mut self, column: String, op: FilterOp, value: &str, value2: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = |v: &str, window: &mut Window, cx: &mut Context<Self>| {
             let v = v.to_string();
             cx.new(|cx| InputState::new(window, cx).placeholder("Value").default_value(v))
@@ -97,18 +103,28 @@ impl FilterPanel {
         self.focus.get_or_insert_with(|| cx.focus_handle()).focus(window, cx);
     }
 
-    fn kind(&self, column: usize) -> FilterKind {
-        self.columns.get(column).map(|c| FilterKind::of(&c.type_name)).unwrap_or(FilterKind::Text)
+    fn kind(&self, column: &str) -> FilterKind {
+        self.column(column).map(|c| FilterKind::of(&c.type_name)).unwrap_or(FilterKind::Text)
+    }
+
+    /// The type of `row`'s column: the result's, else, for the query's own
+    /// condition still on its column, the one it was applied with. `None`:
+    /// the column is not there to filter on.
+    fn type_of<'a>(&'a self, row: &'a Condition) -> Option<&'a str> {
+        let applied = row.applied.as_ref().filter(|f| f.column == row.column);
+        self.column(&row.column).map(|c| c.type_name.as_str()).or_else(|| applied.map(|f| f.type_name.as_str()))
     }
 
     /// The conditions as filters; the first problem stops Apply.
     fn collect(&self, cx: &App) -> Result<Vec<Filter>, String> {
         let mut out = Vec::with_capacity(self.conditions.len());
         for c in &self.conditions {
-            let Some(col) = self.columns.get(c.column) else { continue };
+            let Some(type_name) = self.type_of(c) else {
+                return Err(format!("{} is not a column of these results", c.column));
+            };
             let f = Filter {
-                column: col.name.clone(),
-                type_name: col.type_name.clone(),
+                column: c.column.clone(),
+                type_name: type_name.to_string(),
                 op: c.op,
                 value: c.value.read(cx).value().to_string(),
                 value2: c.value2.read(cx).value().to_string(),
@@ -144,13 +160,15 @@ impl Render for FilterPanel {
         let any = self.any;
         let mut rows = v_flex().gap_2();
         for (ix, cond) in self.conditions.iter().enumerate() {
-            let kind = self.kind(cond.column);
-            let searchable = self.columns.get(cond.column).is_none_or(|c| self.engine.is_none_or(|e| jnana_db::sql::can_search(e, &c.type_name)));
-            let col_name = self.columns.get(cond.column).map(|c| c.name.clone()).unwrap_or_default();
+            let type_name = self.type_of(cond);
+            let kind = type_name.map(FilterKind::of).unwrap_or(FilterKind::Text);
+            let searchable = type_name.is_none_or(|t| self.engine.is_none_or(|e| jnana_db::sql::can_search(e, t)));
+            let gone = self.column(&cond.column).is_none();
+            let col_name = cond.column.clone();
             let me = cx.entity().downgrade();
             let columns: Vec<(String, &'static str)> =
                 self.columns.iter().map(|c| (c.name.clone(), FilterKind::of(&c.type_name).glyph())).collect();
-            let selected_col = cond.column;
+            let selected_col = cond.column.clone();
             // 28 px controls, as the board's popover.
             let column_picker = Button::new(("filter-column", cond.id))
                 .outline()
@@ -176,14 +194,15 @@ impl Render for FilterPanel {
                         .child(Icon::new(IconName::ChevronDown).xsmall()),
                 )
                 .dropdown_menu(move |mut menu: PopupMenu, _, _| {
-                    for (c, (name, glyph)) in columns.iter().enumerate() {
+                    for (name, glyph) in columns.iter() {
                         let me = me.clone();
+                        let picked = name.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(format!("{glyph}  {name}")).checked(c == selected_col).on_click(move |_, _, cx| {
+                            PopupMenuItem::new(format!("{glyph}  {name}")).checked(*name == selected_col).on_click(move |_, _, cx| {
                                 _ = me.update(cx, |this, cx| {
-                                    let kind = this.kind(c);
+                                    let kind = this.kind(&picked);
                                     if let Some(cond) = this.conditions.get_mut(ix) {
-                                        cond.column = c;
+                                        cond.column = picked.clone();
                                         if !kind.operators().contains(&Some(cond.op)) {
                                             cond.op = kind.default_op();
                                         }
@@ -260,6 +279,10 @@ impl Render for FilterPanel {
                     .gap_2()
                     .items_center()
                     .child(column_picker)
+                    .when(gone, |this| {
+                        let said = "Not in these results";
+                        this.child(div().id(("filter-gone", cond.id)).test_support().aria_label(said).flex_none().text_xs().text_color(theme.warning).child(said))
+                    })
                     .child(op_picker)
                     .when(cond.op.takes_value(), |this| this.child(value_input(&cond.value, "filter-value")))
                     .when(cond.op == FilterOp::Between, |this| {
@@ -322,7 +345,7 @@ impl Render for FilterPanel {
                     .child(
                         jnana_ui::IconButton::labelled("add-condition", AppIcon::Add, "Add condition")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_condition(0, window, cx);
+                                this.add_condition(None, window, cx);
                                 cx.notify();
                             })),
                     )

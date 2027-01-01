@@ -210,11 +210,9 @@ impl Pane {
     // --- the head -----------------------------------------------------------
 
     fn head(&self, cx: &mut Context<Self>) -> AnyElement {
-        let close = IconButton::new(self.part("close"), AppIcon::Close, "Close details").on_click(|_, _, _| {});
         if self.start.read == Read::Nothing {
             return Band::header(self.part("head"))
                 .child(Label::new("Details").id(self.part("title")).flex_1().text_sm().font_weight(FontWeight::SEMIBOLD))
-                .child(close)
                 .into_any_element();
         }
         let own_tab = self.start.front == Front::Table(self.start.front.table()) && !self.kept;
@@ -231,33 +229,30 @@ impl Pane {
             head = head.command(IconButton::new(self.part("edit"), AppIcon::Write, "Edit schema").on_click(|_, _, _| {}));
         }
         head.command(IconButton::new(self.part("refresh"), AppIcon::Refresh, "Read the details again").loading(self.start.read == Read::Loading).on_click(|_, _, _| {}))
-            .command(close)
             .into_any_element()
     }
 
     /// Why this table is shown, while it isn't simply the front tab's.
     fn why(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.start.read == Read::Nothing {
+        if self.start.read == Read::Nothing || !self.kept {
             return None;
         }
         let name = &self.table.name;
-        let words = match (self.kept, self.start.front) {
-            (true, Front::Table(front)) => format!("Stays on {name}. The tab in front is {front}."),
-            (true, Front::Query(_)) => format!("Stays on {name}, whatever tab is in front."),
-            (false, Front::Query(from)) => format!("From tab {from}, the last table tab you used"),
-            (false, Front::Table(_)) => return None,
+        let words = match self.start.front {
+            Front::Table(front) => format!("Stays on {name}. The tab in front is {front}."),
+            Front::Query(_) => format!("Stays on {name}, whatever tab is in front."),
         };
-        let button = Button::new(self.part("why-do")).ghost().xsmall().text_color(cx.theme().link);
-        let button = if self.kept {
-            button.label("Follow tabs").on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)))
-        } else {
-            button.label("Go to tab").on_click(|_, _, _| {})
-        };
-        let icon = self.kept.then(|| div().flex_none().child(Icon::new(AppIcon::Pin).xsmall()));
+        let button = Button::new(self.part("why-do"))
+            .ghost()
+            .xsmall()
+            .text_color(cx.theme().link)
+            .label("Follow tabs")
+            .on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)));
+        let pin = div().flex_none().child(Icon::new(AppIcon::Pin).xsmall());
         Some(
             Band::sub_header(self.part("why"))
                 .filled()
-                .child(h_flex().flex_1().min_w_0().gap_1p5().children(icon).child(Label::new(words).id(self.part("why-words")).min_w_0().truncate().text_xs()))
+                .child(h_flex().flex_1().min_w_0().gap_1p5().child(pin).child(Label::new(words).id(self.part("why-words")).min_w_0().truncate().text_xs()))
                 .child(button)
                 .into_any_element(),
         )
