@@ -171,15 +171,6 @@ impl QueryTab {
         true
     }
 
-    /// Phase 15g: the dropped connection's scratch tab, kept beside the
-    /// kept connection's own scratch: no longer a scratch tab (History
-    /// records its runs as a draft's), titled "Scratch (from {name})". Its
-    /// text, cursor and results stay. The app moves it into the strip.
-    pub fn keep_as_merged_scratch(&mut self, dropped_name: &str, cx: &mut Context<Self>) {
-        self.scratch = false;
-        self.set_custom_title(Some(SharedString::from(merged_scratch_title(dropped_name))), cx);
-    }
-
     /// Phase 15c: the tab moved to a stricter (read only) copy in a merge.
     /// Its banner says so once ("Now on Ledger, which is read only: the
     /// two saved copies were merged."), until dismissed; later calls do
@@ -278,18 +269,6 @@ impl QueryTab {
         self.custom_title = title.map(|t| SharedString::from(t.trim().to_string())).filter(|t| !t.is_empty());
         self.update_title(cx);
         cx.notify();
-    }
-
-    /// Marks the tab as its connection's scratch tab, so History records its
-    /// runs as scratch runs, not file runs. The workspace calls it when it
-    /// makes the scratch tab.
-    pub fn set_scratch(&mut self, scratch: bool) {
-        self.scratch = scratch;
-    }
-
-    /// Whether the tab is its connection's scratch tab ([`Self::set_scratch`]).
-    pub fn is_scratch(&self) -> bool {
-        self.scratch
     }
 
     /// Lays out the selection, else the whole editor, with `sqlformat`. The
@@ -444,9 +423,4 @@ impl QueryTab {
 /// terminal's words ("Now on {kept}: the two saved copies were merged.").
 fn merge_read_only_text(kept: &str) -> String {
     format!("Now on {kept}, which is read only: the two saved copies were merged.")
-}
-
-/// The title of a merged-away connection's scratch tab (phase 15c/15g).
-fn merged_scratch_title(dropped_name: &str) -> String {
-    format!("Scratch (from {dropped_name})")
 }

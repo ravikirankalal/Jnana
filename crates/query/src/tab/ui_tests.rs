@@ -449,30 +449,12 @@ fn a_file_tab_edited_and_run_at_once_never_reports_its_own_writes(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_scratch_tab_edited_and_run_at_once_never_reports_its_own_writes(cx: &mut TestAppContext) {
-    let path = temp_dir("own-scratch").join(format!("{}.sql", Uuid::new_v4()));
-    std::fs::write(&path, "select 2;").unwrap();
-    let conn = Uuid::new_v4();
-    let file = path.clone();
-    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    tab.update(cx, |t, cx| {
-        t.set_custom_title(Some("Shop Postgres scratch".into()), cx);
-        t.set_scratch(true);
-    });
-    own_writes_never_ask(&tab, &path, cx);
-}
-
-#[gpui_kit::test]
-fn a_scratch_file_is_named_by_its_connection_on_the_disk_bar(cx: &mut TestAppContext) {
-    let path = temp_dir("scratch-bar").join(format!("{}.sql", Uuid::new_v4()));
+fn a_file_changed_elsewhere_asks_and_keep_mine_takes_the_bar_away(cx: &mut TestAppContext) {
+    let path = temp_dir("disk-bar").join("bar.sql");
     std::fs::write(&path, "select 3;").unwrap();
     let conn = Uuid::new_v4();
     let file = path.clone();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    tab.update(cx, |t, cx| {
-        t.set_custom_title(Some("Shop Postgres scratch".into()), cx);
-        t.set_scratch(true);
-    });
     focus_editor(&tab, cx);
     cx.simulate_input("-- mine\n");
     cx.run_until_parked();
@@ -481,7 +463,6 @@ fn a_scratch_file_is_named_by_its_connection_on_the_disk_bar(cx: &mut TestAppCon
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     assert!(tab.read_with(cx, |t, _| t.file.as_ref().unwrap().disk_change.is_some()), "written elsewhere: the bar asks");
-    assert_eq!(tab.read_with(cx, |t, _| t.file_display_name().to_string()), "Shop Postgres scratch", "never the id");
     // Keep mine takes the bar away.
     tab.update(cx, |t, cx| t.keep_mine(cx));
     cx.run_until_parked();
@@ -853,7 +834,7 @@ fn an_unsaved_tab_runs_from_itself_by_title(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_file_tab_runs_from_its_file_and_the_scratch_tab_from_its_scratch_file(cx: &mut TestAppContext) {
+fn a_file_tab_runs_from_its_file(cx: &mut TestAppContext) {
     use jnana_db::history::RunSource;
 
     let path = temp_dir("source").join("a.sql");
@@ -866,11 +847,6 @@ fn a_file_tab_runs_from_its_file_and_the_scratch_tab_from_its_scratch_file(cx: &
         let req = t.run_request(cx);
         assert_eq!(req.source, Some(RunSource::File(path.clone())));
         assert_eq!(req.source_file.as_deref(), Some(path.as_path()));
-    });
-    file_tab.update(cx, |t, _| t.set_scratch(true));
-    file_tab.read_with(cx, |t, cx| {
-        assert!(t.is_scratch());
-        assert_eq!(t.run_request(cx).source, Some(RunSource::Scratch(path.clone())));
     });
 }
 
@@ -2225,19 +2201,6 @@ mod confirmation_stop {
         assert_eq!(shown(&tab, &mut vcx), asking, "text, cursor and results kept");
         // A tab on another connection isn't moved.
         assert!(!tab.update(&mut vcx, |t, cx| t.move_connection(to, Uuid::from_u128(0x16), cx)));
-    }
-
-    /// Phase 15c/15g: the dropped connection's scratch tab is kept as a
-    /// draft beside the kept one's own scratch.
-    #[gpui_kit::test]
-    fn a_merged_away_scratch_becomes_a_titled_draft(cx: &mut TestAppContext) {
-        let (tab, mut vcx, _sent) = simulated_tab(cx);
-        tab.update(&mut vcx, |t, _| t.set_scratch(true));
-        let text = tab.read_with(&vcx, |t, cx| t.sql(cx));
-        tab.update(&mut vcx, |t, cx| t.keep_as_merged_scratch("shop (127.0.0.1)", cx));
-        assert!(!tab.read_with(&vcx, |t, _| t.is_scratch()));
-        assert_eq!(tab.read_with(&vcx, |t, _| t.custom_title().map(|s| s.to_string())).as_deref(), Some("Scratch (from shop (127.0.0.1))"));
-        assert_eq!(tab.read_with(&vcx, |t, cx| t.sql(cx)), text);
     }
 
     #[gpui_kit::test]

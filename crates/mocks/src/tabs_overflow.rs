@@ -1,8 +1,7 @@
 //! Phase 24, the tab strip's overflow indicator: three options for showing,
 //! at the strip's edge, that tabs lie out of view. Today nothing does: when
 //! the strip scrolls, the only sign is a tab cut by the edge. The board is
-//! the strip in one fixed state: the scratch tab pinned in front, nine
-//! numbered tabs of which four and a half fit, then the "+" and the tab list
+//! the strip in one fixed state: nine numbered tabs of which four and a half fit, then the "+" and the tab list
 //! beside it; once with the strip at its start (everything hidden lies on the
 //! right) and once scrolled to the middle (tabs hidden on both sides).
 //!
@@ -17,9 +16,7 @@
 //!   to the tab in front and its line.
 //! - Type: the strip's own 13 px words; a count is a plain figure.
 //! - Layout: the indicator sits on the strip's end edge, inside it, never
-//!   over the "+" and the tab list, which keep their place. The scratch tab
-//!   stays pinned in front, outside the scrolling part, so it is never what
-//!   is hidden.
+//!   over the "+" and the tab list, which keep their place.
 //! - Principles: one bold idea per option, clearly apart: A says "there is
 //!   more" with no words (a fade), B says how much (a count you can click),
 //!   C is the plain scroll arrows (lit only when there is more that way).
@@ -61,7 +58,7 @@ pub const TABS_OVERFLOW: Board = Board {
     id: "tabs-overflow",
     phase: "24",
     title: "Tab strip overflow: three ways to show tabs lie hidden",
-    note: "The strip scrolls and the scratch tab is pinned in front. A: a fade at the edge, no words. B: a clickable count per side (‹ 2, 3 ›). C: scroll arrows, lit only toward hidden tabs, their names saying how many. A tab cut by the edge counts as hidden; the counts come from the scroll offset.",
+    note: "The strip scrolls. A: a fade at the edge, no words. B: a clickable count per side (‹ 2, 3 ›). C: scroll arrows, lit only toward hidden tabs, their names saying how many. A tab cut by the edge counts as hidden; the counts come from the scroll offset.",
     entry_points: OPENS,
     size: (960., 640.),
     root: "tabs-overflow",
@@ -135,8 +132,7 @@ enum Indicator {
     Arrows,
 }
 
-/// The strip at `offset` tab widths from its start: scratch tab pinned, the
-/// scrolling part (with its indicator for `option`), then "+" and the list.
+/// The strip at `offset` tab widths from its start: the scrolling part (with its indicator for `option`), then "+" and the list.
 fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
     let id = SharedString::from(id.to_string());
     let theme = cx.theme();
@@ -181,13 +177,6 @@ fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
         .gap_1()
         .px_2()
         .bg(theme.title_bar)
-        .child(
-            h_flex()
-                .flex_none()
-                .items_center()
-                .child(tab_prefix(tab_kind_icon(AppIcon::Scratch, TabKind::Scratch, false, cx)))
-                .child(div().ml_2().mr_1().w(rems(1. / 15.)).h(rems(1.)).bg(theme.border)),
-        )
         .children(match option {
             Indicator::Arrows => Some(arrow(left, "left")),
             Indicator::Count => left_edge,

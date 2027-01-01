@@ -1,8 +1,8 @@
 //! Phase 21 (board PL f2, f3): the bar's right end, before Table details
 //! and Preferences: the tab count, the tab list and ⋯.
 //!
-//! - The count: how many tabs the current connection has (scratch, query,
-//!   and terminal tabs), so an overflowing bar still says it.
+//! - The count: how many tabs the current connection has (query and
+//!   terminal tabs), so an overflowing bar still says it.
 //! - The tab list: "Find a tab on {connection}", then every tab of the
 //!   connection with its kind icon and live mark (the front one checked),
 //!   then "Recently closed" (what ⌘⇧T reopens, last closed first).
@@ -59,8 +59,8 @@ impl Workspace {
         let other_front = conn.other_front;
         let mut rows = Vec::new();
         let front_query = conn.front_query().cloned();
-        // The scratch first, then every kind in the bar's one order.
-        for tab in conn.scratch.iter().cloned().map(BarTab::Query).chain(self.bar_tabs(conn.id)) {
+        // Every kind in the bar's one order.
+        for tab in self.bar_tabs(conn.id) {
             let q = match tab {
                 BarTab::Query(q) => q,
                 BarTab::Terminal(term) => {
@@ -92,10 +92,7 @@ impl Workspace {
             };
             let q = &q;
             let t = q.read(cx);
-            let scratch = conn.is_scratch(q);
-            let (icon, kind) = if scratch {
-                (AppIcon::Scratch, TabKind::Scratch)
-            } else if let Some(target) = t.home_target() {
+            let (icon, kind) = if let Some(target) = t.home_target() {
                 table_mark(conn.id, target, cx)
             } else if t.file_path().is_some() {
                 (AppIcon::Scripts, TabKind::File)
@@ -176,13 +173,11 @@ impl Workspace {
         self.close_edit_tabs(edits, window, cx);
     }
 
-    /// The tabs right of query tab `front` in `connection`'s bar (all of
-    /// them when it is the scratch tab).
+    /// The tabs right of query tab `front` in `connection`'s bar.
     fn tabs_right_of(&self, connection: Uuid, front: &Entity<QueryTab>) -> Vec<BarTab> {
         let bar = self.bar_tabs(connection);
         match bar.iter().position(|t| matches!(t, BarTab::Query(q) if q == front)) {
             Some(ix) => bar[ix + 1..].to_vec(),
-            None if self.conns.is_scratch(front) => bar,
             None => Vec::new(),
         }
     }
@@ -336,11 +331,10 @@ fn tab_list_menu(
 /// ⋯ (board PL f3): one list for the tab in front, of any kind.
 fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(ws) = workspace.upgrade() else { return menu };
-    let (query_front, table_front, scratch, renames, others, right) = {
+    let (query_front, table_front, renames, others, right) = {
         let w = ws.read(cx);
         let other_front = w.front_terminal().is_some();
         let front = (!other_front).then(|| w.active_tab().cloned()).flatten();
-        let scratch = front.as_ref().is_some_and(|t| w.is_scratch_tab(t));
         let renames = w.front_can_rename(cx);
         let table_front = front.as_ref().is_some_and(|t| t.read(cx).is_table_tab());
         let (others, right) = match (w.conns.active(), &front) {
@@ -351,7 +345,7 @@ fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Contex
             }
             _ => (false, false),
         };
-        (front.is_some(), table_front, scratch, renames, others, right)
+        (front.is_some(), table_front, renames, others, right)
     };
     let command = |label: &'static str, command: ShellCommand| {
         let ws = workspace.clone();
@@ -378,5 +372,5 @@ fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Contex
         .separator()
         .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(!query_front || !others))
         .item(to_right.disabled(!query_front || !right))
-        .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)).disabled(scratch))
+        .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)))
 }

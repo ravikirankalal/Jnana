@@ -230,7 +230,6 @@ fn back_and_forward_walk_the_visited_tabs(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn rename_names_the_tab_and_an_empty_name_restores_its_title(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    // A query tab (the connection opens on its scratch tab, which keeps its name).
     ui.press(cx, "secondary-t");
     let tab = ui.front(cx);
     let derived = ui.title(cx, &tab);
@@ -257,9 +256,7 @@ fn rename_names_the_tab_and_an_empty_name_restores_its_title(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn tab_menu_duplicates_and_closes_other_tabs(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    // A query tab beside the connection's scratch tab, which never closes
-    // with the others.
-    let scratch = ui.front(cx);
+    // A query tab beside the blank one the connection opened with.
     ui.press(cx, "secondary-t");
     let original = ui.front(cx);
     ui.press(cx, "f2");
@@ -276,13 +273,13 @@ fn tab_menu_duplicates_and_closes_other_tabs(cx: &mut TestAppContext) {
 
     ui.click(cx, tab_menu_id(&copy));
     ui.click_label(cx, "Close other tabs");
-    assert_eq!(ui.tabs(cx), vec![scratch.clone(), copy.clone()]);
+    assert_eq!(ui.tabs(cx), vec![copy.clone()], "the first tab closes with the others");
 
     // Alone, there is nothing else to close: the item is disabled (menu
     // items expose no disabled flag, so click it and see nothing happen).
     ui.click(cx, tab_menu_id(&copy));
     ui.click_label(cx, "Close other tabs");
-    assert_eq!(ui.tabs(cx), vec![scratch, copy.clone()]);
+    assert_eq!(ui.tabs(cx), vec![copy.clone()]);
     assert_eq!(ui.front(cx), copy);
 }
 
@@ -295,10 +292,6 @@ fn tab_menu_duplicates_and_closes_other_tabs(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_run_finishing_out_of_sight_marks_its_tab_until_seen(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    // Phase 21: the tab in front at launch is the scratch tab, drawn as its
-    // icon alone with the spinner as its one state mark (board PL), so the
-    // tab behind is a query tab.
-    // Known gap from phase 21 (mockup question): no unseen-run mark on the scratch tab.
     ui.click(cx, "new-tab");
     let behind = ui.front(cx);
     ui.click(cx, "new-tab");

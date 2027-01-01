@@ -122,13 +122,11 @@ impl Workspace {
             }
             path = path.child(slash()).child(name_part("path-table", table, 1.).text_color(theme.foreground));
         } else if let Some(name) = tab.read(cx).location_name() {
-            // Phase 12: a query or scratch tab's query name (its only
-            // statement's, else the one at the cursor), last and brightest.
+            // Phase 12: a query tab's query name (its only statement's,
+            // else the one at the cursor), last and brightest.
             path = path.child(slash()).child(name_part("path-query", name, 1.).text_color(theme.foreground));
-        } else if let Some(file) = scripts::tab_file(&tab, cx).filter(|_| !self.is_scratch_tab(&tab)) {
-            // A script: its file name, the whole path on hover. Not a scratch
-            // tab: its file is named by an id, and the row stays
-            // `connection / database` (DESIGN.md, module sweep).
+        } else if let Some(file) = scripts::tab_file(&tab, cx) {
+            // A script: its file name, the whole path on hover.
             let name: SharedString = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
             let full: SharedString = file.display().to_string().into();
             path = path.child(slash()).child(

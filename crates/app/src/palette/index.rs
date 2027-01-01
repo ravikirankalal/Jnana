@@ -136,8 +136,6 @@ pub enum Kind {
     Table,
     Query,
     File,
-    /// A connection's scratch file (or one kept from a deleted connection).
-    Scratch,
 }
 
 impl Kind {
@@ -148,7 +146,7 @@ impl Kind {
             Kind::Conn => Scope::Connections,
             Kind::Table => Scope::Tables,
             Kind::Query => Scope::Queries,
-            Kind::File | Kind::Scratch => Scope::Files,
+            Kind::File => Scope::Files,
         }
     }
 }
@@ -214,8 +212,7 @@ pub struct QueryInfo {
     pub ticks: Vec<(Duration, bool)>,
     /// The distinct names its runs carried.
     pub run_names: usize,
-    /// Its file as people know it ("month_end.sql", "shop scratch"):
-    /// never a scratch file's id.
+    /// Its file as people know it ("month_end.sql").
     pub file_label: SharedString,
     /// In an open tab or an open file: listed first in Queries.
     pub open: bool,
@@ -241,7 +238,7 @@ impl QueryInfo {
 pub struct QueryFile {
     pub path: PathBuf,
     /// Still there when the palette opened; a moved or deleted file sends
-    /// the query to its connection's scratch instead.
+    /// the query to a new tab instead.
     pub exists: bool,
 }
 
@@ -774,7 +771,7 @@ fn recent_rows(items: &[Item]) -> Vec<Row> {
     push_group(&mut out, items, "Queries", plain(queries), Some((count(Scope::Queries), Scope::Queries)));
 
     let mut files: Vec<usize> =
-        (0..items.len()).filter(|&ix| matches!(items[ix].kind, Kind::File | Kind::Scratch)).collect();
+        (0..items.len()).filter(|&ix| items[ix].kind == Kind::File).collect();
     by_recency(items, &mut files);
     files.truncate(RECENT_CAP);
     push_group(&mut out, items, "Files", plain(files), Some((count(Scope::Files), Scope::Files)));
@@ -825,7 +822,7 @@ fn typed_rows(items: &[Item], query: &str, memory: &Memory, now: i64) -> Vec<Row
         ("Tables", &[Kind::Table]),
         ("Tabs", &[Kind::QueryTab]),
         ("Connections", &[Kind::Conn]),
-        ("Files", &[Kind::Scratch, Kind::File]),
+        ("Files", &[Kind::File]),
         ("Actions", &[Kind::Action]),
     ];
     for (label, kinds) in groups {
@@ -890,11 +887,7 @@ fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i
             push_group(&mut out, items, "Connection tabs", with_hits(conns), None);
         }
         Scope::Files => {
-            // Each connection's scratch file first, then the .sql files.
-            let (scratch, files): (Vec<usize>, Vec<usize>) =
-                ordered.iter().copied().partition(|&ix| items[ix].kind == Kind::Scratch);
-            push_group(&mut out, items, "Scratch files", with_hits(scratch), None);
-            let mut groups = group_by(&files, |ix| items[ix].connection);
+            let mut groups = group_by(&ordered, |ix| items[ix].connection);
             groups.sort_by_key(|(conn, _)| front.is_none() || *conn != front);
             for (_, group) in groups {
                 push_group(&mut out, items, "Files", with_hits(group), None);

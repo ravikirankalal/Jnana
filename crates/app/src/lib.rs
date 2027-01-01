@@ -38,7 +38,7 @@ mod palette;
 mod preferences;
 pub mod scripts;
 pub mod restore;
-pub mod scratch;
+pub mod scratch_move;
 mod session;
 mod startup;
 mod terminal_grid;
@@ -71,7 +71,6 @@ pub fn init(cx: &mut App) {
     // Phase 11d: DBeaver's scripts and statements come with its connections.
     dbeaver::init(cx);
     scripts::init(cx);
-    scratch::init(cx);
     // In-place updates: nothing is requested until `update::start`.
     update::init(cx);
     // Crash reports: off until `reporting::start`.

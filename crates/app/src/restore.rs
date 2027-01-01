@@ -649,15 +649,27 @@ pub fn save_file(file: &SessionFile, cx: &App) -> bool {
 }
 
 /// Untitled query tabs' text, kept while their connection is closed (14l):
-/// `<data folder>/drafts/<connection id>/`, beside the scratch files.
+/// `<data folder>/drafts/<connection id>/`.
 pub mod drafts {
     use std::path::PathBuf;
 
-    use gpui_kit::App;
+    use gpui_kit::{App, Global};
+    use jnana_ui::AppPrefs;
     use uuid::Uuid;
 
+    /// A test's own drafts folder.
+    struct Root(PathBuf);
+
+    impl Global for Root {}
+
+    /// Headless tests: keeps the drafts in `root` instead.
+    #[doc(hidden)]
+    pub fn set_root(root: PathBuf, cx: &mut App) {
+        cx.set_global(Root(root));
+    }
+
     pub fn dir(connection: Uuid, cx: &App) -> PathBuf {
-        crate::scratch::dir(cx).with_file_name("drafts").join(connection.to_string())
+        root(cx).join(connection.to_string())
     }
 
     /// Writes `text` as a new draft of `connection`; `name`, the one the
@@ -692,7 +704,10 @@ pub mod drafts {
 
     /// The folder every connection's drafts folder is in.
     fn root(cx: &App) -> PathBuf {
-        crate::scratch::dir(cx).with_file_name("drafts")
+        if let Some(own) = cx.try_global::<Root>() {
+            return own.0.clone();
+        }
+        AppPrefs::global(cx).store().map(|s| s.dir().to_path_buf()).unwrap_or_else(|| std::env::temp_dir().join("jnana")).join("drafts")
     }
 
     /// Whether `path` is a draft Jnana may remove: an absolute `.sql` file

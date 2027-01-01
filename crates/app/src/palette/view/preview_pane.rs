@@ -201,7 +201,7 @@ impl PaletteView {
                     .child(div().min_w_0().truncate().child(p.place.clone())),
             );
         let hl = self.query_hl(item, true, cx);
-        // Tabs, scratch and .sql files: the shown lines in the editor's
+        // Tabs and .sql files: the shown lines in the editor's
         // colours too.
         let text_hl = if hl.is_none() { self.text_hl(item, &p.sql, cx) } else { None };
         // A long line wraps inside the box, so the whole statement shows

@@ -129,7 +129,7 @@ pub struct NamePrefs {
     pub on_run: bool,
     /// Rewrite a Jnana name when the query changed since it was named.
     pub rename_on_change: bool,
-    /// Name queries in .sql files too, not only query and scratch tabs.
+    /// Name queries in .sql files too, not only query tabs.
     pub in_files: bool,
     /// Name terminal runs (kept in History).
     pub in_terminal: bool,

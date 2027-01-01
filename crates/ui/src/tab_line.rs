@@ -56,7 +56,6 @@ pub const TAB_STATE_SLOT: Pixels = px(16.);
 /// What a tab holds, for its kind icon's hue (decision 10, board KD).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabKind {
-    Scratch,
     Query,
     /// A tab on a .sql file: the query's hue.
     File,
@@ -79,12 +78,11 @@ impl TabKind {
     }
 
     /// Its kind icon's colour: the kind's hue on the front tab, moved 18 %
-    /// toward the bar's colour on a back tab. Scratch is ink.
+    /// toward the bar's colour on a back tab.
     pub fn hue(self, front: bool, cx: &App) -> Hsla {
         use gpui_kit::component::Colorize as _;
         let theme = cx.theme();
         let hue = match self {
-            TabKind::Scratch => theme.foreground,
             TabKind::Query | TabKind::File => crate::Accent::TabQuery.color(cx),
             TabKind::Table | TabKind::Schema => crate::Accent::TabTable.color(cx),
             TabKind::View => crate::Accent::TabView.color(cx),
@@ -136,9 +134,8 @@ pub fn tab_prefix(icon: impl IntoElement) -> Div {
 
 /// `icon` at its optical size ([`tab_icon_size`]).
 pub fn tab_icon(icon: AppIcon) -> gpui_kit::component::Icon {
-    // As the icon's own size, not only its style: the kit's icon-only tab
-    // (the pinned scratch tab) restyles its icon to 1 rem, 15 px; the
-    // icon's size is applied after that and wins.
+    // As the icon's own size, not only its style: a kit part that restyles
+    // its icon is applied before the icon's size, which wins.
     let size = tab_icon_size(icon);
     gpui_kit::component::Icon::new(icon).size(size).with_size(gpui_kit::component::Size::Size(size))
 }
@@ -334,7 +331,6 @@ mod tests {
     #[test]
     fn every_tab_icon_draws_the_same_extent() {
         let icons = [
-            (TabKind::Scratch, AppIcon::Scratch),
             (TabKind::Query, AppIcon::Query),
             (TabKind::File, AppIcon::Scripts),
             (TabKind::Table, AppIcon::for_object(ObjectKind::Table)),

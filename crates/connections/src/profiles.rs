@@ -19,9 +19,8 @@ use uuid::Uuid;
 pub enum ProfileEvent {
     /// A profile was added, changed or deleted.
     Changed,
-    /// The user deleted a profile (after `Changed`), keeping its scratch
-    /// file or not; [`ProfileStore::deleted_name`] has what it was called.
-    Deleted { id: Uuid, keep_scratch: bool },
+    /// The user deleted a profile (after `Changed`).
+    Deleted { id: Uuid },
     /// A group was folded or unfolded (nothing saved changed).
     Folded,
     /// Phase 15: two copies of one database became one (after `Changed`):
@@ -105,8 +104,6 @@ pub struct ProfileStore {
     profiles: List,
     store: Option<Store>,
     store_error: Option<SharedString>,
-    /// What the profiles deleted this run were called.
-    deleted: Vec<(Uuid, String)>,
     /// Passwords typed for this run only (the sign-in prompt with "Save it
     /// in the keychain" unticked): used, never written.
     session_passwords: HashSet<Uuid>,
@@ -286,7 +283,6 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         store: store.clone(),
         store_error: None,
         told: Default::default(),
-        deleted: Vec::new(),
         groups,
         folded,
         groups_written: None,
@@ -545,9 +541,6 @@ impl ProfileStore {
     /// Deletes a profile without Discovery forgetting it (Undo import: the
     /// next scan or import may bring it again).
     pub fn take_back(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if let Some(p) = self.profile(id) {
-            self.deleted.push((id, p.display_name()));
-        }
         self.profiles.retain(|p| p.id != id);
         self.session_passwords.remove(&id);
         self.forget_secrets.push(id);
@@ -637,7 +630,7 @@ impl ProfileStore {
         if delete_connections {
             self.persist_groups();
             for id in members {
-                self.delete_by_user(id, true, cx);
+                self.delete_by_user(id, cx);
             }
             cx.emit(ProfileEvent::Changed);
             cx.notify();
@@ -747,11 +740,10 @@ impl ProfileStore {
         self.compose();
     }
 
-    /// Deletes a profile as the user asked (Delete connection), keeping its
-    /// scratch file or not: the window does what `keep_scratch` says.
-    pub fn delete_by_user(&mut self, id: Uuid, keep_scratch: bool, cx: &mut Context<Self>) {
+    /// Deletes a profile as the user asked (Delete connection).
+    pub fn delete_by_user(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.delete(id, cx);
-        cx.emit(ProfileEvent::Deleted { id, keep_scratch });
+        cx.emit(ProfileEvent::Deleted { id });
     }
 
     /// Notes that the person has connection `id` in hand (its password box,
@@ -763,11 +755,6 @@ impl ProfileStore {
                 d.update(cx, |d, _| d.taken_up(id));
             }
         });
-    }
-
-    /// What the profile `id`, deleted this run, was called.
-    pub fn deleted_name(&self, id: Uuid) -> Option<&str> {
-        self.deleted.iter().rev().find(|(d, _)| *d == id).map(|(_, name)| name.as_str())
     }
 
     /// Puts `profile` first without saving it (a development connection).
@@ -1163,9 +1150,8 @@ mod tests {
         assert_eq!(*seen.borrow(), [ProfileEvent::Changed]);
         cx.update(|cx| assert_eq!(profiles.read(cx).profile(id).map(|p| p.confirm_commits), Some(!confirm)));
         seen.borrow_mut().clear();
-        cx.update(|cx| profiles.update(cx, |s, cx| s.delete_by_user(id, true, cx)));
-        assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Deleted { id, keep_scratch: true }]);
-        cx.update(|cx| assert_eq!(profiles.read(cx).deleted_name(id), Some("shop")));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.delete_by_user(id, cx)));
+        assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Deleted { id }]);
     }
 
     #[gpui_kit::test]
@@ -1418,7 +1404,7 @@ mod tests {
         cx.run_until_parked();
         assert!(!next_run_password(&dir, &keychain, gone_id).is_empty());
 
-        cx.update(|cx| profiles.update(cx, |s, cx| s.delete_by_user(gone_id, true, cx)));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.delete_by_user(gone_id, cx)));
         cx.run_until_parked();
         assert!(Store::at(&dir).with_secret_store(keychain.clone()).password(gone_id).is_none(), "forgotten with it");
 

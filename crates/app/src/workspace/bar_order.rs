@@ -1,8 +1,7 @@
 //! One order for a connection's tab bar (the user, 16 Dec: "the terminal
 //! tabs are sticking to the right. Make them behave like regular tabs").
 //!
-//! After the pinned scratch tab, query, file, table, terminal and schema tabs
-//! share one list, in the order they opened: a new tab goes after the bar's last
+//! Query, file, table, terminal and schema tabs share one list, in the order they opened: a new tab goes after the bar's last
 //! tab, whatever its kind. The bar, its clicks, ⌘⇧[ ⌘⇧], the tab list,
 //! Close tabs to the right and session.txt all read this order.
 //!
@@ -16,7 +15,7 @@ use uuid::Uuid;
 
 use super::Workspace;
 
-/// One tab of a connection's bar after its scratch tab, by kind.
+/// One tab of a connection's bar, by kind.
 #[derive(Clone, PartialEq)]
 pub(crate) enum BarTab {
     Query(Entity<QueryTab>),
@@ -98,8 +97,8 @@ impl Workspace {
     /// Moves the tab in front of the current connection one place to the
     /// left (`-1`) or right (`1`) in its bar (⌘⌥← / ⌘⌥→, Ctrl+Shift+PageUp /
     /// PageDown, the tab menu, the palette). Which tab is in front does not
-    /// change. `false`, nothing changed: the scratch tab is in front (it
-    /// never moves), or the tab is already at that end of the bar.
+    /// change. `false`, nothing changed: no tab is in front, or it is
+    /// already at that end of the bar.
     pub(super) fn move_front_tab(&mut self, step: isize, cx: &mut gpui_kit::Context<Self>) -> bool {
         let Some(connection) = self.conns.active_id() else { return false };
         let bar = self.bar_tabs(connection);
@@ -112,8 +111,8 @@ impl Workspace {
         moved
     }
 
-    /// Whether the tab in front can move `(left, right)` now: neither for the
-    /// scratch tab, and not past the bar's ends.
+    /// Whether the tab in front can move `(left, right)` now: not past the
+    /// bar's ends.
     #[doc(hidden)]
     pub fn front_tab_can_move(&self) -> (bool, bool) {
         let Some(connection) = self.conns.active_id() else { return (false, false) };
@@ -124,8 +123,7 @@ impl Workspace {
         }
     }
 
-    /// Moves tab `id` of `connection`'s bar to place `to` (0-based after the
-    /// pinned scratch tab, which never moves and is never a place; past the
+    /// Moves tab `id` of `connection`'s bar to place `to` (0-based; past the
     /// end: last). Which tab is in front does not change. Saved with the
     /// session. `false`: the tab is not in that bar, or it already stands
     /// there, and nothing changed.
@@ -149,9 +147,8 @@ impl Workspace {
         self.bar_order.entry(connection).or_default().push(id);
     }
 
-    /// Tab `id` back at place `at` of `connection`'s bar (after its scratch
-    /// tab, 0-based; past the end: last), as ⌘⇧T reopens a closed tab where
-    /// it stood (board TB).
+    /// Tab `id` back at place `at` of `connection`'s bar (0-based; past the
+    /// end: last), as ⌘⇧T reopens a closed tab where it stood (board TB).
     pub(super) fn place_in_bar_at(&mut self, connection: Uuid, id: EntityId, at: usize) {
         let shown: Vec<EntityId> = self.bar_tabs(connection).iter().map(BarTab::entity_id).filter(|x| *x != id).collect();
         let order = self.bar_order.entry(connection).or_default();
@@ -165,7 +162,7 @@ impl Workspace {
         }
     }
 
-    /// `connection`'s tabs after its scratch tab, in bar order.
+    /// `connection`'s tabs, in bar order.
     pub(crate) fn bar_tabs(&self, connection: Uuid) -> Vec<BarTab> {
         let mut items: Vec<(EntityId, BarTab)> = Vec::new();
         if let Some(conn) = self.conns.get(connection) {
@@ -178,14 +175,13 @@ impl Workspace {
         in_order(items, order)
     }
 
-    /// The current connection's bar after its scratch tab, by entity id
-    /// (what the bar draws, its clicks and ⌘⇧[ ⌘⇧] follow).
+    /// The current connection's bar, by entity id (what the bar draws, its clicks and ⌘⇧[ ⌘⇧] follow).
     pub fn bar_order_ids(&self) -> Vec<EntityId> {
         self.conns.active_id().map(|c| self.bar_tabs(c).iter().map(BarTab::entity_id).collect()).unwrap_or_default()
     }
 
     /// The tab in front of `connection` among [`Self::bar_tabs`]; `None`
-    /// while its scratch tab is (or it has none).
+    /// when it has none.
     pub(crate) fn bar_front(&self, connection: Uuid, tabs: &[BarTab]) -> Option<usize> {
         let conn = self.conns.get(connection)?;
         match conn.other_front {
@@ -200,7 +196,7 @@ impl Workspace {
     /// Before tab `closing` goes: when it is in front of the current
     /// connection, the tab that comes forward after it, as browsers do:
     /// its right-hand neighbour in the bar, the left one when it was last
-    /// (`Some(None)`: the scratch tab). `None`: it isn't in front, and the
+    /// (`Some(None)`: no tab is left). `None`: it isn't in front, and the
     /// front tab stays.
     pub(super) fn next_front_after_close(&self, closing: EntityId) -> Option<Option<BarTab>> {
         let connection = self.conns.active_id()?;
@@ -215,10 +211,8 @@ impl Workspace {
     /// After a close: `next` (from [`Self::next_front_after_close`]) in
     /// front.
     pub(super) fn bring_forward_after_close(&mut self, next: Option<Option<BarTab>>, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) {
-        match next {
-            Some(Some(tab)) => self.select_bar_tab(&tab, window, cx),
-            Some(None) if self.conns.active().is_some_and(|c| c.scratch.is_some()) => self.select_query_tab(0, window, cx),
-            _ => {}
+        if let Some(Some(tab)) = next {
+            self.select_bar_tab(&tab, window, cx);
         }
     }
 

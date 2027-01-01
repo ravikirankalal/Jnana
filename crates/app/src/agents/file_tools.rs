@@ -111,6 +111,23 @@ fn pick(client: ClientId, tabs: Vec<Entity<QueryTab>>, args: &Value, cx: &gpui_k
     })
 }
 
+/// The answer to a call that names the scratch tab or one of its files,
+/// both gone: what to use instead, and never another tab in its place.
+fn scratch_asked(named: &str) -> Option<AgentError> {
+    let named = named.trim();
+    let lower = named.to_lowercase();
+    let path = std::path::Path::new(named);
+    let old_file = path.extension().is_some_and(|x| x == "sql")
+        && path.parent().and_then(std::path::Path::file_name).is_some_and(|folder| folder == "scratch")
+        && path.is_absolute();
+    (lower == "scratch" || lower.ends_with(" scratch") || old_file).then(|| {
+        err(
+            Code::NoFile,
+            "Jnana has no scratch tab any more. What was in it is now an ordinary script, scratch.sql, in the connection's Jnana folder: open it with open_file {\"path\": \"scratch.sql\"}, or call open_file with no path for a new untitled tab.",
+        )
+    })
+}
+
 /// A file the agent opened (it may edit, save and run those).
 fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
     cx.update(|cx| {
@@ -118,7 +135,9 @@ fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<
         if mine.is_empty() {
             return Err(err(Code::NoFile, "you have no file open; call open_file first"));
         }
-        let file = pick(client, mine, args, cx).ok_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))?;
+        let file = pick(client, mine, args, cx).ok_or_else(|| {
+            args["file"].as_str().and_then(scratch_asked).unwrap_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))
+        })?;
         super::tab_return::remember(client, &file, cx);
         Ok(file)
     })
@@ -136,6 +155,9 @@ pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut
         // No file by that name: its schema tab is said for what it is (phase
         // 34), also to a call that needs the file before its own run.
         let file = pick(client, tabs, args, cx).ok_or_else(|| {
+            if let Some(gone) = args["file"].as_str().and_then(scratch_asked) {
+                return gone;
+            }
             super::schema_tabs::refusal(client, args, true, t, cx)
                 .unwrap_or_else(|| err(Code::NoFile, "no open file by that id, path or title (see list_tabs; the user may have closed it)"))
         })?;
@@ -593,11 +615,8 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         SaveOutcome::Failed(e) => (false, Some(e)),
     };
     finish(&file, ix, Some(if saved { "saved".into() } else { "not saved".into() }), cx);
-    let (path, scratch) = cx.update(|cx| {
-        let f = file.read(cx);
-        (f.file_path().map(|p| p.display().to_string()), f.is_scratch())
-    });
-    Ok(save_answer(step, saved, error, path, scratch))
+    let path = cx.update(|cx| file.read(cx).file_path().map(|p| p.display().to_string()));
+    Ok(save_answer(step, saved, error, path))
 }
 
 
@@ -654,15 +673,9 @@ fn release_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     Ok(out)
 }
 
-/// `save_file`'s answer: saved or why not, and where; a scratch says it
-/// saves itself (its file is Jnana's, not one the user picked).
-fn save_answer(step: u32, saved: bool, error: Option<String>, path: Option<String>, scratch: bool) -> Value {
-    let mut out = json!({ "step": step, "saved": saved, "error": error, "path": path });
-    if scratch {
-        out["scratch"] = json!(true);
-        out["note"] = json!("This is the connection's scratch: it saves itself as you and the user type; there is nothing to save.");
-    }
-    out
+/// `save_file`'s answer: saved or why not, and where.
+fn save_answer(step: u32, saved: bool, error: Option<String>, path: Option<String>) -> Value {
+    json!({ "step": step, "saved": saved, "error": error, "path": path })
 }
 
 mod file_run;
@@ -737,7 +750,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "release_file",
-            "description": "Gives a file tab you opened or adopted (the user's scratch, say) back to the user when you are done with it: it is theirs again (list_tabs: opened_by the user), its agent strip gives way to \"Yours · {you} released this file at 15:20. Its edits stay; undo them with {the undo key}.\", the release is a step in Activity (step in the answer), and you no longer edit or run it. Your edits stay. A tab you still work in stays yours until you release it or your session ends.",
+            "description": "Gives a file tab you opened or adopted back to the user when you are done with it: it is theirs again (list_tabs: opened_by the user), its agent strip gives way to \"Yours · {you} released this file at 15:20. Its edits stay; undo them with {the undo key}.\", the release is a step in Activity (step in the answer), and you no longer edit or run it. Your edits stay. A tab you still work in stays yours until you release it or your session ends.",
             "inputSchema": { "type": "object", "properties": { "file": file, "reason": reason }, "required": ["file"] },
         }),
         json!({
@@ -883,7 +896,7 @@ mod tests {
         assert_eq!(edit_args(&json!({ "start_line": 2, "text": "" })).unwrap(), (2, 2, String::new()));
     }
 
-    use super::{Ran, file_transaction, names_in, run_file_answer, save_answer, unterminated_above};
+    use super::{Ran, file_transaction, names_in, run_file_answer, unterminated_above};
     use jnana_db::Engine;
 
     /// SQL appended under a statement without ; would run into it.
@@ -1068,13 +1081,6 @@ mod tests {
         super::file_confirm_outcome(&mut out, 2, "DELETE FROM q", None, true, vec!["SELECT 3".into()]);
         assert_eq!(out["confirmation"]["answer"], "not_asked");
         assert_eq!(sqls(&out), ["SELECT 3"]);
-    }
-
-    #[test]
-    fn a_scratch_saves_itself() {
-        let s = save_answer(1, true, None, Some("/x/scratch.sql".into()), true);
-        assert_eq!((s["scratch"].as_bool(), s["path"].as_str()), (Some(true), Some("/x/scratch.sql")));
-        assert!(save_answer(1, true, None, None, false).get("note").is_none());
     }
 
     /// run_file headless (QueryTab::simulate): Jnana's own questions never

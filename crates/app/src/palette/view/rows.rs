@@ -146,7 +146,7 @@ impl PaletteView {
         self.hl.take(force, sql_hl::ready()).then(|| sql_hl::make(*key, sql, theme))
     }
 
-    /// The selected tab's, scratch file's or .sql file's preview lines in
+    /// The selected tab's or .sql file's preview lines in
     /// the editor's colours, made once per text (one entry: only the
     /// selected item's preview shows). `None`: not SQL, or shown plain until
     /// the shared highlighter is made.

@@ -23,8 +23,6 @@ use crate::restore::{Remembered, SavedPanels};
 pub(crate) struct MovedOpen {
     kept: Uuid,
     queries: Vec<Entity<QueryTab>>,
-    /// The merged-away copy's scratch tab, now "Scratch (from {name})".
-    scratch: Option<Entity<QueryTab>>,
     terminals: Vec<Entity<jnana_terminal::TerminalTab>>,
     /// The merged-away copy's schema tabs.
     schemas: Vec<super::schema_ui::MovedSchema>,
@@ -47,9 +45,9 @@ pub(crate) struct MovedOpen {
 
 impl Workspace {
     /// How many query, file and table tabs connection `id` has open (the
-    /// merge sheet's "2 open tabs"). An empty scratch tab doesn't count.
+    /// merge sheet's "2 open tabs"). A blank one doesn't count.
     pub fn conn_tab_count(&self, id: Uuid, cx: &gpui_kit::App) -> usize {
-        self.conns.get(id).map_or(0, |c| c.queries.len() + c.scratch.iter().filter(|s| !s.read(cx).sql(cx).trim().is_empty()).count())
+        self.conns.get(id).map_or(0, |c| c.queries.iter().filter(|q| !is_blank(q, cx)).count())
             + self.schemas_of(id).len()
             + self.edits_of(id).len()
     }
@@ -100,9 +98,6 @@ impl Workspace {
     /// `dropped` was merged into `kept`: its tabs join `kept`'s.
     pub(super) fn on_merged(&mut self, kept: Uuid, dropped: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let store = ProfileStore::global(cx);
-        // This pair's own record: three copies make two merges before
-        // either is heard of.
-        let dropped_name = store.read(cx).undo_of_pair(kept, dropped).map(|u| u.dropped.display_name()).unwrap_or_default();
         // The merged-away copy's tabs land on a read-only connection they
         // weren't on: each says so once.
         let turns_read_only = store.read(cx).profile(kept).is_some_and(|p| p.read_only) && store.read(cx).undo_of_pair(kept, dropped).is_some_and(|u| !u.dropped.read_only);
@@ -121,26 +116,18 @@ impl Workspace {
         // Query, file and table tabs, in place.
         let merged = self.conns.merge_into(dropped, kept);
         let had_tab = merged.is_some();
-        let (queries, scratch) = merged.map(|m| (m.moved, m.scratch)).unwrap_or_default();
+        // A blank tab of the merged-away copy isn't worth keeping.
+        let (blank, queries): (Vec<Entity<QueryTab>>, Vec<Entity<QueryTab>>) =
+            merged.unwrap_or_default().into_iter().partition(|q| is_blank(q, cx));
+        for tab in &blank {
+            self.conns.remove_query(tab);
+        }
+        self.drop_queries(&blank, cx);
         for tab in &queries {
             tab.update(cx, |t, cx| t.move_connection(dropped, kept, cx));
         }
-        // An empty scratch of the merged-away copy isn't worth a tab; one
-        // with text stays, as a draft named after it.
-        let scratch = match scratch {
-            Some(tab) if tab.read(cx).sql(cx).trim().is_empty() => {
-                self.conns.remove_query(&tab);
-                self.drop_queries(std::slice::from_ref(&tab), cx);
-                None
-            }
-            Some(tab) => {
-                tab.update(cx, |t, cx| t.keep_as_merged_scratch(&dropped_name, cx));
-                Some(tab)
-            }
-            None => None,
-        };
         if turns_read_only {
-            for tab in queries.iter().chain(scratch.iter()) {
+            for tab in &queries {
                 tab.update(cx, |t, cx| t.note_read_only_after_merge(cx));
             }
         }
@@ -164,10 +151,11 @@ impl Workspace {
         let (edits, edit_ids) = self.merge_edits(dropped, kept, window, cx);
         let dropped_order: Vec<gpui_kit::EntityId> =
             dropped_order.iter().map(|id| *schema_ids.get(id).or_else(|| edit_ids.get(id)).unwrap_or(id)).collect();
-        // In the kept bar: its scratch (now a tab) first, then the rest in
-        // their own order.
-        for id in scratch.iter().map(|s| s.entity_id()).chain(dropped_order) {
-            self.place_in_bar(kept, id);
+        // In the kept bar, in their own order.
+        for id in dropped_order {
+            if !blank.iter().any(|b| b.entity_id() == id) {
+                self.place_in_bar(kept, id);
+            }
         }
         // Pins, script folders, and what a closed tab remembered.
         let pins = jnana_query::pins::move_connection(dropped, kept, cx);
@@ -233,8 +221,7 @@ impl Workspace {
         // Nothing of a scan's entry was on screen: the person goes on typing
         // where they are.
         let moved = !scanned || had_tab || was_front || !terminals.is_empty();
-        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, schemas, edits, folders, pins, remembered, had_tab, duplicates, panels: (theirs, ours), closed });
-        self.sync_scratch_titles(cx);
+        self.merged_open.insert(dropped, MovedOpen { kept, queries, terminals, schemas, edits, folders, pins, remembered, had_tab, duplicates, panels: (theirs, ours), closed });
         self.sync_open_tables(cx);
         self.persist_session(cx);
         if moved {
@@ -257,20 +244,8 @@ impl Workspace {
             self.conns.open(dropped);
         }
         for tab in &moved.queries {
-            if moved.scratch.as_ref() == Some(tab) {
-                continue;
-            }
             tab.update(cx, |t, cx| t.move_connection(kept, dropped, cx));
             self.conns.move_query(tab, dropped);
-        }
-        // The scratch tab comes back from its file, which the merge never
-        // touched: the draft tab that stood for it closes.
-        if let Some(tab) = &moved.scratch {
-            self.conns.remove_query(tab);
-            self.drop_queries(std::slice::from_ref(tab), cx);
-            if moved.had_tab {
-                self.ensure_scratch_tab(dropped, false, window, cx);
-            }
         }
         for (connection, tab) in self.terminals.iter_mut() {
             if moved.terminals.contains(tab) {
@@ -288,7 +263,6 @@ impl Workspace {
         let gone: Vec<gpui_kit::EntityId> = moved
             .queries
             .iter()
-            .filter(|q| moved.scratch.as_ref() != Some(*q))
             .map(|q| q.entity_id())
             .chain(moved.terminals.iter().map(|t| t.entity_id()))
             .chain(schemas)
@@ -322,10 +296,19 @@ impl Workspace {
                 *connection = dropped;
             }
         }
-        self.sync_scratch_titles(cx);
+        // It had only a blank tab: it has one again.
+        if moved.had_tab && self.bar_tabs(dropped).is_empty() {
+            self.add_query_tab(dropped, String::new(), false, window, cx);
+        }
         self.sync_open_tables(cx);
         self.persist_session(cx);
         self.focus_front(window, cx);
         cx.notify();
     }
+}
+
+/// A query tab with nothing in it: no file, no text, nothing running.
+fn is_blank(tab: &Entity<QueryTab>, cx: &gpui_kit::App) -> bool {
+    let t = tab.read(cx);
+    !t.is_table_tab() && t.file_path().is_none() && !t.is_running() && t.sql(cx).trim().is_empty()
 }

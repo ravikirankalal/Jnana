@@ -793,7 +793,7 @@ Help
   \h [NAME]              help on SQL commands
 
 Query Buffer
-  \e [FILE]              edit the query in the scratch tab, or load FILE into the prompt
+  \e [FILE]              edit the query in a query tab, or load FILE into the prompt
   \g [FILE]              run the query (or the last one); send its result to FILE
   \gx [FILE]             as \g, with expanded output
   \w FILE                write the query to FILE

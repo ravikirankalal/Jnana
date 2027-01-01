@@ -74,6 +74,8 @@ fn every_way_in_opens_the_one_tab_of_a_table(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn it_cannot_be_renamed_and_closes_and_reopens_where_it_was(cx: &mut TestAppContext) {
     let ui = boot(cx);
+    // The blank tab the connection opened with.
+    ui.press(cx, "secondary-w");
     open_schema(&ui, cx, "orders");
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(profile().id, "SELECT 1;".into(), window, cx)));
     let after = ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids());
@@ -103,7 +105,7 @@ fn closing_the_connection_keeps_it_and_opening_brings_it_back(cx: &mut TestAppCo
     assert_eq!(front_schema(&ui, cx).as_deref(), Some("orders, schema"));
 }
 
-/// The bar after the scratch tab, by what each tab is.
+/// The bar, by what each tab is.
 fn bar(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
     let queries = ui.tabs(cx);
     ui.workspace.read_with(cx, |ws, cx| {
@@ -272,6 +274,8 @@ fn a_tables_row_in_the_palette_opens_its_schema(cx: &mut TestAppContext) {
 
 /// A query tab, then the schema tabs of two tables; the query tab in front.
 fn a_query_tab_and_two_schema_tabs(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    // The blank tab the connection opened with.
+    ui.press(cx, "secondary-w");
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(profile().id, "SELECT 1;".into(), window, cx)));
     let query = ui.front(cx);
     open_schema(ui, cx, "orders");
@@ -315,13 +319,14 @@ fn close_tabs_to_the_right_takes_the_schema_tabs_and_reopen_brings_them_back(cx:
 fn a_dragged_schema_tab_keeps_its_place_after_a_restart(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
+    ui.press(cx, "secondary-w");
     ui.open_table(cx, "public", "orders");
     open_schema(&ui, cx, "orders");
     open_schema(&ui, cx, "customers");
     let customers = schema_id(&ui, cx);
     let moved = ui.workspace.update(cx, |ws, cx| {
         // What the strip's drop handler does (see tab_order.rs).
-        ws.hover_tab_drag(customers, 2, Some(0), false);
+        ws.hover_tab_drag(customers, 2, Some(0));
         ws.finish_tab_drag(id, customers, cx)
     });
     cx.run_until_parked();

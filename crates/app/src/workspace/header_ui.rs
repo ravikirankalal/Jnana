@@ -66,7 +66,7 @@ pub struct SwitcherRow {
     pub name: String,
     /// "Production", "Staging" (marked environments only).
     pub environment: Option<&'static str>,
-    /// Its tabs: the scratch tab, query and terminal tabs.
+    /// Its tabs: query and terminal tabs.
     pub tabs: usize,
     pub current: bool,
     /// It waits for the user (an agent's write or Commit, a Commit bar).

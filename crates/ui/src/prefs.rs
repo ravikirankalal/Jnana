@@ -70,7 +70,7 @@ impl AppPrefs {
         self.prefs.names.rename_on_change
     }
 
-    /// Name queries in .sql files too; off: query and scratch tabs only.
+    /// Name queries in .sql files too; off: query tabs only.
     pub fn names_in_files(&self) -> bool {
         self.prefs.names.in_files
     }

@@ -571,12 +571,6 @@ pub struct QueryTab {
     /// The tab's file went to the Trash: the text is unsaved work that only
     /// ⌘S (or Save all) writes again; autosave never recreates the file.
     file_detached: bool,
-    /// Why the file this tab stands in for couldn't be made (the scratch
-    /// file), until the tab gets a file of its own.
-    no_file: Option<String>,
-    /// The tab is its connection's scratch tab (the workspace says so when it
-    /// makes one): History records its runs as scratch runs.
-    scratch: bool,
     /// Where the next run comes from instead of the tab (a palette run):
     /// kept while the run waits for a connection, cleared once it is sent.
     next_run_source: Option<jnana_db::history::RunSource>,
@@ -965,8 +959,6 @@ impl QueryTab {
             preconfirmed: None,
             file: None,
             file_detached: false,
-            no_file: None,
-            scratch: false,
             next_run_source: None,
             window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]

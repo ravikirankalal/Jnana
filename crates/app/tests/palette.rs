@@ -140,14 +140,13 @@ fn rows_that_open_as_tabs_wear_their_tabs_mark(cx: &mut TestAppContext) {
     open(&ui, cx);
     ui.type_text(cx, "@");
     ui.look(cx, |w, _| {
-        assert!(shown(w, "palette-mark-Scratch"), "the scratch tab's own mark");
         assert!(shown(w, "palette-mark-Query"), "a query tab's");
     });
     // The box is empty: ⌫ drops the chip.
     ui.press(cx, "backspace");
     ui.type_text(cx, ">toggle results");
     ui.look(cx, |w, _| {
-        for id in ["palette-mark-Scratch", "palette-mark-Query", "palette-mark-Table", "palette-mark-View", "palette-mark-File"] {
+        for id in ["palette-mark-Query","palette-mark-Table", "palette-mark-View", "palette-mark-File"] {
             assert!(!shown(w, id), "{id}: a command's icon is quiet");
         }
     });

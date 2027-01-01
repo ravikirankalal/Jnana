@@ -126,14 +126,9 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
     Ok(out)
 }
 
-/// list_tabs' `opened_by` for a file tab: `you` (yours), `jnana` (the
-/// scratch it opens by itself on connect), else `the user`.
-fn opened_by(yours: bool, scratch: bool) -> &'static str {
-    match (yours, scratch) {
-        (true, _) => "you",
-        (false, true) => "jnana",
-        (false, false) => "the user",
-    }
+/// list_tabs' `opened_by` for a file tab: `you` (yours), else `the user`.
+fn opened_by(yours: bool) -> &'static str {
+    if yours { "you" } else { "the user" }
 }
 
 /// Whether a step's answer `v` waits for the user's answer (Run it, Run
@@ -385,18 +380,15 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 .chain(users.iter().filter(|f| !mine.contains(f)).map(|f| (f, false)))
                 .map(|(f, yours)| {
                     let q = f.read(cx);
-                    let kind = file_kind(q.is_scratch(), q.is_table_tab());
+                    let kind = file_kind(q.is_table_tab());
                     json!({
                         "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::File, f.entity_id().as_u64()),
                         "kind": kind,
-                        // The scratch Jnana opens by itself on connect.
                         // Who opened it, not who works in it now.
-                        "opened_by": opened_by(yours && !super::file_tools::opened_by_user(f.entity_id(), cx), kind == "scratch"),
+                        "opened_by": opened_by(yours && !super::file_tools::opened_by_user(f.entity_id(), cx)),
                         "can_edit": yours,
                         "id": f.entity_id().as_u64(),
-                        // A scratch's tab shows its first query's name:
-                        // listed as the scratch it is.
-                        "title": if kind == "scratch" { "Scratch".to_string() } else { q.title().to_string() },
+                        "title": q.title().to_string(),
                         "path": q.file_path().map(|p| p.display().to_string()),
                         "connection": q.connection(cx).and_then(|c| registry.profile(c)).map(|p| p.display_name()),
                         // A table tab's uncommitted edits count as unsaved, as
@@ -462,16 +454,10 @@ fn users_transaction(txn: Value) -> Value {
     })
 }
 
-/// A query tab's kind in list_tabs: the connection's scratch, a table tab,
-/// or a query tab (a file or an untitled query).
-fn file_kind(scratch: bool, table: bool) -> &'static str {
-    if scratch {
-        "scratch"
-    } else if table {
-        "table"
-    } else {
-        "query"
-    }
+/// A query tab's kind in list_tabs: a table tab, or a query tab (a file or
+/// an untitled query).
+fn file_kind(table: bool) -> &'static str {
+    if table { "table" } else { "query" }
 }
 
 /// `close_terminal { terminal, force? }` (14k): closes one of the agent's
@@ -1099,9 +1085,8 @@ mod close_tests {
 
     #[test]
     fn list_tabs_says_each_tab_s_kind() {
-        assert_eq!(super::file_kind(true, false), "scratch");
-        assert_eq!(super::file_kind(false, true), "table");
-        assert_eq!(super::file_kind(false, false), "query");
+        assert_eq!(super::file_kind(true), "table");
+        assert_eq!(super::file_kind(false), "query");
     }
 
     /// Closing a terminal with an approval waiting lists its request.
@@ -1140,13 +1125,6 @@ mod close_tests {
         assert!(super::step_waits(&json!({ "status": "no_answer" })));
         assert!(!super::step_stops_batch(&json!({ "status": "confirmed", "not_run": [] })));
         assert!(!super::step_stops_batch(&json!({ "status": "ok", "blocks": [] })));
-    }
-
-    #[test]
-    fn the_scratch_jnana_opened_is_listed_as_jnana_s() {
-        assert_eq!(super::opened_by(false, true), "jnana");
-        assert_eq!(super::opened_by(false, false), "the user");
-        assert_eq!(super::opened_by(true, true), "you");
     }
 
     /// 14k: close_terminal is refused while a statement runs or a

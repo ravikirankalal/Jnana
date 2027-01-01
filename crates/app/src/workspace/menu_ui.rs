@@ -26,10 +26,9 @@ impl Workspace {
         let terminal = !covered && self.front_terminal().is_some();
         let schema = !covered && (self.front_schema().is_some() || self.front_edit().is_some());
         let query = !covered && !terminal && self.front_query().is_some();
-        let scratch = query && self.front_query().is_some_and(|t| self.is_scratch_tab(&t));
         let renames = !covered && self.front_can_rename(cx);
         let (left, right) = if covered { (false, false) } else { self.front_tab_can_move() };
-        let tabs = self.conns.active().map_or(0, |c| self.bar_tabs(c.id).len() + usize::from(c.scratch.is_some()));
+        let tabs = self.conns.active().map_or(0, |c| self.bar_tabs(c.id).len());
         let connections = self.conns.tabs().len();
         macro_rules! command {
             ($root:expr, $when:expr, $action:ty, $command:ident) => {
@@ -61,7 +60,7 @@ impl Workspace {
         // ⌘T on the connection in front; with none, it has a note to show.
         let root = command!(root, connected, ReopenClosedTab, ReopenClosedTab);
         let root = command!(root, query, SaveScript, SaveScript);
-        let root = command!(root, query && !scratch, SaveScriptAs, SaveScriptAs);
+        let root = command!(root, query, SaveScriptAs, SaveScriptAs);
         let root = command!(root, query || terminal || schema || covered, CloseTab, CloseTab);
         let root = command!(root, renames, RenameTab, RenameTab);
         let root = command!(root, query, ToggleOutput, ToggleOutput);

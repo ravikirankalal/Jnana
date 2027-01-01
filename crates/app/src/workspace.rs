@@ -54,12 +54,13 @@ mod pool_ui;
 mod reopen_ui;
 mod restore_ui;
 mod schema_ui;
-mod scratch_ui;
+mod append_sql;
+mod scratch_gone;
 mod side_panel;
 mod start_page;
 mod terminal_ui;
 mod update_ui;
-pub(crate) use scratch_ui::append_sql;
+pub(crate) use append_sql::append_sql;
 pub use deciding::Deciding;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -232,8 +233,8 @@ pub(crate) struct SaveStatus {
     pub error: String,
     /// The connection whose tabs Save all saved.
     pub connection: Option<String>,
-    /// Phase 21: a short note of the shell's in the same place ("The
-    /// scratch tab stays open."), instead of a save's outcome.
+    /// Phase 21: a short note of the shell's in the same place, instead of a
+    /// save's outcome.
     pub note: Option<String>,
 }
 
@@ -278,10 +279,6 @@ const TITLE_BAR_DRAG_REMS: f32 = 1.5;
 /// tab_strip tests). The kit's own 12px `last_empty_space` after the tabs is
 /// set to nothing in tab_chrome.rs; it was the gap before the "+".
 const QUERY_TAB_BAR_RESERVED_REMS: f32 = 2.57;
-/// The pinned scratch tab in front of the strip: its icon, insets and the
-/// hairline after it (never shortened, never scrolled): measured 58px (20 Dec,
-/// tab_strip tests).
-const QUERY_TAB_SCRATCH_REMS: f32 = 3.87;
 /// A tab behind the front one: its width besides its label, whatever its
 /// kind: the 4px inset and the 16px icon (less the 8px taken back), the
 /// kit's 16px title padding at each end (all of the end one taken back, and
@@ -429,8 +426,8 @@ pub struct Workspace {
     switcher_trigger: FocusHandle,
     /// Query tabs closed this session, oldest first, for ⌘⇧T (phase 21).
     closed_tabs: Vec<(Uuid, reopen_ui::Closed)>,
-    /// Where each of `closed_tabs` stood in its bar (after the scratch
-    /// tab, 0-based): ⌘⇧T puts it back there (board TB).
+    /// Where each of `closed_tabs` stood in its bar (0-based): ⌘⇧T puts it
+    /// back there (board TB).
     closed_at: Vec<usize>,
     /// The header open as a popover from the rail (panel hidden, decision 15).
     rail_header_open: bool,
@@ -516,8 +513,8 @@ pub struct Workspace {
     /// Each terminal's number on its connection ("Terminal 3"), given when
     /// it opens and kept for its whole life: closing another never renames it.
     terminal_numbers: HashMap<EntityId, usize>,
-    /// Each connection's bar order after its scratch tab: query, file,
-    /// table and terminal tabs alike, in the order they opened
+    /// Each connection's bar order: query, file, table and terminal tabs
+    /// alike, in the order they opened
     /// (the user, 16 Dec: terminals no longer stick to the right).
     bar_order: HashMap<Uuid, Vec<EntityId>>,
     /// Phase 15c: what each merge moved, by the merged-away id, so Undo
@@ -718,14 +715,7 @@ impl Workspace {
             // Table-tab marks and the schema menu read the catalog.
             cx.subscribe(&SchemaCatalog::global(cx), |_, _, _: &jnana_connections::CatalogEvent, cx| cx.notify()),
             cx.subscribe_in(&ProfileStore::global(cx), window, |this, profiles, event: &ProfileEvent, window, cx| {
-                // Delete connection: its scratch file is kept (renamed after
-                // it) or removed, as the user said.
-                if let ProfileEvent::Deleted { id, keep_scratch } = *event {
-                    let name = profiles.read(cx).deleted_name(id).unwrap_or_default().to_string();
-                    let what = if keep_scratch { crate::scratch::OnDelete::Keep } else { crate::scratch::OnDelete::Remove };
-                    if let Err(e) = crate::scratch::on_delete(id, &name, what, cx) {
-                        log::warn!("couldn’t {} the scratch file of {name}: {e}", if keep_scratch { "keep" } else { "remove" });
-                    }
+                if let ProfileEvent::Deleted { id } = *event {
                     // 14l: a deleted connection's remembered tabs go too.
                     this.forget_remembered(id, cx);
                     this.chosen_details.remove(&id);
@@ -759,8 +749,6 @@ impl Workspace {
                     to != id && known.contains(&to)
                 };
                 let removed = this.conns.retain(|id| known.contains(&id) || merged_away(id));
-                // A renamed connection's scratch tab follows its name.
-                this.sync_scratch_titles(cx);
                 // A deleted profile's settings (and credentials) go too.
                 this.applied.retain(|id, _| known.contains(id));
                 if !removed.is_empty() {
@@ -962,6 +950,9 @@ impl Workspace {
         // Phase 30: the close button and a Quit from a dialog ask this window.
         Self::watch_leaving(window, cx);
         crate::menus::follow_full_screen(window, cx);
+        // Scratch files of an earlier version become scripts, before the
+        // session that may name one comes back.
+        this.move_scratch_files(&crate::scratch_move::old_dir(cx), window, cx);
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
         this.start_panels(cx);
@@ -1057,8 +1048,7 @@ impl Workspace {
         self.sync_scripts(cx);
     }
 
-    /// The query tabs of the connection in front, in tab order (its scratch
-    /// tab first).
+    /// The query tabs of the connection in front, in tab order.
     pub fn query_tabs(&self) -> Vec<Entity<QueryTab>> {
         self.conns.active().map(|c| c.strip()).unwrap_or_default()
     }
@@ -1119,8 +1109,9 @@ impl Workspace {
     // Connection tabs
     // ----------------------------------------------------------------------
 
-    /// Brings the connection's tab forward, opening it (on its scratch tab)
-    /// and connecting when it is not open yet.
+    /// Brings the connection's tab forward, opening it (with an empty query
+    /// tab when it has none to come back to) and connecting when it is not
+    /// open yet.
     ///
     /// The person's way in: it may ask for a password, and that press may
     /// send a refused SSH one again. An agent's is
@@ -1155,9 +1146,9 @@ impl Workspace {
         // Opened by the user: saved connections list last used first (not
         // the registry's own first connect at launch, which is dropped).
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
-        if self.open_conn_tab(id, window, cx) {
-            // Without a scratch file it opens an unsaved tab and says why.
-            self.ensure_scratch_tab(id, false, window, cx);
+        if self.open_conn_tab(id, window, cx) && self.bar_tabs(id).is_empty() {
+            // Nothing came back: somewhere to type at once.
+            self.add_query_tab(id, String::new(), false, window, cx);
         }
         // Brought forward by the user: it connects, restored tabs included
         // (a waiting Production connection still waits for its click).
@@ -1545,8 +1536,8 @@ impl Workspace {
         self.wire_tab(&tab, window, cx);
     }
 
-    /// Follows a tab just put in the strip (a query tab or a scratch tab)
-    /// and brings what shows it up to date.
+    /// Follows a tab just put in the strip and brings what shows it up to
+    /// date.
     fn wire_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         // A new tab is what the user (or an agent in front of them) sees.
         self.leave_start_page(cx);
@@ -1706,9 +1697,8 @@ impl Workspace {
 
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         let connection = tab.read(cx).connection(cx);
-        // ⌘⇧T can bring it back (phase 21); the scratch tab never closes here.
-        let scratch = self.conns.tabs().iter().any(|c| c.is_scratch(tab));
-        if !scratch && self.conns.tabs().iter().any(|c| c.contains(tab)) {
+        // ⌘⇧T can bring it back (phase 21).
+        if self.conns.tabs().iter().any(|c| c.contains(tab)) {
             self.note_closed(tab, cx);
         }
         let next = self.next_front_after_close(tab.entity_id());
@@ -1786,8 +1776,7 @@ impl Workspace {
         match self.active_tab().cloned() {
             Some(tab) => {
                 // The bar's render reveals it, in the scroll list's own
-                // indexes (after the pinned scratch, which never scrolls):
-                // forget what it last revealed, so it reveals it again.
+                // indexes: forget what it last revealed, so it reveals it again.
                 self.query_tabs_shown.set(None);
                 // Now in front: seen, and the latest place Back returns from.
                 self.unseen.remove(&tab.entity_id());
@@ -1874,13 +1863,7 @@ impl Workspace {
                 } else if let Some(edit) = self.front_edit() {
                     self.request_close_edit(&edit, window, cx);
                 } else if let Some(tab) = self.active_tab().cloned() {
-                    // Phase 21: the scratch tab closes only with its
-                    // connection; ⌘W says so instead of doing nothing.
-                    if self.is_scratch_tab(&tab) {
-                        self.show_note("The scratch tab stays open.", window, cx);
-                    } else {
-                        self.request_close_query_tab(&tab, window, cx);
-                    }
+                    self.request_close_query_tab(&tab, window, cx);
                 }
             }
             ShellCommand::CloseConnection => {
@@ -1913,8 +1896,6 @@ impl Workspace {
             ShellCommand::RefreshSidebar => self.refresh_sidebar(cx),
             ShellCommand::OpenScriptFile => self.open_script_dialog(window, cx),
             ShellCommand::SaveScript => self.save_front(false, window, cx),
-            // A scratch tab stays on its scratch file.
-            ShellCommand::SaveScriptAs if self.active_tab().is_some_and(|t| self.is_scratch_tab(t)) => {}
             ShellCommand::SaveScriptAs => self.save_front(true, window, cx),
             ShellCommand::SaveAll => self.save_all(window, cx),
             ShellCommand::ToggleDetails => self.toggle_inspector(window, cx),
@@ -1984,24 +1965,15 @@ impl Workspace {
     }
 
     /// Brings the tab before (or after) the front one forward, on the
-    /// connection in front, in bar order (the scratch tab, then every kind
-    /// as they opened), wrapping around at the ends.
+    /// connection in front, in bar order (every kind as they opened),
+    /// wrapping around at the ends.
     fn step_query_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // The bar's order: the scratch tab, then every kind as they opened.
-        let Some(conn) = self.conns.active() else { return };
-        let id = conn.id;
-        let scratch = conn.scratch.is_some();
+        let Some(id) = self.conns.active_id() else { return };
         let bar = self.bar_tabs(id);
-        let offset = usize::from(scratch);
-        let here = self.bar_front(id, &bar).map(|ix| ix + offset).unwrap_or(0);
-        let Some(next) = crate::conn_tabs::wrap_step(here, bar.len() + offset, forward) else { return };
-        match next.checked_sub(offset) {
-            Some(ix) => {
-                let tab = bar[ix].clone();
-                self.select_bar_tab(&tab, window, cx);
-            }
-            None => self.select_query_tab(0, window, cx),
-        }
+        let here = self.bar_front(id, &bar).unwrap_or(0);
+        let Some(next) = crate::conn_tabs::wrap_step(here, bar.len(), forward) else { return };
+        let tab = bar[next].clone();
+        self.select_bar_tab(&tab, window, cx);
     }
 
     /// Runs `f` on the query tab in front, if there is one.
@@ -2129,10 +2101,9 @@ impl Workspace {
         self.conns.tabs().iter().flat_map(|t| t.all()).find(|q| q.entity_id() == id).cloned()
     }
 
-    /// Whether the user names `tab`: a scratch tab is named after its
-    /// connection and a table tab after its table.
+    /// Whether the user names `tab`: a table tab is named after its table.
     pub(crate) fn can_rename(&self, tab: &Entity<QueryTab>, cx: &App) -> bool {
-        !self.is_scratch_tab(tab) && !tab.read(cx).is_table_tab()
+        !tab.read(cx).is_table_tab()
     }
 
     /// Whether the tab in front can be renamed: any terminal, else the query
@@ -2256,10 +2227,6 @@ impl Workspace {
     /// As the last tab of a session with an open transaction it asks first
     /// (`GuardReason::LeaveSession`); Cancel keeps it there.
     pub fn move_tab(&mut self, tab: &Entity<QueryTab>, to: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        // A scratch tab belongs to its connection.
-        if self.is_scratch_tab(tab) {
-            return;
-        }
         if tab.read(cx).connection(cx) != Some(to)
             && let Some(key) = files::leaving_ends_transaction(tab, cx)
         {
@@ -2340,7 +2307,7 @@ impl Workspace {
         // Cancel), as closing it alone does; before them, each whose save
         // fails, one at a time.
         let mut others = self.conns.locate(tab).and_then(|(connection, _)| self.conns.get(connection)).map(|c| c.strip()).unwrap_or_default();
-        others.retain(|q| q != tab && !self.is_scratch_tab(q));
+        others.retain(|q| q != tab);
         for other in others {
             let Some(reason) = other.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
             self.conns.show_query(&other);
@@ -2360,7 +2327,7 @@ impl Workspace {
             .map(|c| c.strip())
             .unwrap_or_default()
             .into_iter()
-            .filter(|q| q != tab && !self.is_scratch_tab(q) && scripts::needs_close_prompt(q, cx))
+            .filter(|q| q != tab && scripts::needs_close_prompt(q, cx))
             .collect();
         self.close_others_after_unsaved(tab.clone(), unsaved, window, cx);
     }

@@ -8,8 +8,8 @@
 //! layout.
 //!
 //! Each connection also keeps its panels as they stood: one opened for the
-//! first time (or with nothing but its scratch tab kept) gets its scratch tab
-//! beside Database; any other comes back as it was left, when switched to,
+//! first time (or with no tab kept) gets an empty query tab beside
+//! Database; any other comes back as it was left, when switched to,
 //! opened again or restored at launch, and that stands as the user's own
 //! choice on the tab in front. The Connections view is no connection's: the
 //! last other view is what is kept. Arriving at a connection is not work in
@@ -134,7 +134,7 @@ impl<T: Copy + PartialEq> Following<T> {
     }
 
     /// `front` is in front with nobody's work there yet (a fresh
-    /// connection's scratch tab): the next work in it is a change.
+    /// connection's first tab): the next work in it is a change.
     pub fn settle(&mut self, front: T) {
         self.at = Some((None, front));
     }
@@ -442,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_scratch_tab_is_followed_by_the_first_work_in_it() {
+    fn a_fresh_tab_is_followed_by_the_first_work_in_it() {
         let mut f = Following::default();
         f.settle(1);
         assert!(!f.is_elsewhere(1), "coming back to it is no action");

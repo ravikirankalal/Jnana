@@ -258,8 +258,8 @@ fn the_close_button_of_a_tab_behind_covers_no_title_and_moves_nothing(cx: &mut T
     ui.settle_connection(cx);
     resize(&ui, cx, 1440.);
     let id = profile().id;
-    let scratch = ui.front(cx);
-    let handle = |ui: &Ui, cx: &mut TestAppContext, intent: Intent| {
+    let first = ui.front(cx);
+    let handle =|ui: &Ui, cx: &mut TestAppContext, intent: Intent| {
         ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx)));
     };
     ui.press(cx, "secondary-t");
@@ -273,7 +273,7 @@ fn the_close_button_of_a_tab_behind_covers_no_title_and_moves_nothing(cx: &mut T
     handle(&ui, cx, Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() });
     handle(&ui, cx, Intent::EditSchema { connection: id, schema: "public".into(), name: "items".into(), column: None });
     ui.press(cx, "ctrl-`");
-    handle(&ui, cx, Intent::GoToTab(TabTarget::Tab(scratch.entity_id())));
+    handle(&ui, cx, Intent::GoToTab(TabTarget::Tab(first.entity_id())));
     settle(&ui, cx);
 
     let (terminal, schema, edit) = ui.workspace.read_with(cx, |ws, cx| {
@@ -319,7 +319,7 @@ fn a_title_does_not_jump_when_its_tab_comes_to_the_front(cx: &mut TestAppContext
     let ui = boot(cx);
     ui.settle_connection(cx);
     resize(&ui, cx, 1440.);
-    let scratch = ui.front(cx);
+    let first = ui.front(cx);
     ui.press(cx, "secondary-t");
     let query = ui.front(cx);
     settle(&ui, cx);
@@ -331,7 +331,7 @@ fn a_title_does_not_jump_when_its_tab_comes_to_the_front(cx: &mut TestAppContext
     };
     let in_front = inset(&ui, cx);
     ui.act(cx, |window, cx| {
-        ui.workspace.update(cx, |ws, cx| ws.handle_intent(&Intent::GoToTab(TabTarget::Tab(scratch.entity_id())), window, cx))
+        ui.workspace.update(cx, |ws, cx| ws.handle_intent(&Intent::GoToTab(TabTarget::Tab(first.entity_id())), window, cx))
     });
     settle(&ui, cx);
     assert_eq!(inset(&ui, cx), in_front);

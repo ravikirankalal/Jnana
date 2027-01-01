@@ -403,7 +403,6 @@ mod shots {
             );
             cx.allow_parking();
             let scripts = dir.join("Jnana");
-            let scratch = dir.join("scratch");
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 jnana::init(cx);
@@ -416,7 +415,6 @@ mod shots {
                     s.set_save_new_mode(jnana_scripts::SaveNewMode::JnanaFolder, cx);
                     s.set_root(Some(scripts), cx);
                 });
-                jnana::scratch::set_dir(scratch, cx);
                 // A window takes the sidebar's width when it opens.
                 if let Some(width) = sidebar {
                     jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(px(width)));

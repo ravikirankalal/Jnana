@@ -167,7 +167,6 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("TabDropMark::between_rows", &[]),
     ("TabDropMark::target", &[]),
     ("TabDropMark::gap", &[]),
-    ("TabDropMark::refused", &[]),
     ("TabDropMark::edge_scroll", &[]),
     ("SegmentedChoice::new", &["option", "icon_option", "marked_option", "fill", "in_row"]),
     // Board "app-update": the card that offers an action, and the command to

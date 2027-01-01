@@ -31,8 +31,7 @@ pub(crate) struct TabSpec {
 
 /// What the row has to work with.
 pub(crate) struct Limits {
-    /// The strip's width for tabs (without the pinned scratch tab and the
-    /// "+ ▾" buttons).
+    /// The strip's width for tabs (without the "+ ▾" buttons).
     pub room: Pixels,
     /// No tab behind the front one shrinks below this width.
     pub min_tab: Pixels,
