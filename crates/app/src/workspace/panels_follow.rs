@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn a_connection_comes_back_as_left_and_the_agent_page_only_with_an_agent() {
-        assert_eq!(fresh(false), SavedPanels { view: SidebarView::Database, sidebar: true, details: false });
+        assert_eq!(fresh(false), SavedPanels { view: SidebarView::Database, sidebar: true, details: false, chosen: false });
         let left = SavedPanels { view: SidebarView::Scripts, sidebar: false, details: true, chosen: false };
         assert_eq!(comes_back(left, false), left);
         let agent = SavedPanels { view: SidebarView::Agent, ..left };

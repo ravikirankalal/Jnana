@@ -1458,9 +1458,12 @@ impl Workspace {
             self.keep_view(front, cx);
         }
         self.sidebar_view = view;
+        // With no connection open the layout keeps the choice, else the
+        // connection's own state does.
+        let alone = self.conns.active_id().is_none();
+        PaneLayout::update(cx, |layout| layout.set_agent_page(alone && view == SidebarView::Agent));
         // The user's own choice; the Connections panel is no connection's.
         if view != SidebarView::Connections {
-            PaneLayout::update(cx, |layout| layout.set_agent_page(view == SidebarView::Agent));
             if let Some(c) = self.conns.active_id() {
                 match view {
                     SidebarView::Agent => self.agent_chosen.insert(c),

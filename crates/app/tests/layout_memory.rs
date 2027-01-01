@@ -57,6 +57,8 @@ fn the_agent_page_opens_with_no_agent_and_no_connection(first: &mut TestAppConte
     let next = boot_bare(second, false);
     assert_eq!(on(&next, second), (SidebarView::Agent, true), "the choice comes back");
     next.look(second, |w, _| assert!(w.try_find("agent-empty").is_some() || w.try_find("agent-connect").is_some()));
+    next.click(second, "rail-connections");
+    second.update(|cx| assert!(!jnana_ui::PaneLayout::global(cx).is_agent_page(), "Connections was the last choice"));
 }
 
 /// Left with no connection open, Jnana starts on Connections even when the
