@@ -105,7 +105,10 @@ fn there(vcx: &mut VisualTestContext, id: &str) -> bool {
 
 fn said(vcx: &mut VisualTestContext, id: &str) -> String {
     let id = ElementId::Name(id.to_string().into());
-    vcx.update(|window, _| window.find(id).label().unwrap_or_default().to_string())
+    vcx.update(|window, _| {
+        let found = window.find(id);
+        found.label().or_else(|| found.value()).unwrap_or_default().to_string()
+    })
 }
 
 fn middle(vcx: &mut VisualTestContext, id: &str) -> Point<Pixels> {

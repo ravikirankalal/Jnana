@@ -152,7 +152,7 @@ fn a_cell_scrolled_out_of_its_rows_keeps_what_was_typed(cx: &mut TestAppContext)
 fn a_cell_scrolled_out_of_its_columns_keeps_what_was_typed(cx: &mut TestAppContext) {
     let (table, controls, mut vcx) = editing(cx);
     // Narrow enough that the last column pushes `name` right out.
-    vcx.simulate_resize(size(px(420.), px(420.)));
+    vcx.simulate_resize(size(px(400.), px(420.)));
     open(&controls, &mut vcx, 2, NAME);
     type_in(&mut vcx, "z");
     table.update(&mut vcx, |t, cx| t.scroll_to_col(NOTE, cx));

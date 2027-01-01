@@ -179,6 +179,13 @@ impl QueryTab {
             .on_action(cx.listener(|this, _: &jnana_ui::actions::FollowForeignKeyInNewTab, window, cx| this.follow_from_selection(true, window, cx)))
             .on_action(cx.listener(Self::on_copy_results))
             .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
+            // As in a query tab (`render`).
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::ShowWholeValue, window, cx| {
+                if let Some(table) = this.front_table() {
+                    table.update(cx, |t, cx| crate::grid::ResultsGrid::toggle_whole(t, window, cx));
+                }
+                cx.notify();
+            }))
             .child(
                 v_flex()
                     .key_context(TABLE_TAB_CONTEXT)

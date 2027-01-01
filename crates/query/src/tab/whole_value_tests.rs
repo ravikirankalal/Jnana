@@ -5,7 +5,7 @@
 //! Not here: typing into a cell itself (`long_cell_tests`, `edit_tests`), the
 //! panel's and the value's look (`jnana_ui::system`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::component::table::TableState;
@@ -134,6 +134,8 @@ fn a_long_value_is_typed_in_the_panel_and_closing_keeps_it(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn escape_in_the_panel_takes_the_typing_back_and_another_cell_keeps_it(cx: &mut TestAppContext) {
     let (table, controls, mut vcx) = editing(cx);
+    // Chosen, as a double click would: the panel reads it after Esc.
+    choose(&table, &mut vcx, 0, 3);
     open(&controls, &mut vcx, 0, 3);
     type_in(&mut vcx, "z");
     key(&mut vcx, "escape");
@@ -150,14 +152,15 @@ fn escape_in_the_panel_takes_the_typing_back_and_another_cell_keeps_it(cx: &mut 
 /// edited), its rows "1, `note`" and "2, two". Table columns after the row
 /// numbers (and the ticks): id, note.
 fn table_tab(cx: &mut TestAppContext, note: String, read_only: bool) -> (Entity<QueryTab>, Entity<ResultsControls>, VisualTestContext) {
-    table_tab_moving(cx, note, read_only, Default::default())
+    table_tab_moving(cx, Rc::new(RefCell::new(note)), read_only, Default::default())
 }
 
-/// [`table_tab`]; once `moved` is set, a run of the table query finds "2,
-/// two" under the key 7.
+/// [`table_tab`] over a server whose rows the test changes: `note` is read
+/// at each run of the table query, and once `moved` is set "2, two" is found
+/// under the key 7.
 fn table_tab_moving(
     cx: &mut TestAppContext,
-    note: String,
+    note: Rc<RefCell<String>>,
     read_only: bool,
     moved: Rc<Cell<bool>>,
 ) -> (Entity<QueryTab>, Entity<ResultsControls>, VisualTestContext) {
@@ -173,6 +176,7 @@ fn table_tab_moving(
                     let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
                     tab.simulate(std::rc::Rc::new(move |script: &str, _, _| {
                         let second = if moved.get() { "7" } else { "2" };
+                        let note = note.borrow();
                         let data: &[&[Option<&str>]] = &[&[Some("1"), Some(note.as_str())], &[Some(second), Some("two")]];
                         Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("note", "text")], data, false)))
                     }));
@@ -246,9 +250,13 @@ fn breaks_tabs_and_trailing_blanks_left_alone_make_no_change(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn a_rerun_while_typing_keeps_the_text_and_the_panel_on_its_row(cx: &mut TestAppContext) {
     let note = "n".repeat(100);
-    let (tab, controls, mut vcx) = table_tab(cx, note.clone(), false);
+    let server = Rc::new(RefCell::new(note.clone()));
+    let (tab, controls, mut vcx) = table_tab_moving(cx, server.clone(), false, Default::default());
     open(&controls, &mut vcx, 0, 3);
     type_in(&mut vcx, "z");
+    // The change runs when the typing is kept: the rows read again, in its
+    // transaction, hold it.
+    *server.borrow_mut() = format!("{note}z");
     run_again(&tab, &mut vcx);
     assert_eq!(changes(&controls, &mut vcx), [format!("0 note={note}z")]);
     assert_eq!(context(&mut vcx).as_deref(), Some("text · 101 characters"));
@@ -262,6 +270,18 @@ fn commit_while_typing_keeps_the_text_and_the_panel(cx: &mut TestAppContext) {
     click(&mut vcx, "edit-commit");
     assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new(), "committed");
     assert_eq!(context(&mut vcx).as_deref(), Some("text · 101 characters"));
+}
+
+/// A table tab answers the key too, edited or not.
+#[gpui_kit::test]
+fn shift_enter_opens_and_closes_the_panel_in_a_table_tab(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), true);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 2);
+    key(&mut vcx, "shift-enter");
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 100 characters"));
+    key(&mut vcx, "shift-enter");
+    assert_eq!(context(&mut vcx), None);
 }
 
 #[gpui_kit::test]
@@ -286,7 +306,8 @@ fn a_read_only_table_says_so_under_the_value(cx: &mut TestAppContext) {
     key(&mut vcx, "shift-enter");
     let note = vcx.update(|window, cx| {
         window.render_frame(cx);
-        window.find("whole-value-value-note").label().unwrap_or_default().to_string()
+        let said = window.find("whole-value-value-note");
+        said.label().or_else(|| said.value()).unwrap_or_default().to_string()
     });
     assert!(note.contains("read-only"), "{note}");
 }
@@ -296,7 +317,7 @@ fn a_read_only_table_says_so_under_the_value(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_rerun_without_the_row_chooses_nothing(cx: &mut TestAppContext) {
     let moved = Rc::new(Cell::new(false));
-    let (tab, _controls, mut vcx) = table_tab_moving(cx, "n".repeat(100), false, moved.clone());
+    let (tab, _controls, mut vcx) = table_tab_moving(cx, Rc::new(RefCell::new("n".repeat(100))), false, moved.clone());
     let table = grid(&tab, &mut vcx);
     choose(&table, &mut vcx, 1, 3);
     key(&mut vcx, "shift-enter");

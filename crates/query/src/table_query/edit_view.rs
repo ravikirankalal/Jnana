@@ -182,8 +182,18 @@ impl ResultsControls {
     fn render_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.table.as_ref()?.target.display();
         let me = cx.entity().downgrade();
-        let counts = self.edits.journal.counts();
-        let act = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+        // A first change still being typed in the panel, which can last: the
+        // bar has Commit and Roll back already (both take what is typed).
+        let typing_first = self.edits.journal.is_empty()
+            && self.grid().is_some_and(|g| {
+                let grid = g.read(cx).delegate();
+                grid.typing_in_panel() && grid.typing(cx).is_some_and(|cell| cell.changed)
+            });
+        let mut counts = self.edits.journal.counts();
+        if typing_first {
+            counts.edits = 1;
+        }
+        let act =|act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let me = me.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| _ = me.update(cx, |this, cx| act(this, window, cx))
         };
@@ -210,7 +220,7 @@ impl ResultsControls {
             if self.edits.txn.is_some() {
                 strip = strip.on_rollback(act(|this, _, cx| this.roll_back_edits(cx)));
             }
-        } else if !self.edits.journal.is_empty() {
+        } else if typing_first || !self.edits.journal.is_empty() {
             strip = strip
                 .changes(counts.edits, counts.inserts, counts.deletes)
                 .on_commit(act(|this, _, cx| this.commit_edits(cx)))
