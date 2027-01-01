@@ -91,7 +91,7 @@ pub enum Step {
     /// The terminal performs it; text it reads goes back through
     /// [`Console::parse_script`] (Execute) or into the prompt (LoadStatement).
     File(FileOp),
-    /// `\e`, `EDIT`, `edit`: open this statement in the connection's scratch tab.
+    /// `\e`, `EDIT`, `edit`: open this statement in a query tab on the connection.
     Edit { text: String },
     /// psql: text typed before a meta-command stays in the query buffer;
     /// put it back in the prompt.
@@ -348,7 +348,7 @@ impl Console {
     pub fn new(engine: Engine) -> Self {
         let mut vars = BTreeMap::new();
         if engine == Engine::Oracle {
-            vars.insert("_EDITOR".to_string(), "scratch".to_string());
+            vars.insert("_EDITOR".to_string(), "query tab".to_string());
         }
         Self {
             engine,

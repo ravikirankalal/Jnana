@@ -111,8 +111,8 @@ pub enum TerminalEvent {
     RunningChanged,
     /// The transaction, session or connection changed (header, pool strip).
     StateChanged,
-    /// `\e`, `EDIT`: open the statement in the connection's scratch tab.
-    EditInScratch { connection: Uuid, text: String },
+    /// `\e`, `EDIT`: open the statement in a new query tab on the connection.
+    EditInQueryTab { connection: Uuid, text: String },
     /// A file a block links was clicked.
     OpenFile(PathBuf),
     /// `\q`, `quit`, `EXIT`: close this tab (asking first with a

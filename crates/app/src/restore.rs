@@ -649,27 +649,51 @@ pub fn save_file(file: &SessionFile, cx: &App) -> bool {
 }
 
 /// Untitled query tabs' text, kept while their connection is closed (14l):
-/// `<data folder>/drafts/<connection id>/`, beside the scratch files.
+/// `<data folder>/drafts/<connection id>/`.
 pub mod drafts {
     use std::path::PathBuf;
 
-    use gpui_kit::App;
+    use gpui_kit::{App, Global};
+    use jnana_ui::AppPrefs;
     use uuid::Uuid;
 
+    /// A test's own drafts folder.
+    struct Root(PathBuf);
+
+    impl Global for Root {}
+
+    /// Headless tests: keeps the drafts in `root` instead.
+    #[doc(hidden)]
+    pub fn set_root(root: PathBuf, cx: &mut App) {
+        cx.set_global(Root(root));
+    }
+
     pub fn dir(connection: Uuid, cx: &App) -> PathBuf {
-        crate::scratch::dir(cx).with_file_name("drafts").join(connection.to_string())
+        root(cx).join(connection.to_string())
     }
 
     /// Writes `text` as a new draft of `connection`; `name`, the one the
     /// user gave its tab, goes in a file beside it (`<draft>.name`), which
     /// an older Jnana leaves alone.
     pub fn write(connection: Uuid, text: &str, name: Option<&str>, cx: &App) -> std::io::Result<PathBuf> {
-        let dir = dir(connection, cx);
-        std::fs::create_dir_all(&dir)?;
+        write_in(&dir(connection, cx), text, name, None)
+    }
+
+    /// [`write`] into a connection's drafts folder `dir`, with the tab's
+    /// `number` ([`set_number`]), from any thread. A draft that can't be
+    /// written whole leaves nothing behind.
+    pub fn write_in(dir: &std::path::Path, text: &str, name: Option<&str>, number: Option<usize>) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
         let path = dir.join(format!("{}.sql", Uuid::new_v4()));
-        std::fs::write(&path, text)?;
-        if let Some(name) = name {
-            std::fs::write(path.with_extension("name"), name)?;
+        let written = std::fs::write(&path, text)
+            .and_then(|()| name.map_or(Ok(()), |name| std::fs::write(path.with_extension("name"), name)))
+            .and_then(|()| number.map_or(Ok(()), |number| set_number(&path, number)));
+        if let Err(e) = written {
+            // Made just now, and half written.
+            for part in [path.clone(), path.with_extension("name"), path.with_extension("number")] {
+                let _ = std::fs::remove_file(part);
+            }
+            return Err(e);
         }
         Ok(path)
     }
@@ -692,7 +716,10 @@ pub mod drafts {
 
     /// The folder every connection's drafts folder is in.
     fn root(cx: &App) -> PathBuf {
-        crate::scratch::dir(cx).with_file_name("drafts")
+        if let Some(own) = cx.try_global::<Root>() {
+            return own.0.clone();
+        }
+        AppPrefs::global(cx).store().map(|s| s.dir().to_path_buf()).unwrap_or_else(|| std::env::temp_dir().join("jnana")).join("drafts")
     }
 
     /// Whether `path` is a draft Jnana may remove: an absolute `.sql` file

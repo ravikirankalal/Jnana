@@ -258,7 +258,7 @@ fn a_draft_that_cannot_be_written_keeps_the_connection_open_and_says_so(cx: &mut
     let base = config_dir().join(format!("nodrafts-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&base).unwrap();
     std::fs::write(base.join("drafts"), "in the way").unwrap();
-    ui.act(cx, |_, cx| jnana::scratch::set_dir(base.join("scratch"), cx));
+    ui.act(cx, |_, cx| jnana::restore::drafts::set_root(base.join("drafts"), cx));
     ask(&ui, cx, id);
     assert!(is_open(&ui, cx, id), "still open");
     assert!(texts(&ui, cx).iter().any(|t| t == &text));

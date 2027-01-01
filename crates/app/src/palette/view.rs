@@ -111,7 +111,6 @@ fn kind_word(item: &Item) -> &'static str {
         (Kind::Conn, _) => "Connection",
         (Kind::Query, _) => "Query",
         (Kind::File, _) => "File",
-        (Kind::Scratch, _) => "Scratch file",
         (Kind::Action, _) => "Action",
     }
 }
@@ -1293,11 +1292,11 @@ fn sql_box(lines: gpui_kit::Div, scroll: &ScrollHandle, theme: &gpui_kit::compon
 
 /// Whether `item`'s preview text is SQL, to show in the editor's colours:
 /// query tabs (table tabs too: their editor holds the table's script),
-/// scratch files and `.sql` files. Recent queries have their own path.
+/// and `.sql` files. Recent queries have their own path.
 fn previews_sql(item: &Item) -> bool {
     match &item.target {
         Target::Tab { .. } => item.kind == Kind::QueryTab,
-        Target::File { path, .. } => item.kind == Kind::Scratch || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql")),
+        Target::File { path, .. } => path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql")),
         _ => false,
     }
 }
@@ -1370,7 +1369,7 @@ mod tests {
     }
 
     #[test]
-    fn sql_previews_are_tabs_scratch_and_sql_files() {
+    fn sql_previews_are_tabs_and_sql_files() {
         use crate::palette::index::tests::item;
         let connection = Uuid::nil();
         let with = |kind: Kind, target: Target| {
@@ -1382,7 +1381,6 @@ mod tests {
         assert!(previews_sql(&with(Kind::File, file("a.sql"))));
         assert!(previews_sql(&with(Kind::File, file("A.SQL"))), "any case");
         assert!(!previews_sql(&with(Kind::File, file("notes.txt"))), "other files stay plain");
-        assert!(previews_sql(&with(Kind::Scratch, file("shop"))), "scratch, whatever its name");
         let tab = || Target::Tab { id: EntityId::from(1u64), connection };
         assert!(previews_sql(&with(Kind::QueryTab, tab())), "query and table tabs");
         assert!(!previews_sql(&with(Kind::ConnTab, tab())), "a connection tab has no SQL");

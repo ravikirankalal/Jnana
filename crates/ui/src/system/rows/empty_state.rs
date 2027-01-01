@@ -27,6 +27,7 @@ pub struct EmptyState {
     description: Option<SharedString>,
     rich: Option<AnyElement>,
     action: Option<(SharedString, SharedString, OnClick)>,
+    other: Option<(SharedString, SharedString, OnClick)>,
     inline: bool,
 }
 
@@ -34,7 +35,7 @@ impl EmptyState {
     /// `id` is unique per state (a list may show several inline ones); its
     /// words derive theirs from it.
     pub fn new(id: impl Into<SharedString>, icon: AppIcon, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon, tone: Tone::Muted, title: title.into(), description: None, rich: None, action: None, inline: false }
+        Self { id: id.into(), icon, tone: Tone::Muted, title: title.into(), description: None, rich: None, action: None, other: None, inline: false }
     }
 
     /// What the icon says: muted by default (nothing here), success for a
@@ -61,6 +62,13 @@ impl EmptyState {
     /// The one thing to do about it ("Show all"): an outline button.
     pub fn action(mut self, id: impl Into<SharedString>, label: impl Into<SharedString>, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.action = Some((id.into(), label.into(), Rc::new(handler)));
+        self
+    }
+
+    /// Another way on, after the first, where there are truly two (no tab
+    /// open: a query or a terminal; board "tabs-from-panel").
+    pub fn other_action(mut self, id: impl Into<SharedString>, label: impl Into<SharedString>, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.other = Some((id.into(), label.into(), Rc::new(handler)));
         self
     }
 
@@ -95,7 +103,7 @@ impl RenderOnce for EmptyState {
                 .py_2()
                 .child(Icon::new(self.icon).small().text_color(icon_colour))
                 .child(v_flex().flex_1().min_w_0().gap_0p5().child(title).children(description))
-                .children(self.action.map(action_button))
+                .children(self.action.into_iter().chain(self.other).map(action_button))
                 .into_any_element();
         }
         let header = EmptyHeader::new()
@@ -106,9 +114,13 @@ impl RenderOnce for EmptyState {
             None => header,
         };
         let empty = Empty::new().header(header);
-        let empty: AnyElement = match self.action {
-            Some(action) => empty.content(EmptyContent::new().child(action_button(action))).into_any_element(),
-            None => empty.into_any_element(),
+        let empty: AnyElement = match (self.action, self.other) {
+            (None, None) => empty.into_any_element(),
+            (Some(action), None) => empty.content(EmptyContent::new().child(action_button(action))).into_any_element(),
+            (action, other) => {
+                let both = h_flex().gap_2().children(action.into_iter().chain(other).map(action_button));
+                empty.content(EmptyContent::new().child(both)).into_any_element()
+            }
         };
         empty
     }
@@ -142,6 +154,27 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("show-all", cx));
         assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn two_ways_on_stand_side_by_side_and_each_acts(cx: &mut TestAppContext) {
+        let gone = Rc::new(Cell::new(""));
+        let seen = gone.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let (query, terminal) = (seen.clone(), seen.clone());
+            EmptyState::new("empty", AppIcon::Query, "No tabs open")
+                .action("new-query", "New query tab", move |_, _, _| query.set("query"))
+                .other_action("new-terminal", "New terminal", move |_, _, _| terminal.set("terminal"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (first, other) = (window.find("new-query").bounds(), window.find("new-terminal").bounds());
+            assert!(first.right() <= other.left() && first.top() == other.top(), "{first:?} then {other:?}");
+        });
+        harness::act(cx, window, |window, cx| window.click("new-terminal", cx));
+        assert_eq!(gone.get(), "terminal");
+        harness::act(cx, window, |window, cx| window.click("new-query", cx));
+        assert_eq!(gone.get(), "query");
     }
 
     #[gpui_kit::test]

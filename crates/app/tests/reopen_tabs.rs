@@ -42,17 +42,14 @@ fn terminals(ui: &Ui, cx: &mut TestAppContext) -> Vec<Entity<TerminalTab>> {
     ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs())
 }
 
-/// What each query tab is, in strip order: "scratch", "table <name>",
+/// What each query tab is, in strip order: "table <name>",
 /// "untitled <text>" or "file".
 fn kinds(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
     let tabs = ui.tabs(cx);
     tabs.iter()
         .map(|t| {
-            let scratch = ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(t));
             t.read_with(cx, |q: &QueryTab, cx| {
-                if scratch {
-                    "scratch".to_string()
-                } else if let Some(target) = q.table_target() {
+                if let Some(target) = q.table_target() {
                     format!("table {}", target.name())
                 } else if q.file_path().is_none() {
                     format!("untitled {}", q.sql(cx))
@@ -64,11 +61,13 @@ fn kinds(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
         .collect()
 }
 
-/// The test connection with one tab of each kind: its scratch tab, a table
-/// tab, an untitled tab with text and a terminal an agent worked in, with
-/// the table tab in front.
+/// The test connection with one tab of each kind: a table tab, an untitled
+/// tab with text and a terminal an agent worked in, with the table tab in
+/// front.
 fn every_kind(ui: &Ui, cx: &mut TestAppContext) -> Entity<QueryTab> {
     let id = profile().id;
+    // The blank tab the connection opened with.
+    ui.press(cx, "secondary-w");
     let table = ui.open_table(cx, "public", "orders");
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, DRAFT.into(), window, cx)));
     ui.press(cx, "ctrl-`");
@@ -89,7 +88,7 @@ fn closing_and_reopening_brings_back_every_tab_in_order_with_the_front_one_in_fr
     let id = profile().id;
     every_kind(&ui, cx);
     let before = kinds(&ui, cx);
-    assert_eq!(before, vec!["scratch".to_string(), "table orders".into(), format!("untitled {DRAFT}")]);
+    assert_eq!(before, vec!["table orders".to_string(), format!("untitled {DRAFT}")]);
 
     close(&ui, cx, id);
     assert!(!is_open(&ui, cx, id), "closed");
@@ -157,7 +156,7 @@ fn with_the_preference_off_only_what_was_typed_comes_back(cx: &mut TestAppContex
     every_kind(&ui, cx);
     close(&ui, cx, id);
     reopen(&ui, cx, id);
-    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string(), format!("untitled {DRAFT}")], "the untitled text, no table");
+    assert_eq!(kinds(&ui, cx), vec![format!("untitled {DRAFT}")], "the untitled text, no table");
     assert!(terminals(&ui, cx).is_empty(), "nothing was typed at its prompt");
     cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = true));
 }
@@ -172,7 +171,7 @@ fn turning_the_preference_off_forgets_what_was_remembered(cx: &mut TestAppContex
     cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = false));
     reopen(&ui, cx, id);
     assert!(!remembers(&ui, cx, id), "let go");
-    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string(), format!("untitled {DRAFT}")]);
+    assert_eq!(kinds(&ui, cx), vec![format!("untitled {DRAFT}")]);
     cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = true));
 }
 

@@ -182,7 +182,7 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
             commands.push(commands::new_table_in(&schema));
         }
     }
-    // Not offered for a tab that can't be renamed (scratch, table).
+    // Not offered for a tab that can't be renamed (a table tab).
     if workspace.upgrade().is_some_and(|ws| !ws.read(cx).front_can_rename(cx)) {
         commands.retain(|c| c.id != "rename-tab");
     }

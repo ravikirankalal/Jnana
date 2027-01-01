@@ -1039,7 +1039,7 @@ const HELP: &str = r#"Commands in Jnana's terminal (SQL*Plus and SQLcl):
  SPOOL file | OFF       write output to a file
  GET file, SAVE file    read a statement into the prompt, write the buffer
  LOAD table file.csv    load a CSV file into a table (SQLcl)
- EDIT                   open the buffer in the scratch tab
+ EDIT                   open the buffer in a query tab
  EXIT, QUIT             close this terminal tab
 
 Jnana's terminal runs SQL only: HOST, ! and $ are refused."#;

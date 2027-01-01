@@ -2,8 +2,7 @@
 //!
 //! **Where a run came from.** The db layer records every user run by
 //! itself; the tab only says where it ran from ([`RunSource`]): a file tab
-//! its file, the connection's scratch tab its scratch file, an unsaved
-//! query tab its title. Table queries, paging and the other reads Jnana
+//! its file, an unsaved query tab its title. Table queries, paging and the other reads Jnana
 //! makes go through the unrecorded paths and say nothing.
 //!
 //! Result history — the tab, the comparison, the kept result sets — was
@@ -24,11 +23,9 @@ use jnana_ui::actions::{ExplainStatement, RunStatement};
 
 use super::{OpenMenu, QueryTab};
 
-/// Where a run of a tab comes from: its file (a scratch tab's file is a
-/// scratch file), else the tab, by its title.
-pub(crate) fn run_source_of(file: Option<&Path>, scratch: bool, title: &str) -> RunSource {
+/// Where a run of a tab comes from: its file, else the tab, by its title.
+pub(crate) fn run_source_of(file: Option<&Path>, title: &str) -> RunSource {
     match file {
-        Some(path) if scratch => RunSource::Scratch(path.to_path_buf()),
         Some(path) => RunSource::File(path.to_path_buf()),
         None => RunSource::QueryTab { title: title.to_string() },
     }
@@ -96,7 +93,7 @@ impl QueryTab {
 
     /// Where this tab's runs come from, for History.
     pub fn run_source(&self) -> RunSource {
-        run_source_of(self.file_path(), self.scratch, &self.title)
+        run_source_of(self.file_path(), &self.title)
     }
 
     /// The next run this tab starts (run_statement, run_script, a numbered
@@ -179,20 +176,12 @@ mod tests {
     #[test]
     fn a_file_tab_runs_from_its_file() {
         let path = PathBuf::from("/scripts/orders.sql");
-        assert_eq!(run_source_of(Some(&path), false, "orders.sql"), RunSource::File(path));
-    }
-
-    #[test]
-    fn the_scratch_tab_runs_from_its_scratch_file() {
-        let path = PathBuf::from("/data/scratch/shop.sql");
-        assert_eq!(run_source_of(Some(&path), true, "shop scratch"), RunSource::Scratch(path));
+        assert_eq!(run_source_of(Some(&path), "orders.sql"), RunSource::File(path));
     }
 
     #[test]
     fn an_unsaved_tab_runs_from_itself_by_title() {
-        assert_eq!(run_source_of(None, false, "Query 3"), RunSource::QueryTab { title: "Query 3".into() });
-        // A scratch tab whose file couldn't be made is still a tab.
-        assert_eq!(run_source_of(None, true, "Query 3"), RunSource::QueryTab { title: "Query 3".into() });
+        assert_eq!(run_source_of(None, "Query 3"), RunSource::QueryTab { title: "Query 3".into() });
     }
 
 }

@@ -97,12 +97,10 @@ cp site/styles.css site/page.js site/sitemap.xml site/site.webmanifest "$OUT/"
 cp site/googleca023bd6a2515819.html "$OUT/"
 
 cp brand/logo/jnana-lockup-horizontal.svg brand/logo/jnana-lockup-horizontal-dark.svg "$OUT/brand/"
-# The app's icon, the green tile; for a phone's home screen the one that fills
-# its square, since the phone rounds it itself.
-GREEN=brand/icons/variants/green
-cp brand/web/apple-touch-icon.png "$OUT/brand/"
-cp "$GREEN/jnana.svg" "$OUT/brand/icon.svg"
-for size in 32 256 512; do cp "$GREEN/png/jnana-$size.png" "$OUT/brand/icon-$size.png"; done
+# The app's icon: in a browser's tab the tile of the system's mode (the .ico, for
+# a browser that takes no SVG, is the light one); for a phone's home screen the
+# light one filling its square, since the phone rounds it itself.
+for icon in favicon.svg favicon.ico apple-touch-icon.png icon-192.png icon-512.png; do cp "brand/web/$icon" "$OUT/brand/"; done
 # What a shared link shows: the dark one holds on a light page and a dark one.
 cp brand/applications/social-preview-dark.png "$OUT/brand/social-preview.png"
 

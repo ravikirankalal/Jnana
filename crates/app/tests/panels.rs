@@ -176,13 +176,13 @@ fn close(ui: &Ui, cx: &mut TestAppContext, id: uuid::Uuid) {
 }
 
 #[gpui_kit::test]
-fn a_fresh_connection_opens_on_its_scratch_tab_beside_database(cx: &mut TestAppContext) {
+fn a_fresh_connection_opens_on_an_empty_tab_beside_database(cx: &mut TestAppContext) {
     let ui = boot_bare(cx, true);
     command(&ui, cx, ShellCommand::ToggleSidebar);
     open(&ui, cx, profile().id);
     assert_eq!(panels(&ui, cx), (SidebarView::Database, true, false));
-    let scratch = ui.front(cx);
-    assert!(ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(&scratch)));
+    let first = ui.front(cx);
+    assert_eq!(first.read_with(cx, |t, cx| t.sql(cx)), "");
     // Acting in it turns to Scripts.
     ui.type_text(cx, "select 1");
     assert_eq!(panels(&ui, cx).0, SidebarView::Scripts);
@@ -206,7 +206,7 @@ fn a_connection_comes_back_as_it_was_closed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_fresh_scratch_tab_waits_for_the_user_through_a_switch(cx: &mut TestAppContext) {
+fn a_fresh_tab_waits_for_the_user_through_a_switch(cx: &mut TestAppContext) {
     let ui = boot_bare(cx, true);
     let second = add_profile(cx, "panels-switch");
     open(&ui, cx, profile().id);
@@ -238,14 +238,14 @@ fn the_connections_panel_is_no_connections_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn nothing_kept_but_the_scratch_tab_or_reopening_off_opens_as_fresh(cx: &mut TestAppContext) {
+fn nothing_kept_but_a_blank_tab_or_reopening_off_opens_as_fresh(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     command(&ui, cx, ShellCommand::ShowScriptsView);
     command(&ui, cx, ShellCommand::ToggleSidebar);
     close(&ui, cx, id);
     open(&ui, cx, id);
-    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, false), "only the scratch tab was kept");
+    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, false), "only a blank tab was open");
 
     ui.open_table(cx, "public", "orders");
     command(&ui, cx, ShellCommand::ShowScriptsView);

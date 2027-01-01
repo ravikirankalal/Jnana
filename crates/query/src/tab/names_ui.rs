@@ -56,11 +56,10 @@ impl QueryTab {
         jnana_connections::StatementLog::global(cx).read(cx).history()
     }
 
-    /// Whether naming may write into this tab's text: query and scratch
-    /// tabs always; a .sql file only with Preferences › In .sql files too.
+    /// Whether naming may write into this tab's text: query tabs always; a .sql file only with Preferences › In .sql files too.
     /// Never a table tab's table query (it is not in the editor).
     fn names_allowed(&self, cx: &App) -> bool {
-        let user_file = self.file.is_some() && !self.scratch && !self.needs_name();
+        let user_file = self.file.is_some() && !self.needs_name();
         !user_file || AppPrefs::global(cx).prefs().names.in_files
     }
 
@@ -404,10 +403,10 @@ impl QueryTab {
     }
 
     /// The last part of the location row for this tab: the query's name in
-    /// a query or scratch tab (board Main); `None` for a file (the row shows
-    /// its file name) or a table tab.
+    /// a query tab (board Main); `None` for a file (the row shows its file
+    /// name) or a table tab.
     pub fn location_name(&self) -> Option<SharedString> {
-        if self.table.is_some() || (self.file.is_some() && !self.needs_name() && !self.scratch) {
+        if self.table.is_some() || (self.file.is_some() && !self.needs_name()) {
             return None;
         }
         self.query_name()
@@ -416,8 +415,7 @@ impl QueryTab {
     /// The tab's title from its query's name: a query tab (no file of the
     /// user's) with exactly one statement, named (board Main).
     pub(super) fn title_from_name(&self) -> Option<SharedString> {
-        // A scratch tab is a file, but not one the user named.
-        let user_file = self.file.is_some() && !self.needs_name() && !self.scratch;
+        let user_file = self.file.is_some() && !self.needs_name();
         if user_file || self.statements.len() != 1 {
             return None;
         }

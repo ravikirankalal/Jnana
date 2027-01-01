@@ -49,7 +49,7 @@ fn commands(engine: Engine) -> &'static [(&'static str, &'static str)] {
             ("\\ir", "run a file, relative"),
             ("\\o", "output to a file"),
             ("\\w", "write the statement"),
-            ("\\e", "edit in the scratch tab"),
+            ("\\e", "edit in a query tab"),
             ("\\copy", "copy data to or from a file"),
             ("\\set", "set a variable"),
             ("\\echo", "print text"),
@@ -83,7 +83,7 @@ fn commands(engine: Engine) -> &'static [(&'static str, &'static str)] {
             ("START", "run a file"),
             ("GET", "load a file"),
             ("SAVE", "write the statement"),
-            ("EDIT", "edit in the scratch tab"),
+            ("EDIT", "edit in a query tab"),
             ("WHENEVER SQLERROR", "on error"),
         ],
     }

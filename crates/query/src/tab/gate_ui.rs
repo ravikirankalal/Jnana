@@ -93,7 +93,7 @@ impl QueryTab {
     pub(super) fn run_request(&self, cx: &App) -> RunRequest {
         // Only the connection the tab holds: a transaction on any other is
         // another tab's.
-        // History remembers where the run came from (file, scratch file or
+        // History remembers where the run came from (file or
         // tab), so a recent query can open there again.
         let base = self.source_request();
         let Some(key) = self.session_key(cx) else { return base };

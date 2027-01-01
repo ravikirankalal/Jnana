@@ -64,7 +64,8 @@ impl ResultsControls {
         for read in [&out, &into] {
             match read {
                 Known::Failed(why) => said.failed = Some(why.clone()),
-                Known::NotAsked => said.failed = Some("Not connected: the keys weren’t read.".into()),
+                // A read that failed has said why; that stands.
+                Known::NotAsked => said.failed = said.failed.or_else(|| Some("Not connected: the keys weren’t read.".into())),
                 _ => {}
             }
         }
@@ -116,6 +117,11 @@ impl ResultsControls {
             k.want(connection, &schema, cx);
             k.want_all(connection, cx);
         });
+        self.show_follow_menu(row, new_tab, at, window, cx);
+    }
+
+    /// Shows the menu with what is held of the keys, reading nothing.
+    pub(super) fn show_follow_menu(&mut self, row: usize, new_tab: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity();
         let menu = cx.new(|cx| FollowMenu::new(&me, row, new_tab, cx));
         menu.read(cx).focus.clone().focus(window, cx);

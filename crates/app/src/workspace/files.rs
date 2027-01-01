@@ -59,11 +59,9 @@ impl Workspace {
         if ConnectionRegistry::global(cx).read(cx).profile(connection).is_none() {
             return;
         }
-        // A scratch file has one tab, its connection's scratch tab.
-        if let Some(owner) = crate::scratch::connection_of(path, cx) {
-            self.show_scratch(owner, window, cx);
-            return;
-        }
+        // A recent query or an agent may still name a scratch file: it is a
+        // script now.
+        let path = &crate::scratch_move::now(path);
         let existing = self.conns.get(connection).and_then(|c| {
             c.all().find(|q| scripts::tab_file(q, cx).as_deref() == Some(path)).cloned()
         });
@@ -101,6 +99,30 @@ impl Workspace {
         .detach();
     }
 
+    /// A query with no tab of its own (a recent one with no file, `\e` in a
+    /// terminal): a new query tab on its connection holding it, selected,
+    /// and run when `run`.
+    pub fn open_in_new_tab(&mut self, connection: Uuid, sql: &str, run: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if ConnectionRegistry::global(cx).read(cx).profile(connection).is_none() {
+            return;
+        }
+        self.leave_start_page(cx);
+        self.open_conn_tab(connection, window, cx);
+        self.bring_forward(connection, cx);
+        let tab = cx.new(|cx| QueryTab::new(Some(connection), sql.to_string(), false, window, cx));
+        self.add_tab(connection, tab.clone(), window, cx);
+        self.sync_open_tables(cx);
+        self.focus_front(window, cx);
+        self.persist_session(cx);
+        tab.update(cx, |t, cx| {
+            t.editor().clone().update(cx, |e, cx| e.set_selected_range(0..sql.len(), cx));
+            if run {
+                t.run_statement(window, cx);
+            }
+        });
+        cx.notify();
+    }
+
     /// Goes to a query where it lives (Phase 12, Activity's Open and Run
     /// it): the front tab, else another open tab on its connection, whose
     /// text holds it, brought forward with the statement selected; with no
@@ -134,16 +156,16 @@ impl Workspace {
                 });
                 cx.notify();
             }
-            // No tab holds it: the connection's scratch file takes it (as
-            // the palette does), under its `-- jnana:` name, with only the
-            // statement selected; it runs only for Run it.
+            // No tab holds it: a new query tab takes it (as the palette
+            // does), under its `-- jnana:` name, with only the statement
+            // selected; it runs only for Run it.
             None => {
                 let sql = sql.trim();
                 let text = match name.map(str::trim).filter(|n| !n.is_empty()) {
                     Some(name) => format!("{} {name}\n{sql}", jnana_db::names::PREFIX),
                     None => sql.to_string(),
                 };
-                self.open_in_scratch(connection, &text, false, window, cx);
+                self.open_in_new_tab(connection, &text, false, window, cx);
                 let Some(tab) = self.front_query().filter(|t| t.read(cx).connection(cx) == Some(connection)) else { return };
                 tab.update(cx, |t, cx| {
                     let editor = t.editor().clone();
@@ -454,10 +476,6 @@ impl Workspace {
 
     /// Closes a query tab; in Ask mode a never-saved tab asks first.
     pub(super) fn request_close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        // A scratch tab closes only with its connection: ⌘W does nothing.
-        if self.is_scratch_tab(tab) {
-            return;
-        }
         // A COMMIT under way on its session can't be taken back: that is
         // asked, with no Roll back.
         let key = tab.read(cx).session_key(cx);
@@ -628,8 +646,7 @@ impl Workspace {
     }
 
     /// A short note of the shell's in the status bar, where a save's
-    /// outcome shows, for a few seconds (phase 21: "The scratch tab stays
-    /// open." for ⌘W on the scratch tab).
+    /// outcome shows, for a few seconds.
     pub fn show_note(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
         // A failed save showing (its link to the tab, its error) comes back
         // once the note has had its few seconds, with its full time again.

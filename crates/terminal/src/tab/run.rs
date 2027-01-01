@@ -186,8 +186,8 @@ pub(super) async fn run_step(this: &WeakEntity<TerminalTab>, id: u64, q: Queued,
                 } else {
                     text
                 };
-                cx.emit(TerminalEvent::EditInScratch { connection: t.connection, text });
-                t.push_lines(id, vec![Line::muted(format!("Opened in the {name} scratch tab."))], Mark::Ok, cx);
+                cx.emit(TerminalEvent::EditInQueryTab { connection: t.connection, text });
+                t.push_lines(id, vec![Line::muted(format!("Opened in a new {name} query tab."))], Mark::Ok, cx);
             })
             .ok()?;
         }

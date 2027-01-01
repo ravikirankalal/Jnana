@@ -542,8 +542,8 @@ impl Workspace {
 
     fn on_terminal_event(&mut self, tab: &Entity<TerminalTab>, event: &TerminalEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            // Decision 6: only `\e` and EDIT put a statement in the scratch tab.
-            TerminalEvent::EditInScratch { connection, text } => self.open_in_scratch(*connection, text, false, window, cx),
+            // Decision 6: only `\e` and EDIT put a statement in a query tab.
+            TerminalEvent::EditInQueryTab { connection, text } => self.open_in_new_tab(*connection, text, false, window, cx),
             TerminalEvent::OpenFile(path) => {
                 let sql = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql"));
                 let connection = tab.read(cx).connection();

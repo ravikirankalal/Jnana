@@ -1,7 +1,7 @@
 //! Rearranging the bar's tabs by dragging (board tabs-reorder, option B): the
 //! value a dragged tab carries and its ghost, what the strip shows while one
-//! is over it (a gap where the tab will land, the refusal on the pinned
-//! scratch tab, the hint on an edge that scrolls) and the drop.
+//! is over it (a gap where the tab will land, the hint on an edge that
+//! scrolls) and the drop.
 //!
 //! Not here: the order itself, the move and where a drop lands
 //! (bar_order.rs: `move_bar_tab`, `drop_place`, `gap_before`), the strip's
@@ -74,10 +74,8 @@ pub(super) struct TabDrag {
     pub(super) from: usize,
     title: SharedString,
     /// The place it would land at (`drop_place`); `None`: nowhere (outside
-    /// the strip, or on the scratch tab).
+    /// the strip).
     pub(super) to: Option<usize>,
-    /// The pointer is on the pinned scratch tab, which takes no drop.
-    pub(super) refused: bool,
     /// The strip is scrolling toward this edge.
     edge: Option<StripSide>,
     /// The dragged tab's width: the gap's.
@@ -133,39 +131,34 @@ impl Workspace {
                 next.id = Some(dragged.id);
                 next.from = from;
                 next.title = dragged.title.clone();
-                let scratch = self.conns.get(connection).is_some_and(|c| c.scratch.is_some());
-                if scratch && pos.x < view.left() {
-                    next.refused = true;
-                } else {
-                    let dx = scroll.offset().x.clamp(-scroll.max_offset().x, px(0.));
-                    // Tabs from the gap on are laid out one gap further
-                    // right than they stand without it: counted back, so
-                    // opening the gap does not move where the pointer is.
-                    let shift = self.tab_drag.width;
-                    let open = (self.tab_drag.id == next.id)
-                        .then(|| self.tab_drag.to.and_then(|to| gap_before(from, to, bar.len())))
-                        .flatten();
-                    let mut mids = Vec::with_capacity(bar.len());
-                    for ix in 0..bar.len() {
-                        let Some(tab) = scroll.bounds_for_item(ix) else { break };
-                        let back = if matches!(open, Some(Some(k)) if ix >= k) { shift } else { 0. };
-                        mids.push((tab.left() + dx + tab.size.width / 2.).as_f32() - back);
-                    }
-                    if mids.len() == bar.len() {
-                        next.to = Some(drop_place(&mids, pos.x.as_f32(), from));
-                        next.width = scroll.bounds_for_item(from).map(|b| b.size.width.as_f32()).unwrap_or(0.);
-                    }
-                    // Near an edge with more tabs beyond it, the strip scrolls
-                    // that way a step at each move of the pointer.
-                    let (band, step, max) = (window.rem_size() * 3., window.rem_size() * 0.5, scroll.max_offset().x);
-                    if max > px(0.) {
-                        if pos.x < view.left() + band && dx < px(0.) {
-                            next.edge = Some(StripSide::Left);
-                            scroll.set_offset(gpui_kit::point((dx + step).min(px(0.)), scroll.offset().y));
-                        } else if pos.x > view.right() - band && dx > -max {
-                            next.edge = Some(StripSide::Right);
-                            scroll.set_offset(gpui_kit::point((dx - step).max(-max), scroll.offset().y));
-                        }
+                let dx = scroll.offset().x.clamp(-scroll.max_offset().x, px(0.));
+                // Tabs from the gap on are laid out one gap further right
+                // than they stand without it: counted back, so opening the
+                // gap does not move where the pointer is.
+                let shift = self.tab_drag.width;
+                let open = (self.tab_drag.id == next.id)
+                    .then(|| self.tab_drag.to.and_then(|to| gap_before(from, to, bar.len())))
+                    .flatten();
+                let mut mids = Vec::with_capacity(bar.len());
+                for ix in 0..bar.len() {
+                    let Some(tab) = scroll.bounds_for_item(ix) else { break };
+                    let back = if matches!(open, Some(Some(k)) if ix >= k) { shift } else { 0. };
+                    mids.push((tab.left() + dx + tab.size.width / 2.).as_f32() - back);
+                }
+                if mids.len() == bar.len() {
+                    next.to = Some(drop_place(&mids, pos.x.as_f32(), from));
+                    next.width = scroll.bounds_for_item(from).map(|b| b.size.width.as_f32()).unwrap_or(0.);
+                }
+                // Near an edge with more tabs beyond it, the strip scrolls
+                // that way a step at each move of the pointer.
+                let (band, step, max) = (window.rem_size() * 3., window.rem_size() * 0.5, scroll.max_offset().x);
+                if max > px(0.) {
+                    if pos.x < view.left() + band && dx < px(0.) {
+                        next.edge = Some(StripSide::Left);
+                        scroll.set_offset(gpui_kit::point((dx + step).min(px(0.)), scroll.offset().y));
+                    } else if pos.x > view.right() - band && dx > -max {
+                        next.edge = Some(StripSide::Right);
+                        scroll.set_offset(gpui_kit::point((dx - step).max(-max), scroll.offset().y));
                     }
                 }
             }
@@ -177,9 +170,8 @@ impl Workspace {
     }
 
     /// The tab `id` of `connection`'s bar let go over the strip: it moves to
-    /// where the last pointer move said, unless that was nowhere, the
-    /// scratch tab (which takes no drop), or the drag came from another
-    /// connection's bar; then nothing changes. `true`: it moved. Which tab is
+    /// where the last pointer move said, unless that was nowhere, or the
+    /// drag came from another connection's bar; then nothing changes. `true`: it moved. Which tab is
     /// in front does not change.
     #[doc(hidden)]
     pub fn finish_tab_drag(&mut self, connection: Uuid, id: EntityId, cx: &mut Context<Self>) -> bool {
@@ -187,10 +179,6 @@ impl Workspace {
         cx.notify();
         if self.conns.active_id() != Some(connection) {
             log::info!("tab drop refused: the tab came from another connection's bar");
-            return false;
-        }
-        if drag.refused {
-            log::info!("tab drop refused: the scratch tab takes no drop");
             return false;
         }
         match drag.to {
@@ -202,8 +190,8 @@ impl Workspace {
     /// For the headless tests, which cannot drag with a pointer: what the
     /// last pointer move over the strip said.
     #[doc(hidden)]
-    pub fn hover_tab_drag(&mut self, id: EntityId, from: usize, to: Option<usize>, refused: bool) {
-        self.tab_drag = TabDrag { id: Some(id), from, to, refused, ..TabDrag::default() };
+    pub fn hover_tab_drag(&mut self, id: EntityId, from: usize, to: Option<usize>) {
+        self.tab_drag = TabDrag { id: Some(id), from, to, ..TabDrag::default() };
     }
 
     /// What lies over the strip while a tab is dragged: the gap where it
@@ -240,10 +228,9 @@ impl Workspace {
             }
         }
         if let Some(edge) = drag.edge {
-            let scratch = self.conns.get(connection).is_some_and(|c| c.scratch.is_some());
             let band = div().absolute().top_0().bottom_0().w(rems(3.));
             let (placed, label) = match edge {
-                StripSide::Left => (band.left(if scratch { rem * QUERY_TAB_SCRATCH_REMS } else { px(0.) }), "Dragging here scrolls the tabs left"),
+                StripSide::Left => (band.left(px(0.)), "Dragging here scrolls the tabs left"),
                 StripSide::Right => (band.right(rem * QUERY_TAB_BAR_RESERVED_REMS), "Dragging here scrolls the tabs right"),
             };
             out.push(placed.child(TabDropMark::edge_scroll("tab-drop-edge", label, edge)).into_any_element());

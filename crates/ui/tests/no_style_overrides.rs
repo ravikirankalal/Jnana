@@ -36,7 +36,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip"]),
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
     ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle", "told"]),
-    ("EmptyState::new", &["tone", "description", "rich_description", "action", "inline"]),
+    ("EmptyState::new", &["tone", "description", "rich_description", "action", "other_action", "inline"]),
+    ("BarStart::new", &["window_buttons", "panel_line", "control"]),
     ("Stamp::new", &["text"]),
     ("PointerRow::new", &["icon", "tone", "on_click"]),
     // `muted`: no agent is live here (board AG, AGL3, AGL8): meaning.
@@ -161,12 +162,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ScanStrip::new", &["detail", "count", "progress", "compact", "on_stop"]),
     // Board "chips-facts-headings": the removable condition pill.
     ("Chip::new", &["lead", "detail", "value", "icon", "mono", "tone", "selected", "tooltip", "on_click", "removable", "remove_label", "spoken"]),
-    ("HiddenTabsChip::new", &["on_click"]),
+    ("HiddenTabsChip::new", &["over_tabs", "on_click"]),
     ("TabDropMark::line", &[]),
     ("TabDropMark::between_rows", &[]),
     ("TabDropMark::target", &[]),
     ("TabDropMark::gap", &[]),
-    ("TabDropMark::refused", &[]),
     ("TabDropMark::edge_scroll", &[]),
     ("SegmentedChoice::new", &["option", "icon_option", "marked_option", "fill", "in_row"]),
     // Board "app-update": the card that offers an action, and the command to

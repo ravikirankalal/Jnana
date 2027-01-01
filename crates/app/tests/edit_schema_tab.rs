@@ -581,23 +581,23 @@ fn details_left(ui: &Ui, cx: &mut TestAppContext) -> Option<gpui_kit::Pixels> {
 }
 
 /// The table tab of `orders` with Table details open and loaded, 420 wide,
-/// then the scratch tab, where the user has them open; where their rows
+/// then the first query tab, where the user has them open; where their rows
 /// start. Over a fake session, so that switching tabs keeps them.
-fn details_open_on_the_scratch_tab(ui: &Ui, cx: &mut TestAppContext) -> gpui_kit::Pixels {
+fn details_open_on_the_first_tab(ui: &Ui, cx: &mut TestAppContext) -> gpui_kit::Pixels {
     let id = profile().id;
     cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_inspector_width(gpui_kit::px(420.))));
     shop(ui, cx);
-    let scratch = ui.front(cx);
+    let first_query = ui.front(cx);
     ui.open_table(cx, "public", "orders");
     let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
     cx.update(|cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
     cx.run_until_parked();
-    to_tab(ui, cx, scratch.entity_id());
+    to_tab(ui, cx, first_query.entity_id());
     // The user's own choice, which is what is stored.
     run(ui, cx, ShellCommand::ToggleDetails);
     run(ui, cx, ShellCommand::ToggleDetails);
     assert!(kept_open(cx));
-    details_left(ui, cx).expect("Table details open on the scratch tab")
+    details_left(ui, cx).expect("Table details open on the first query tab")
 }
 
 fn to_tab(ui: &Ui, cx: &mut TestAppContext, tab: gpui_kit::EntityId) {
@@ -617,8 +617,8 @@ fn details_shown(ui: &Ui, cx: &mut TestAppContext) -> bool {
 fn table_details_are_closed_in_it_and_back_as_they_were_on_the_next_tab(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    let left = details_open_on_the_scratch_tab(&ui, cx);
-    let scratch = ui.front(cx).entity_id();
+    let left = details_open_on_the_first_tab(&ui, cx);
+    let first_query = ui.front(cx).entity_id();
     ui.press(cx, "secondary-k");
     ui.type_text(cx, ">table details");
     assert!(offered(&ui, cx, "Toggle table details"), "offered elsewhere");
@@ -640,7 +640,7 @@ fn table_details_are_closed_in_it_and_back_as_they_were_on_the_next_tab(cx: &mut
     assert!(!offered(&ui, cx, "Toggle table details"));
     ui.press(cx, "escape");
 
-    to_tab(&ui, cx, scratch);
+    to_tab(&ui, cx, first_query);
     assert!(details_shown(&ui, cx));
     assert_eq!(details_left(&ui, cx), Some(left), "with its width");
     assert_eq!(ui.inspected(cx).0, Some(("public".into(), "orders".into())), "not the one asked for in between");
@@ -649,7 +649,7 @@ fn table_details_are_closed_in_it_and_back_as_they_were_on_the_next_tab(cx: &mut
     run(&ui, cx, ShellCommand::ToggleDetails);
     edit(&ui, cx, "orders");
     ui.press(cx, "secondary-i");
-    to_tab(&ui, cx, scratch);
+    to_tab(&ui, cx, first_query);
     assert!(!details_shown(&ui, cx) && !kept_open(cx));
 }
 
@@ -657,7 +657,10 @@ fn table_details_are_closed_in_it_and_back_as_they_were_on_the_next_tab(cx: &mut
 fn it_comes_back_without_table_details_and_the_setting_is_what_is_kept(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    details_open_on_the_scratch_tab(&ui, cx);
+    details_open_on_the_first_tab(&ui, cx);
+    // Text in the first tab, so that it comes back with the connection.
+    let first_query = ui.tabs(cx)[0].clone();
+    ui.act(cx, |window, cx| first_query.update(cx, |t, cx| t.insert_at_cursor("SELECT 1", window, cx)));
     edit(&ui, cx, "orders");
 
     // Closing the connection keeps its panels as the user has them.
@@ -668,8 +671,8 @@ fn it_comes_back_without_table_details_and_the_setting_is_what_is_kept(cx: &mut 
     assert!(!details_shown(&ui, cx));
     assert_eq!(details_left(&ui, cx), None);
     assert!(kept_open(cx));
-    let scratch = ui.tabs(cx).into_iter().find(|t| ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(t)));
-    to_tab(&ui, cx, scratch.expect("the scratch tab").entity_id());
+    let first_query = ui.tabs(cx).into_iter().find(|t| !t.read_with(cx, |t, _| t.is_table_tab()));
+    to_tab(&ui, cx, first_query.expect("the first query tab").entity_id());
     assert!(details_shown(&ui, cx), "kept open, not saved as closed from the edit tab");
 
     // Quitting from it leaves the setting alone.
@@ -723,13 +726,13 @@ fn what_runs_is_closed_on_arrival_and_opened_by_the_page_or_the_user(cx: &mut Te
 #[gpui_kit::test]
 fn what_runs_and_table_details_are_remembered_apart(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let left = details_open_on_the_scratch_tab(&ui, cx);
-    let scratch = ui.front(cx).entity_id();
+    let left = details_open_on_the_first_tab(&ui, cx);
+    let first_query = ui.front(cx).entity_id();
     edit(&ui, cx, "orders");
     ui.press(cx, "secondary-i");
     assert_eq!(runs_shown(&ui, cx), (true, true));
 
-    to_tab(&ui, cx, scratch);
+    to_tab(&ui, cx, first_query);
     assert_eq!(panel_button(&ui, cx), "Table details");
     assert_eq!(details_left(&ui, cx), Some(left), "as it was, with its width");
     ui.press(cx, "secondary-i");

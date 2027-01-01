@@ -115,10 +115,10 @@ fn with_no_connection_only_what_can_be_done_is_live(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_scratch_tab_saves_but_not_as_and_has_nowhere_to_move(cx: &mut TestAppContext) {
+fn the_only_tab_saves_closes_and_has_nowhere_to_move(cx: &mut TestAppContext) {
     let ui = boot(cx);
     assert!(available(&ui, cx, NewTab) && available(&ui, cx, SaveScript));
-    assert!(!available(&ui, cx, SaveScriptAs));
+    assert!(available(&ui, cx, SaveScriptAs) && available(&ui, cx, CloseTab));
     assert!(!available(&ui, cx, MoveTabLeft));
     assert!(!available(&ui, cx, NavigateForward));
 }

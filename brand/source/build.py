@@ -273,19 +273,19 @@ def tile(size, t, radius, inset, mark_h, border=True):
 
 # The app icon (canvas "Jnana icon, simplified", board "Construction", 31 Dec
 # 2026): on Apple's 1024 grid, the hexagon 600 tall on the 824 body, centred on
-# the tile, its corners on a 300 px circle; the Dock's soft shadow; one icon
-# for both Docks. Its colours changed with the accent, from lapis to emerald.
-# Three tiles (bg the tile, ink the cube, lit the selected column), each written to
-# icons/variants/<name>/. MAIN_TILE picks the one the app ships with on macOS,
-# Windows and Linux. It is the green one, picked by the user on 30 Dec 2026.
+# the tile, its corners on a 300 px circle; the Dock's soft shadow. Two tiles (bg
+# the tile, ink the cube, lit the selected column), one per mode, as the user
+# asked on 1 Jan 2027; each is written to icons/variants/<name>/. Where one
+# picture has to serve both modes (ONE_TILE: older macOS, Windows, Linux, a
+# phone's home screen) it is the light one: its dark cube holds on a light
+# desktop, the whole tile on a dark one.
 ICON_TILES = {
-    "green": dict(bg="#009E4F", ink="#FFFFFF", lit="#0B0B0C"),
     "light": dict(bg="#F7F7F4", ink="#1E222B", lit="#009E4F"),
     # The dark tile keeps #17191E, the value the user gave for it: it is the
     # icon's colour, not one of the app's surfaces (DARK above).
     "dark": dict(bg="#17191E", ink="#E4E2DC", lit="#009E4F"),
 }
-MAIN_TILE = "green"  # "green", "light" or "dark"
+ONE_TILE = ICON_TILES["light"]
 MAC_MARK_H = 600     # the hexagon's height on the 1024 icon
 
 
@@ -303,11 +303,10 @@ def mac_icon_a(colours, size=1024):
 
 # The same icon as an Icon Composer document, for macOS 26 and later, which
 # masks, lights and shadows it itself: the artwork is flat, with no tile, corner,
-# shadow or gloss. It is MAIN_TILE's colours in light and in dark (one icon for
-# both); the mono appearances (clear and tinted) have the selected column in white
-# and the cube in grey. Dark is spelled out with the same colours because a
-# colour left unsaid for dark is one macOS derives itself. script/macos-icon.sh
-# compiles it.
+# shadow or gloss. The default appearance has the light tile's colours, dark the
+# dark tile's; the mono appearances (clear and tinted) have the selected column in
+# white and the cube in grey. Every colour is spelled out for dark, because one
+# left unsaid is one macOS derives itself. script/macos-icon.sh compiles it.
 MONO_CUBE, MONO_LIT = "extended-gray:0.65000,1.00000", "extended-gray:1.00000,1.00000"
 
 
@@ -334,8 +333,8 @@ def _layer_svg(role):
 def mac_icon_composer():
     """icon.json. Groups are listed front to back; each is one plane of glass."""
     def fills(role, mono=None):
-        colour = {"solid": _srgb(ICON_TILES[MAIN_TILE][role])}
-        out = [{"value": colour}, {"appearance": "dark", "value": colour}]
+        solid = lambda mode: {"solid": _srgb(ICON_TILES[mode][role])}
+        out = [{"value": solid("light")}, {"appearance": "dark", "value": solid("dark")}]
         if mono:
             out.append({"appearance": "tinted", "value": {"solid": mono}})
         return out
@@ -372,41 +371,43 @@ def build_mac_icon_composer():
 def build_icons():
     build_mac_icon_composer()
     # macOS: 1024 canvas, 824 body (Apple's grid), continuous-corner radius ≈ 22.5%.
-    # The same drawing for the light and the dark Dock.
-    main = ICON_TILES[MAIN_TILE]
+    # Jnana.icns, what the bundle has for macOS before 26, is the light one.
     mac_sizes = (16, 32, 64, 128, 256, 512, 1024)
-    for sfx in ("", "-dark"):
-        write(f"icons/macos/jnana-macos{sfx}.svg", mac_icon_a(main))
+    for sfx, mode in (("", "light"), ("-dark", "dark")):
+        write(f"icons/macos/jnana-macos{sfx}.svg", mac_icon_a(ICON_TILES[mode]))
         for s in mac_sizes:
             job(f"icons/macos/jnana-macos{sfx}.svg", f"icons/macos/png{sfx}/jnana-{s}.png", s, s)
     for name, colours in ICON_TILES.items():
         write(f"icons/variants/{name}/jnana.svg", mac_icon_a(colours))
         for s in mac_sizes:
             job(f"icons/variants/{name}/jnana.svg", f"icons/variants/{name}/png/jnana-{s}.png", s, s)
-    # Windows and Linux: full-canvas rounded square in the main tile; the light tile is also
-    # there as -light. A light tile gets a border, so it holds on a light taskbar.
-    for name, sfx in ((MAIN_TILE, ""), ("light", "-light")):
-        write(f"icons/windows/jnana-windows{sfx}.svg",
-              tile(256, ICON_TILES[name], 44, 8, 150, border=(name == "light")))
+    # Windows and Linux: a full-canvas rounded square, ONE_TILE with a border, so that it
+    # holds on a light taskbar too. The -light files are the same icon under their old name.
+    for sfx in ("", "-light"):
+        write(f"icons/windows/jnana-windows{sfx}.svg", tile(256, ONE_TILE, 44, 8, 150))
         for s in (16, 24, 32, 48, 64, 128, 256):
             job(f"icons/windows/jnana-windows{sfx}.svg", f"icons/windows/png{sfx}/jnana-{s}.png", s, s)
-    write("icons/linux/hicolor/scalable/apps/jnana.svg",
-          tile(256, main, 44, 8, 150, border=(MAIN_TILE == "light")))
+    write("icons/linux/hicolor/scalable/apps/jnana.svg", tile(256, ONE_TILE, 44, 8, 150))
     for s in (16, 22, 24, 32, 48, 64, 128, 256, 512):
         job("icons/linux/hicolor/scalable/apps/jnana.svg", f"icons/linux/hicolor/{s}x{s}/apps/jnana.png", s, s)
 
 
 # ---------------------------------------------------------------- 4. web
 def build_web():
-    fav = (f'<style>.i{{fill:{LIGHT["ink"]}}}.l{{fill:{LIGHT["lit"]}}}'
-           f'@media (prefers-color-scheme:dark){{.i{{fill:{DARK["ink"]}}}.l{{fill:{DARK["lit"]}}}}}</style>' + mark(128, 128, 240, None, None, cls=True))
+    # The browser tab: the tile of the system's mode, in one file; favicon.ico, for a
+    # browser that takes no SVG, is the light one. The mark is as large on its tile as
+    # on the Mac's, so that it reads at 16 px.
+    light, dark = ICON_TILES["light"], ICON_TILES["dark"]
+    tab_mark = MAC_MARK_H / 824 * 240
+    rules = lambda t, edge: f'.t{{fill:{t["bg"]};stroke:{edge}}}.i{{fill:{t["ink"]}}}.l{{fill:{t["lit"]}}}'
+    fav = (f'<style>{rules(light, LIGHT["border"])}@media (prefers-color-scheme:dark){{{rules(dark, "none")}}}</style>'
+           '<rect class="t" x="8" y="8" width="240" height="240" rx="44"/>' + mark(128, 128, tab_mark, None, None, cls=True))
     write("web/favicon.svg", svg(256, 256, fav))
-    # favicon.ico is the app icon's tile (MAIN_TILE)
-    write("web/.ico/tile.svg", tile(256, ICON_TILES[MAIN_TILE], 44, 8, 150, border=False))
+    write("web/.ico/tile.svg", tile(256, light, 44, 8, tab_mark))
     for s in (16, 32, 48):
         job("web/.ico/tile.svg", f"web/.ico/{s}.png", s, s)
     sq = lambda t, mh: svg(512, 512, f'<rect width="512" height="512" fill="{t["bg"]}"/>' + mark(256, 256, mh, t["ink"], t["lit"]))
-    main = ICON_TILES[MAIN_TILE]
+    main = ONE_TILE
     write("web/apple-touch-icon.svg", sq(main, 300))
     job("web/apple-touch-icon.svg", "web/apple-touch-icon.png", 180, 180, False)
     write("web/icon-maskable.svg", sq(main, 250))      # mark inside the 80% safe zone

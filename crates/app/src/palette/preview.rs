@@ -331,16 +331,6 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.facts.push(fact("Why", why));
             }
         }
-        (Kind::Scratch, Target::File { .. }) => {
-            out.place = "scratch file".into();
-            if let Some(text) = cx.text {
-                out.sql = sql_lines(text);
-            }
-            out.facts.push(fact("Stored", "Jnana’s data folder, kept between sessions"));
-            if !item.meta.is_empty() {
-                out.facts.push(fact("Edited", item.meta.clone()));
-            }
-        }
         (Kind::File, Target::File { path, .. }) => {
             out.place = item.detail.clone();
             if let Some(text) = cx.text {

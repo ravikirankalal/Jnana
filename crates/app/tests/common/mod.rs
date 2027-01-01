@@ -93,7 +93,7 @@ pub fn boot_with(cx: &mut TestAppContext, reset: bool) -> Ui {
     let (ws, id) = (ui.workspace.clone(), profile().id);
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
     // The suites start as a user who chose the Database view would: clicks
-    // in the scratch tab then move no panel.
+    // in the first tab then move no panel.
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ShowDatabaseView, window, cx)));
     ui
@@ -121,9 +121,6 @@ pub fn boot_bare(cx: &mut TestAppContext, reset: bool) -> Ui {
                 s.set_save_new_mode(jnana_scripts::SaveNewMode::JnanaFolder, cx);
                 s.set_root(Some(root), cx);
             });
-            // Scratch files too: every test opens the same connection, and
-            // its scratch file would carry one test's text into the next.
-            jnana::scratch::set_dir(config_dir().join(format!("scratch-{}", uuid::Uuid::new_v4())), cx);
             // The fixture's connection as seeded: a test that changed it
             // (made it Production, read only, merged into it) saved that to
             // the shared store, and the next boot would load it so.

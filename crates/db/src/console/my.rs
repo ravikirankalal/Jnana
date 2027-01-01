@@ -454,7 +454,7 @@ const HELP: &str = r#"List of all client commands:
 Note that all text commands must be first on line and end with ';'
 ?         (\?) Synonym for `help'.
 delimiter (\d) Set statement delimiter.
-edit      (\e) Edit the statement in the scratch tab.
+edit      (\e) Edit the statement in a query tab.
 ego       (\G) Send command to the server, display result vertically.
 exit      (\q) Close this terminal tab. Same as quit.
 go        (\g) Send command to the server.

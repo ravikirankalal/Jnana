@@ -561,6 +561,35 @@ fn a_failed_read_of_the_keys_says_why_never_none(cx: &mut TestAppContext) {
     assert!(!there(&mut t.vcx, "follow-none-title"), "never \"none\"");
 }
 
+/// A press kept while the keys are read never reads them again when that
+/// read fails; a new press reads them once more.
+#[gpui_kit::test]
+fn one_press_reads_keys_that_fail_once(cx: &mut TestAppContext) {
+    let mut t = orders(cx, shop(), shop_rows());
+    t.fake.fail_foreign_keys(Some("permission denied for pg_constraint"));
+    // Reads answer as soon as they are asked.
+    t.fake.release();
+    let until = Instant::now() + Duration::from_secs(5);
+    while t.key_reads() == 0 {
+        assert!(Instant::now() < until, "the rows' keys were never asked for");
+        std::thread::sleep(Duration::from_millis(5));
+        frames(&mut t.vcx);
+    }
+    let settle = |t: &mut Orders| {
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(5));
+            frames(&mut t.vcx);
+        }
+    };
+    settle(&mut t);
+    let before = t.key_reads();
+    t.click("table-cell-0:4");
+    t.keys("alt-enter");
+    t.wait_for("follow-failed-error-body");
+    settle(&mut t);
+    assert_eq!(t.key_reads(), before + 1, "one press, one read");
+}
+
 #[gpui_kit::test]
 fn a_follow_to_a_missing_table_reads_the_keys_again_once(cx: &mut TestAppContext) {
     let answer: SimulatedRuns = Rc::new(move |script: &str, base, confirmed| {

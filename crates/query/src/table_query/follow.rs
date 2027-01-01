@@ -101,6 +101,13 @@ impl ResultsControls {
     /// or opens the menu at it. Where there is nothing to follow it says so.
     /// False while the open cell's field has the keyboard: the keys are its.
     pub(crate) fn follow_selected(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.follow_press(new_tab, false, window, cx)
+    }
+
+    /// [`Self::follow_selected`]. `kept`: the press was kept and is done now;
+    /// it never reads keys whose read failed (or it would wait, fail and start
+    /// over without end), it says why. A new press reads them once more.
+    fn follow_press(&mut self, new_tab: bool, kept: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(grid) = self.grid().filter(|g| g.read(cx).delegate().is_typing()) {
             if grid.read(cx).delegate().field_focused(window, cx) {
                 return false;
@@ -110,12 +117,31 @@ impl ResultsControls {
         }
         // Pressed while a followed table's rows, or the table's keys, are on
         // their way: the press is kept and done when they are in.
-        self.want_keys(cx);
+        if !(kept && self.keys_failed(cx).is_some()) {
+            self.want_keys(cx);
+        }
         if (self.arriving && !self.load_failed) || self.keys_reading(cx) {
             self.follow_asked = Some(new_tab);
             return true;
         }
         let own = self.table.is_some() && self.applied.group.is_none() && self.shown.as_ref().is_some_and(|s| s.from_table);
+        // The keys couldn't be read: the menu at the cell says why.
+        if own && let Some(why) = self.keys_failed(cx) {
+            let cell = self.grid().and_then(|grid| {
+                let table = grid.read(cx);
+                let (row, col) = table.selected_cell()?;
+                let at = crate::grid::cell_corner(table, row, col, cx);
+                Some((table.delegate().data_row(row)?, at))
+            });
+            match cell {
+                Some((row, at)) => {
+                    let at = at.unwrap_or_else(|| window.mouse_position());
+                    self.show_follow_menu(row, new_tab, at, window, cx);
+                }
+                None => window.push_notification(Notification::warning(format!("Couldn’t read the keys: {why}")), cx),
+            }
+            return true;
+        }
         let found = match self.grid().filter(|_| own) {
             None => Err("Nothing to follow here."),
             Some(grid) => {
@@ -150,7 +176,7 @@ impl ResultsControls {
         self.follow_asked = None;
         let me = cx.entity().downgrade();
         // Once the grid has what this update is putting on it.
-        window.defer(cx, move |window, cx| _ = me.update(cx, |this, cx| this.follow_selected(new_tab, window, cx)));
+        window.defer(cx, move |window, cx| _ = me.update(cx, |this, cx| this.follow_press(new_tab, true, window, cx)));
     }
 
     /// One key follows; several, or a cell with none, open the menu at `at`.

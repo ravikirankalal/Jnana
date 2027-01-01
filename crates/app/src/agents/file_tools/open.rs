@@ -235,6 +235,10 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
         return open_untitled(client, args, t, cx);
     }
     let name = str_arg(args, "path").ok_or_else(|| bad_args("path", "\"path\" is required: a file name in the connection's Jnana folder, like fixes/orders.sql"))?.to_string();
+    // An earlier session may name its scratch file.
+    if let Some(gone) = cx.update(|cx| super::scratch_asked(&name, cx)) {
+        return Err(gone);
+    }
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     // `connection`, else the agent's terminal's: named one is never ignored.
     let (connection, _) = tab_connection(client, args, cx)?;
@@ -344,12 +348,12 @@ pub(in crate::agents) fn opened_by_user(id: gpui_kit::EntityId, cx: &gpui_kit::A
     cx.try_global::<UserOpened>().is_some_and(|u| u.users.contains(&id))
 }
 
-/// An open tab (a file, a scratch or a table tab) on a connection in agent
+/// An open tab (a file or a table tab) on a connection in agent
 /// mode becomes one the agent works in: in front, with its strip.
 fn adopt_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = readable_file(client, args, t, cx)?;
     show(&file, t, cx)?;
-    // Opened by the user (or Jnana's scratch): it stays theirs in list_tabs.
+    // Opened by the user: it stays theirs in list_tabs.
     cx.update(|cx| note_user_opened(file.entity_id(), cx));
     cx.update(|cx| crate::agents::claim_file(client, &file, cx))?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();

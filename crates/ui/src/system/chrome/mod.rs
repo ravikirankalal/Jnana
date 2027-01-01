@@ -25,7 +25,8 @@
 //! meanwhile (`DraftStatus`), and that page's two parts (`DraftSplit`) and the
 //! tabs over the lower one's sheets (`SheetTabs`); the head of a panel about
 //! one table, which chooses another (`ObjectHead`), and the field over a long
-//! list that it opens (`FindList`).
+//! list that it opens (`FindList`); and what stands in the title bar before
+//! its tabs, as wide as the left panel under it (`BarStart`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -34,6 +35,7 @@ mod action_card;
 mod answers;
 mod apply_bar;
 mod band;
+mod bar_start;
 mod bottom_line;
 mod chip;
 mod commit_bar;
@@ -68,6 +70,7 @@ pub use answers::{Answers, Question, YesOrNo};
 pub(crate) use answers::bind_answer_keys;
 pub use apply_bar::ApplyBar;
 pub use band::Band;
+pub use bar_start::BarStart;
 pub use bottom_line::{BottomLine, Paging};
 pub use chip::Chip;
 pub use commit_bar::{CommitBar, RollbackClock};

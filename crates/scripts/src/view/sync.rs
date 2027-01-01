@@ -25,7 +25,8 @@ impl ScriptsView {
                 // A new file (and maybe its folders) appears at once.
                 let mut dir = path.parent();
                 while let Some(d) = dir {
-                    if self.listings.contains_key(d) {
+                    // One still being read may have been read before the write.
+                    if self.listings.contains_key(d) || self.loading.contains(d) {
                         self.stale.insert(d.to_path_buf());
                     }
                     dir = d.parent();

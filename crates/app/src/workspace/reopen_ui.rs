@@ -55,7 +55,7 @@ impl Closed {
 }
 
 impl Workspace {
-    /// Notes `tab` as closed, before it goes. The scratch tab never closes.
+    /// Notes `tab` as closed, before it goes.
     pub(super) fn note_closed(&mut self, tab: &Entity<QueryTab>, cx: &mut Context<Self>) {
         let t = tab.read(cx);
         let Some(connection) = t.connection(cx) else { return };

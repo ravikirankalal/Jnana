@@ -42,19 +42,11 @@ pub(crate) fn reopens_tabs(cx: &App) -> bool {
 }
 
 /// A restored tab: a query tab, or another kind by its entity id.
+#[derive(Clone)]
 enum Made {
     Query(Entity<QueryTab>),
     Other(u64),
 }
-
-/// Nothing but the scratch tab was kept: every other tab had been closed.
-fn only_scratch(saved: &SavedConnection, cx: &App) -> bool {
-    saved.tabs.iter().all(|t| matches!(t, SavedTab::File(path) if crate::scratch::connection_of(path, cx) == Some(saved.id)))
-}
-
-/// The title of a tab showing the scratch file of a copy merged away (its
-/// name went with it).
-const MERGED_SCRATCH: &str = "Scratch (from a merged copy)";
 
 /// What is kept of a connection with "Reopen a connection's tabs" off: what
 /// was typed and is nowhere else, untitled text and a terminal holding a
@@ -160,11 +152,11 @@ impl Workspace {
             // What was remembered of it (its tabs, its front tab) comes back.
             let Some(ix) = ix else {
                 self.panels_start_fresh(saved.id, cx);
-                self.ensure_scratch_tab(saved.id, true, window, cx);
+                self.restore_connection(&SavedConnection { id: saved.id, tabs: Vec::new() }, None, Ended::Quit, window, cx);
                 continue;
             };
             let mut entry = self.remembered.remove(ix);
-            if !all || only_scratch(&entry.saved, cx) {
+            if !all || entry.saved.tabs.is_empty() {
                 self.panels_start_fresh(saved.id, cx);
             } else {
                 self.panels_come_back(saved.id, cx);
@@ -265,28 +257,25 @@ impl Workspace {
             Ended::Closed => RolledBackWhen::ConnectionClosed,
             Ended::Quit => RolledBackWhen::JnanaQuit,
         };
-        // Its scratch tab first, always there.
-        let scratch = self.ensure_scratch_tab(id, true, window, cx);
-        let mut opened = usize::from(scratch.is_some());
+        let mut any = false;
         let mut front_tab: Option<Made> = None;
+        let mut first: Option<Made> = None;
         for (ix, tab) in saved.tabs.iter().enumerate() {
-            // Its own scratch file; another's is that of a copy merged into
-            // it, whose text comes back in a tab of its own.
-            let owner = match tab {
-                SavedTab::File(path) => crate::scratch::connection_of(path, cx),
-                _ => None,
-            };
-            let is_scratch = owner == Some(id);
             let made = match tab {
-                // The scratch tab is already there.
-                SavedTab::File(_) if is_scratch => scratch.clone().map(Made::Query),
-                SavedTab::File(path) if owner.is_some() => std::fs::read_to_string(path).ok().filter(|text| !text.trim().is_empty()).map(|_| {
-                    let query = scripts::open_file_tab(path, id, window, cx);
-                    query.update(cx, |q, cx| q.set_custom_title(Some(MERGED_SCRATCH.into()), cx));
-                    Made::Query(self.restore_query(id, query, window, cx))
-                }),
-                SavedTab::File(path) if path.is_file() => Some(Made::Query(self.restore_query(id, scripts::open_file_tab(path, id, window, cx), window, cx))),
-                SavedTab::File(_) => None,
+                // A session from an earlier version may name a scratch file:
+                // it comes back as the script it became, in its place; while
+                // the move runs, a tab waits there for it.
+                SavedTab::File(path) if self.scratch_moving > 0 && crate::scratch_move::is_old(path) => {
+                    let query = self.waiting_tab(id, path.clone(), window, cx);
+                    Some(Made::Query(self.restore_query(id, query, window, cx)))
+                }
+                SavedTab::File(path) => {
+                    let path = crate::scratch_move::now(path);
+                    path.is_file().then(|| {
+                        let query = scripts::open_file_tab(&path, id, window, cx);
+                        Made::Query(self.restore_query(id, query, window, cx))
+                    })
+                }
                 // An untitled tab's text comes back in an untitled tab.
                 SavedTab::Draft(path) => match std::fs::read_to_string(path) {
                     Ok(text) => {
@@ -363,20 +352,25 @@ impl Workspace {
                     Some(Made::Query(query))
                 }
             };
-            // Terminals don't count: a connection always
-            // shows a query tab.
-            if matches!(made, Some(Made::Query(_))) && !is_scratch {
-                opened += 1;
+            any |= made.is_some();
+            if first.is_none() {
+                first = made.clone();
             }
             if front == Some(ix) {
                 front_tab = made;
             }
         }
-        // Without a scratch file there may be one already, the unsaved tab
-        // that stands in for it (`ensure_scratch_tab`): never a second.
-        if opened == 0 && self.conns.get(id).is_some_and(|c| c.strip().is_empty()) {
+        // Nothing to come back (a blank tab isn't kept; a file may be gone):
+        // somewhere to type.
+        if !any && self.bar_tabs(id).is_empty() {
             let query = cx.new(|cx| QueryTab::new(Some(id), String::new(), false, window, cx));
             self.restore_query(id, query, window, cx);
+        }
+        // The front one didn't come back (a blank tab isn't kept) and no
+        // query tab is there to show: the first that did, never "No open
+        // query tabs" beside open tabs.
+        if front_tab.is_none() && self.conns.get(id).is_some_and(|c| c.all().next().is_none()) {
+            front_tab = first;
         }
         match front_tab {
             Some(Made::Query(q)) => {
@@ -451,7 +445,7 @@ impl Workspace {
             }
             (entry.saved, entry.front) = (kept, None);
         }
-        if only_scratch(&entry.saved, cx) {
+        if entry.saved.tabs.is_empty() {
             self.panels_start_fresh(id, cx);
         } else {
             self.panels_come_back(id, cx);
@@ -632,16 +626,16 @@ impl Workspace {
         }
     }
 
-    /// Open connection `id`'s tabs in bar order (the scratch, then every
-    /// kind as the bar shows them) and the one in front, as
+    /// Open connection `id`'s tabs in bar order (every kind as the bar
+    /// shows them) and the one in front, as
     /// session.txt keeps them. An untitled tab is kept as the draft it has.
     fn saved_connection(&self, id: Uuid, cx: &App) -> Option<(SavedConnection, Option<usize>)> {
         let conn = self.conns.get(id)?;
         let mut tabs = Vec::new();
         let mut front = None;
         let front_query = conn.front_query().cloned();
-        // The bar's one order (scratch first), every kind mixed as it shows.
-        for tab in conn.scratch.iter().cloned().map(BarTab::Query).chain(self.bar_tabs(id)) {
+        // The bar's one order, every kind mixed as it shows.
+        for tab in self.bar_tabs(id) {
             let q = match tab {
                 BarTab::Query(q) => q,
                 BarTab::Terminal(t) => {
@@ -678,6 +672,9 @@ impl Workspace {
                 Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string(), state })
             } else if let Some(path) = scripts::tab_file(q, cx) {
                 Some(SavedTab::File(path))
+            } else if let Some(old) = self.waits_for(q, cx) {
+                // Still named by its old file: the next launch finds it.
+                Some(SavedTab::File(old))
             } else {
                 // Written on closing or when Jnana last began to quit (14l),
                 // or the draft it came back from.

@@ -39,7 +39,7 @@ pub(crate) const SWITCHES: [NameSwitch; 4] = [
     NameSwitch {
         id: "names-in-files",
         title: "In .sql files too",
-        description: "The name goes into the file like any edit: saved when you save. Off: query and scratch tabs only.",
+        description: "The name goes into the file like any edit: saved when you save. Off: query tabs only.",
         get: AppPrefs::names_in_files,
         set: |p, on| p.names.in_files = on,
     },

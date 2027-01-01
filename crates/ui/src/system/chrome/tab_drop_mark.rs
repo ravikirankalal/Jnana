@@ -1,12 +1,11 @@
 //! TabDropMark: what the tab strip draws while a tab is being dragged to a
 //! new place (board `tabs-reorder`): an insertion line on a tab's edge, a
 //! highlight on the tab under the pointer, a gap that opens where the tab
-//! will land, a refusal on a tab that is not a drop target (the pinned
-//! scratch tab), and a hint at the strip's edge that dragging there scrolls
+//! will land, and a hint at the strip's edge that dragging there scrolls
 //! it. Every mark is named for a screen reader ("Drop here, after
 //! order_items"). `DraftSheet` draws the same line between its rows.
 //!
-//! The line, the highlight, the refusal and the edge hint lie over the tab or
+//! The line, the highlight and the edge hint lie over the tab or
 //! strip they are a child of, which is the positioned parent, and take no
 //! room, so no tab moves; only the gap is in the flow, as wide as the tab
 //! being dragged.
@@ -23,7 +22,7 @@ use gpui_kit::{
 };
 
 use crate::AppIcon;
-use crate::system::{MarkKind, StateMark, StripSide};
+use crate::system::StripSide;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -31,7 +30,6 @@ enum Kind {
     Between(bool),
     Target,
     Gap(Pixels),
-    Refused,
     EdgeScroll(StripSide),
 }
 
@@ -64,12 +62,6 @@ impl TabDropMark {
         Self { id: id.into(), label: label.into(), kind: Kind::Gap(width) }
     }
 
-    /// A tab that takes no drop (the pinned scratch tab): dimmed, with the
-    /// refused mark.
-    pub fn refused(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), kind: Kind::Refused }
-    }
-
     /// The strip's `edge` while the pointer is on it: dragging there scrolls
     /// the strip that way.
     pub fn edge_scroll(id: impl Into<SharedString>, label: impl Into<SharedString>, edge: StripSide) -> Self {
@@ -80,7 +72,7 @@ impl TabDropMark {
 impl RenderOnce for TabDropMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (ring, tint, radius, background) = (theme.ring, theme.drop_target, theme.radius, theme.background);
+        let (ring, tint, radius) = (theme.ring, theme.drop_target, theme.radius);
         let named = div().id(self.id).test_support().role(Role::Label).aria_label(self.label);
         match self.kind {
             // 2 px, like the open tab's line.
@@ -98,18 +90,6 @@ impl RenderOnce for TabDropMark {
             }
             Kind::Target => named.absolute().top_0().bottom_0().left_0().right_0().rounded(radius).bg(tint).border_1().border_color(ring).into_any_element(),
             Kind::Gap(width) => named.flex_none().w(width).h(rems(2.)).rounded(radius).bg(tint).border_1().border_dashed().border_color(ring).into_any_element(),
-            Kind::Refused => named
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(background.opacity(0.6))
-                .child(StateMark::new(MarkKind::Refused).tight())
-                .into_any_element(),
             Kind::EdgeScroll(edge) => {
                 let band = named.absolute().top_0().bottom_0().w(rems(3.)).flex().items_center().justify_center().bg(tint);
                 let (band, icon) = match edge {
@@ -143,7 +123,6 @@ mod tests {
                 .child(div().id("tab-a").test_support().relative().w(px(120.)).h(px(36.)).child(TabDropMark::line("mark-line", "Drop here, before orders", StripSide::Left)))
                 .child(div().id("tab-b").test_support().relative().w(px(120.)).h(px(36.)).child(TabDropMark::target("mark-target", "Swap with orders")))
                 .child(TabDropMark::gap("mark-gap", "Drop here, between orders and products", px(100.)))
-                .child(div().id("tab-c").test_support().relative().w(px(120.)).h(px(36.)).child(TabDropMark::refused("mark-refused", "Scratch tab takes no drop")))
                 .child(div().id("tab-d").test_support().relative().w(px(120.)).h(px(36.)).child(TabDropMark::edge_scroll("mark-edge", "Scrolls the tabs right", StripSide::Right)))
                 .into_any_element()
         });
@@ -152,7 +131,6 @@ mod tests {
                 ("mark-line", "Drop here, before orders"),
                 ("mark-target", "Swap with orders"),
                 ("mark-gap", "Drop here, between orders and products"),
-                ("mark-refused", "Scratch tab takes no drop"),
                 ("mark-edge", "Scrolls the tabs right"),
             ] {
                 assert_eq!(window.find(id).label(), Some(label), "{id} is named");
@@ -162,7 +140,6 @@ mod tests {
             assert!(line.size.width < px(4.) && line.left() <= tab_a.left(), "a thin line on the tab's start edge: {line:?}");
             assert_eq!(window.find("mark-target").bounds(), window.find("tab-b").bounds(), "the highlight fills its tab");
             assert_eq!(window.find("mark-gap").bounds().size.width, px(100.), "the gap is as wide as the dragged tab");
-            assert_eq!(window.find("mark-refused").bounds(), window.find("tab-c").bounds(), "the refusal covers its tab");
             let (tab_d, edge) = (window.find("tab-d").bounds(), window.find("mark-edge").bounds());
             assert_eq!(edge.right(), tab_d.right(), "the edge hint lies on the strip's edge");
         });

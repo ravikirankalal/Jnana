@@ -122,27 +122,27 @@ fn a_recent_query_from_a_file_lands_in_its_editor_with_the_keyboard(cx: &mut Tes
     assert_eq!(selected, sql, "with the statement selected");
 }
 
-/// A query with no tab or file left opens at the end of its connection's
-/// scratch (5b12e76, replacing phase 12's new tab), which has the keyboard.
+/// A query with no tab or file left opens in a new tab, which has the
+/// keyboard.
 #[gpui_kit::test]
 fn a_recent_query_without_a_file_lands_in_a_new_tab_with_the_keyboard(cx: &mut TestAppContext) {
     let _serial = serial();
     let ui = boot(cx);
     let first = ui.front(cx);
-    let sql = "SELECT 4243 AS focus_from_scratch";
+    let sql = "SELECT 4243 AS focus_from_history";
     remember(&ui, cx, sql, None);
 
-    find_query(&ui, cx, "focus_from_scratch");
+    find_query(&ui, cx, "focus_from_history");
     ui.press(cx, "enter");
     after_exit(cx);
 
     ui.look(cx, |w, _| assert!(!shown(w, "command"), "the palette closed"));
     let front = ui.front(cx);
-    assert!(ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(&front)), "the connection's scratch is in front (first tab: {first:?})");
+    assert_ne!(front, first, "a tab of its own");
     let text = ui.look(cx, |_, cx| front.read(cx).sql(cx));
-    assert!(text.contains(sql), "the scratch holds the query at its end: {text:?}");
+    assert!(text.contains(sql), "it holds the query: {text:?}");
     let (focused, _) = editor_state(&ui, cx, &front);
-    assert!(focused, "the scratch's editor has the keyboard after the palette left");
+    assert!(focused, "its editor has the keyboard after the palette left");
 }
 
 #[gpui_kit::test]

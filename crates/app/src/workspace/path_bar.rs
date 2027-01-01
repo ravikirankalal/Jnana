@@ -6,6 +6,7 @@
 //! editor and output (jnana-query), the inspector's content (jnana-explorer).
 
 use gpui_kit::base::ElementExt as _;
+use jnana_ui::system::EmptyState;
 
 use super::side_panel::SidePanel;
 use super::*;
@@ -122,13 +123,11 @@ impl Workspace {
             }
             path = path.child(slash()).child(name_part("path-table", table, 1.).text_color(theme.foreground));
         } else if let Some(name) = tab.read(cx).location_name() {
-            // Phase 12: a query or scratch tab's query name (its only
-            // statement's, else the one at the cursor), last and brightest.
+            // Phase 12: a query tab's query name (its only statement's,
+            // else the one at the cursor), last and brightest.
             path = path.child(slash()).child(name_part("path-query", name, 1.).text_color(theme.foreground));
-        } else if let Some(file) = scripts::tab_file(&tab, cx).filter(|_| !self.is_scratch_tab(&tab)) {
-            // A script: its file name, the whole path on hover. Not a scratch
-            // tab: its file is named by an id, and the row stays
-            // `connection / database` (DESIGN.md, module sweep).
+        } else if let Some(file) = scripts::tab_file(&tab, cx) {
+            // A script: its file name, the whole path on hover.
             let name: SharedString = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
             let full: SharedString = file.display().to_string().into();
             path = path.child(slash()).child(
@@ -272,28 +271,13 @@ impl Workspace {
             (Some(_), Some(tab)) => div().size_full().child(tab.clone()).into_any_element(),
             (Some(_), None) => v_flex()
                 .size_full()
-                .items_center()
                 .justify_center()
-                .gap_3()
-                .text_color(cx.theme().muted_foreground)
-                .child("No open query tabs.")
+                // Board "tabs-from-panel".
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("empty-new-tab")
-                                .small()
-                                .label("New query tab")
-                                .children(Kbd::binding_for_action(&NewTab, None, window).map(Kbd::outline))
-                                .on_click(self.listener_for(ShellCommand::NewTab, cx)),
-                        )
-                        .child(
-                            Button::new("empty-new-terminal")
-                                .small()
-                                .label("New terminal")
-                                .children(Kbd::binding_for_action(&jnana_terminal::OpenTerminal, None, window).map(Kbd::outline))
-                                .on_click(self.listener_for(ShellCommand::NewTerminal, cx)),
-                        ),
+                    EmptyState::new("empty-tabs", AppIcon::Query, "No tabs open")
+                        .description("A table in the panel opens in a tab too.")
+                        .action("empty-new-tab", "New query tab", self.listener_for(ShellCommand::NewTab, cx))
+                        .other_action("empty-new-terminal", "New terminal", self.listener_for(ShellCommand::NewTerminal, cx)),
                 )
                 .into_any_element(),
         };

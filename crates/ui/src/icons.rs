@@ -129,8 +129,6 @@ pub enum AppIcon {
     /// Phase 20 (ST24): a code run, the braces-and-play glyph drawn on
     /// Lucide's grid; only on the Agent panel's run heads, in code cyan.
     CodeRun,
-    /// A connection's scratch file and its tab.
-    Scratch,
     /// Switch to the light theme.
     Sun,
     /// Switch to the dark theme.
@@ -267,7 +265,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 119] = [
+    pub const ALL: [AppIcon; 118] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -328,7 +326,6 @@ impl AppIcon {
         Self::StopFile,
         Self::Power,
         Self::CodeRun,
-        Self::Scratch,
         Self::Sun,
         Self::Moon,
         Self::Terminal,
@@ -543,7 +540,6 @@ impl IconNamed for AppIcon {
             Self::StopFile => return "icons/jnana-stop.svg".into(),
             Self::Power => return "icons/jnana-power.svg".into(),
             Self::CodeRun => return "icons/jnana-code-run.svg".into(),
-            Self::Scratch => Lucide::NotebookPen,
             Self::Sun => Lucide::Sun,
             Self::Moon => Lucide::Moon,
             Self::Terminal => Lucide::SquareTerminal,

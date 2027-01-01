@@ -26,7 +26,14 @@ impl QueryTab {
     /// the note "public.orders not found, opened as a query tab". A file that
     /// cannot be read opens an empty tab that says why, tied to no file.
     pub fn open_file(path: PathBuf, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let text = match jnana_scripts::read_script(&path) {
+        let read = jnana_scripts::read_script(&path);
+        Self::open_read(path, read, connection, window, cx)
+    }
+
+    /// [`Self::open_file`] with the file already read (away from the window's
+    /// thread, for a folder that is slow).
+    pub fn open_read(path: PathBuf, read: std::io::Result<String>, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let text = match read {
             Ok(text) => text,
             Err(e) => {
                 let mut this = Self::new(Some(connection), String::new(), false, window, cx);
@@ -139,7 +146,6 @@ impl QueryTab {
             file.note_saved();
         }
         self.file_detached = false;
-        self.no_file = None;
         // Saved where asked: from now on a file like any other.
         self.agent_untitled = false;
         // A script is named after its file, as the Scripts tree shows it; a
@@ -307,33 +313,11 @@ impl QueryTab {
         }
     }
 
-    /// The tab stands in for a file that couldn't be made: said for as long
-    /// as it has none ([`Self::not_saved`]).
-    pub fn set_no_file(&mut self, why: &std::io::Error, cx: &mut Context<Self>) {
-        self.no_file = Some(describe_io_error(why));
-        cx.emit(QueryTabEvent::SaveStateChanged);
-        cx.notify();
-    }
-
-    /// Whether the tab stands in for a file that couldn't be made.
-    pub fn stands_in(&self) -> bool {
-        self.no_file.is_some()
-    }
-
     /// While the tab's text can't be kept in its file: the few words the
     /// status bar shows, and the whole sentence.
     pub fn not_saved(&self, cx: &gpui_kit::App) -> Option<(SharedString, SharedString)> {
-        let (reason, whole) = match (self.save_state(cx), &self.no_file) {
-            (Some(SaveState::Failed(reason)), _) => {
-                let whole = format!("Couldn’t save {}: {reason}.", self.file_display_name());
-                (reason, whole)
-            }
-            (None, Some(reason)) => {
-                let whole = format!("The scratch file couldn’t be made: {reason}. This tab isn’t saved to a file.");
-                (reason.clone(), whole)
-            }
-            _ => return None,
-        };
+        let Some(SaveState::Failed(reason)) = self.save_state(cx) else { return None };
+        let whole = format!("Couldn’t save {}: {reason}.", self.file_display_name());
         Some((format!("Not saved: {reason}").into(), whole.into()))
     }
 
@@ -655,14 +639,9 @@ impl QueryTab {
         }
     }
 
-    /// The file as the bars name it: a scratch file is "Shop Postgres
-    /// scratch", never the id it is stored under; else the file's name.
+    /// The file as the bars name it.
     pub(super) fn file_display_name(&self) -> SharedString {
-        match (&self.custom_title, self.scratch, &self.file) {
-            (Some(title), true, _) => title.clone(),
-            (_, _, Some(file)) => file.file_name().unwrap_or_default(),
-            _ => SharedString::default(),
-        }
+        self.file.as_ref().and_then(|file| file.file_name()).unwrap_or_default()
     }
 
     /// The bars over the editor: a failed save, then a change on disk.
