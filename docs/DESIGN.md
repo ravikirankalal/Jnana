@@ -30,8 +30,13 @@ Legacy clients hide what they do. Jnana shows it, quietly:
    `DECIMAL(12,2)`), so you never guess how a value was typed.
 4. **NULL is visibly different from an empty string.**
 5. **Estimates are labelled as estimates** (`≈ 50k rows` from planner stats).
-6. **Status bar names the session**: server version, database, user, backend
-   pid / SID, and transaction state.
+6. **Status bar names the session**: the connection's name at the front at all
+   times (after the state's mark; in the bar's strong text; cut past 16 rem,
+   whole in the tooltip; Production and Staging said beside it), then server
+   version, database, user, backend pid / SID, and transaction state. Short of
+   room the version gives way first, then the engine's name, then whole
+   segments from the end; the connection's name never does (board
+   `status-name`).
 7. **Errors are shown verbatim** with SQLSTATE / ORA code, detail and hint.
 
 ## Tokens

@@ -51,6 +51,7 @@ mod reopen_tabs;
 mod schema_tab;
 mod session_events;
 mod sessions;
+mod status_bar;
 mod tab_order;
 mod tab_strip;
 mod tabs_without_scratch;
