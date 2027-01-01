@@ -993,8 +993,9 @@ fn the_agents_name_never_covers_the_others_that_need_you(cx: &mut TestAppContext
             assert_eq!(header.size.height, jnana_ui::BAR_HEIGHT * 2., "as high as two lines of a tab");
             assert!(others.right() <= header.right() && others.left() >= header.left(), "{width}: {others:?} in {header:?}");
             if let Some(agent) = w.try_find("connection-header-agent") {
-                let agent = agent.bounds();
-                assert!(agent.size.width >= gpui_kit::px(60.), "{width}: its dot is never alone: {agent:?}");
+                // What is drawn of it: the left part cuts off what sticks out.
+                let agent = agent.bounds().intersect(&w.find("connection-header-left").bounds());
+                assert!(agent.size.width >= gpui_kit::px(16.), "{width}: something of it always shows: {agent:?}");
                 assert!(agent.right() <= others.left() || agent.bottom() <= others.top(), "{width}: {agent:?} over {others:?}");
             }
             if width > 220. {

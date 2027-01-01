@@ -908,7 +908,7 @@ impl Workspace {
             // line before its words are broken.
             .when(whole, |d| d.flex_wrap())
             // The left gives way; "1 other needs you" beside it stays whole.
-            .child(h_flex().min_w_0().overflow_hidden().map(|d| if whole { d.flex_auto() } else { d.flex_1() }).items_center().child(div().min_w_0().overflow_hidden().child(first)).children(agent_part))
+            .child(h_flex().min_w_0().overflow_hidden().map(|d| if whole { d.flex_auto() } else { d.flex_1() }).items_center().child(div().min_w_0().overflow_hidden().child(first)).children(agent_part).id("connection-header-left").test_support())
             .children(release)
             .children(others_button)
             .into_any_element()
