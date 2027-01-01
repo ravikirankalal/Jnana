@@ -92,8 +92,9 @@ impl ResultsGrid {
     /// at the end.
     pub(super) fn new_field(text: String, window: &mut Window, cx: &mut Context<TableState<Self>>) -> (Field, Subscription) {
         if has_breaks(&text) {
-            let (field, subscription) = Self::new_lines(String::new(), false, window, cx);
-            field.replace(text, window, cx);
+            // Filled as the field is made, as the panel's is.
+            let (field, subscription) = Self::new_lines(text, false, window, cx);
+            field.to_end(cx);
             return (field, subscription);
         }
         let long = text.chars().nth(SELECTED_UP_TO).is_some();
@@ -171,15 +172,14 @@ impl ResultsGrid {
                     let input = input.read(cx);
                     (input.value().to_string(), input.selected_range())
                 };
-                let head = value.get(..selected.start).unwrap_or(&value);
-                let tail = value.get(selected.end..).unwrap_or_default();
-                let (at, around) = (head.len(), format!("{head}{tail}"));
                 // A break typed or pasted into a cell goes on in the panel.
-                // Only what was added is typed in, so ⌘Z takes that alone.
+                // The new field holds the whole value with the same text
+                // selected, and `added` is the one thing typed into it: ⌘Z
+                // brings back exactly what was there.
                 let panel = table.delegate().paneled;
-                let (field, subscription) = Self::new_lines(around, panel, window, cx);
+                let (field, subscription) = Self::new_lines(value, panel, window, cx);
                 if let Field::Lines(area) = &field {
-                    area.update(cx, |area, cx| area.set_selected_range(at..at, cx));
+                    area.update(cx, |area, cx| area.set_selected_range(selected, cx));
                 }
                 field.replace(added.to_string(), window, cx);
                 if panel {
