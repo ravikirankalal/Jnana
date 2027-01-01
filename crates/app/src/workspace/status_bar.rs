@@ -670,7 +670,7 @@ fn words_name_it(word: &ConnWord) -> bool {
 /// `segment` as a screen reader hears it: words with no role are left out of
 /// the accessibility tree altogether. The label and the value both carry
 /// them, as a reader takes a label's words from either.
-fn read_out<E: StatefulInteractiveElement>(segment: E, words: SharedString) -> E {
+fn read_out<E: gpui_kit::StatefulInteractiveElement>(segment: E, words: SharedString) -> E {
     segment.role(gpui_kit::Role::Label).aria_label(words.clone()).aria_value(words)
 }
 
