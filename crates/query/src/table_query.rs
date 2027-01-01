@@ -726,15 +726,23 @@ impl ResultsControls {
     }
 
     /// Whether the tab sends nothing now (a lost session that waits for
-    /// Reconnect), in the words for it; the tab's bar says so too. Asked
-    /// before this grid's own work takes a session. Never while the tab is
-    /// being updated.
+    /// Reconnect), in the words for it; the tab says so too. Asked before
+    /// this grid's own work takes a session. Never while the tab is being
+    /// updated. The tab is told once this update is over: its telling can
+    /// reach back into these controls.
     fn held(&self, cx: &mut App) -> Option<&'static str> {
         let tab = self.tab.upgrade()?;
-        tab.update(cx, |tab, cx| {
-            tab.hold_send(cx)?;
-            Some(if tab.is_reconnecting() { "still reconnecting" } else { "choose Reconnect first" })
-        })
+        let why = {
+            let tab = tab.read(cx);
+            tab.refuses_runs(cx)?;
+            if tab.is_reconnecting() { "still reconnecting" } else { "choose Reconnect first" }
+        };
+        cx.defer(move |cx| {
+            tab.update(cx, |tab, cx| {
+                tab.hold_send(cx);
+            })
+        });
+        Some(why)
     }
 
     /// A query connection of the tab's connection for this grid's own work

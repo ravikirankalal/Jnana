@@ -530,7 +530,9 @@ impl QueryTab {
     /// A run pressed that isn't sent: said on the strip, which covers
     /// nothing and takes no key.
     pub(super) fn say_not_run(&mut self, cx: &mut Context<Self>) {
-        if self.lost_strip.is_some() {
+        // A table tab with no strip says it on a line of its own: a problem
+        // in the messages would take its rows' place.
+        if self.lost_strip.is_some() || self.is_table_tab() {
             self.not_run_asked = true;
             cx.notify();
         } else {
@@ -1810,6 +1812,22 @@ impl QueryTab {
     }
 
     pub(super) fn render_session_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Nothing else says it: a table tab reconnecting with no strip. It
+        // goes with the wait.
+        if self.is_table_tab() && self.lost_strip.is_none() && self.not_run_asked && self.awaiting_reconnect.is_some() {
+            let words = "Not run: still reconnecting.";
+            return Some(
+                div()
+                    .id("session-not-run")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(words)
+                    .flex_none()
+                    .w_full()
+                    .child(Band::sub_header("session-not-run-band").tone(jnana_ui::Tone::Info).as_bar().words(words, None))
+                    .into_any_element(),
+            );
+        }
         let text = self.notice.clone()?;
         let theme = cx.theme().clone();
         Some(

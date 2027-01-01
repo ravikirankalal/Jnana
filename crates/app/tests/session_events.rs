@@ -410,6 +410,42 @@ fn commit_waits_for_a_manual_reconnect_and_never_goes_by_itself(cx: &mut TestApp
     assert!(!db.calls().iter().any(|call| call == "commit"), "and Commit is the user's to press");
 }
 
+/// A tab reconnecting with no bar of its own (the loss was told elsewhere):
+/// a Commit is held and said, from inside the grid's own update, the change
+/// is kept and the rows stay on show.
+#[gpui_kit::test]
+fn commit_while_reconnecting_without_a_bar_is_said_and_kept(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    ui.replay(cx, &tab, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let db = jnana_query::StandInEdits::default();
+    let (c, stand_in) = (controls.clone(), db.clone());
+    ui.act(cx, move |window, cx| {
+        c.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&stand_in);
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    // Lost, and no strip here: Retry starts the reconnect.
+    push(&ui, cx, id, vec![SessionEvent::State(snap(1, Link::Lost))]);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.retry_table_load(window, cx)));
+    assert!(tab.read_with(cx, |t, _| t.is_reconnecting() && !t.session_is_lost()));
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
+    cx.run_until_parked();
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    assert!(db.calls().is_empty(), "nothing is sent: {:?}", db.calls());
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("session-not-run").label(), Some("Not run: still reconnecting."));
+        assert!(shown(w, "edit-again"), "the change is kept, to run again");
+        assert!(!shown(w, "table-load-problem"), "the rows stay on show");
+    });
+}
+
 /// A silent tunnel with a change open and a tab that lost its session: the
 /// window asks once, and the tab's part waits for the answer.
 #[gpui_kit::test]
