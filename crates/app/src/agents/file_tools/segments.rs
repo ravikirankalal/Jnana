@@ -20,6 +20,9 @@ use crate::agents::errors::{AgentError, window_gone};
 use crate::agents::prompts::Registered;
 use crate::agents::tools::sleep;
 
+/// Why a part is not sent into a tab that lost its session.
+pub(super) const RECONNECTING: &str = "the tab is reconnecting after a lost session";
+
 /// Why a part of a run the user allowed on a card was not sent.
 pub(super) const CARD_CHANGED: &str = "the file changed while the approval card waited, so it no longer holds what was allowed";
 
@@ -47,6 +50,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             // The last thing before the run, with nothing awaited between.
             if let Some(why) = halted(cx) {
                 return Some(why);
+            }
+            // It began reconnecting while the card waited: nothing is sent.
+            if file.read(cx).is_reconnecting() {
+                return Some(RECONNECTING);
             }
             file.update(cx, |f, cx| {
                 // History keeps the agent's reason with the run's name ("Why").

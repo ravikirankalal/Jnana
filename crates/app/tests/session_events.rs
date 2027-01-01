@@ -233,10 +233,37 @@ fn the_lost_strip_never_says_nothing_was_undone_over_a_loss(cx: &mut TestAppCont
     push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![]), lost(None, vec![], vec![])]);
     let words = said(&ui, cx);
     assert!(words.starts_with("Transaction 7 was rolled back by the server."), "{words}");
-    // A reconnect that fails and then works still tells what was undone.
-    push(&ui, cx, id, vec![SessionEvent::ReconnectFailed { message: "refused".into(), by: Default::default() }, reconnected(vec![])]);
+    // A reconnect that fails and then works still tells what was undone,
+    // also when an idle session is lost while it stands failed.
+    push(&ui, cx, id, vec![SessionEvent::ReconnectFailed { message: "refused".into(), by: Default::default() }, lost(None, vec![], vec![]), reconnected(vec![])]);
     let words = said(&ui, cx);
     assert!(words.starts_with("Transaction 7 was rolled back by the server.") && !words.contains("nothing was undone"), "{words}");
+}
+
+/// A Reconnect that waits can be given up, by Esc or the strip's Cancel;
+/// a second lost transaction is said beside the first.
+#[gpui_kit::test]
+fn a_waiting_reconnect_is_cancelled_and_two_losses_are_both_said(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![])]);
+    for how in ["button", "escape"] {
+        ui.click(cx, "lost-strip-reconnect");
+        assert!(tab.read_with(cx, |t, _| t.is_reconnecting()), "{how}");
+        match how {
+            "button" => ui.click(cx, "lost-strip-cancel"),
+            _ => ui.press(cx, "escape"),
+        }
+        assert!(!tab.read_with(cx, |t, _| t.is_reconnecting()), "{how} ends the wait");
+        ui.look(cx, |w, _| assert_eq!(w.find("lost-strip-reconnect").label(), Some("Reconnect"), "{how}: still lost"));
+    }
+    push(&ui, cx, id, vec![lost(Some(lost_txn(9, &["UPDATE a SET x = 1"], 1)), vec![], vec![])]);
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Transaction 9 was rolled back by the server.") && said.ends_with("Transaction 7 was rolled back too."), "{said}");
+    });
 }
 
 /// A table tab's query line can't be typed in: no line and column for it.

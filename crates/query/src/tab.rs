@@ -834,6 +834,11 @@ pub struct QueryTab {
     lost_settings: Vec<String>,
     /// What the strip said was lost, while it says a reconnect failed.
     lost_before: Option<session_ui::LostStrip>,
+    /// Transactions lost before the one the strip names: id, and whether its
+    /// outcome is unknown.
+    lost_earlier: Vec<(jnana_db::TxnId, bool)>,
+    /// The tab's own Reconnect under way; dropping it leaves the pool's line.
+    reconnect_task: Option<gpui_kit::Task<()>>,
     /// Statements of the current (or last) run that reached the server.
     run_sent: usize,
     /// The run's table query was never sent: the session was found lost.
@@ -1094,6 +1099,8 @@ impl QueryTab {
             lost_temp: Vec::new(),
             lost_settings: Vec::new(),
             lost_before: None,
+            lost_earlier: Vec::new(),
+            reconnect_task: None,
             run_sent: 0,
             table_unread: false,
             table_reread: false,

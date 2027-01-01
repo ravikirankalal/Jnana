@@ -142,6 +142,8 @@ impl QueryTab {
             if self.running.is_some() {
                 self.run_ignored = true;
                 cx.notify();
+            } else if self.awaiting_reconnect.is_some() {
+                self.say_not_run_reconnecting(window, cx);
             }
             return;
         }
