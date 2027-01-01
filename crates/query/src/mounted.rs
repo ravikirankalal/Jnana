@@ -1,6 +1,6 @@
 //! The results grid as a block holds it: a Terminal tab's (installed by the
-//! app as its grid factory) and a query tab's Activity, one way of setting
-//! it up, sized to its rows.
+//! app as its grid factory), sized to its rows. A query tab's Activity prints
+//! its results and holds no grid.
 //!
 //! Not here: the grid's behaviour (`grid`), where it sits in a block and its
 //! bar (the screens).
@@ -13,7 +13,7 @@ use jnana_terminal::grid_host::MountedGrid;
 use jnana_ui::AppPrefs;
 use jnana_ui::system::UNIT_ROW;
 
-use crate::grid::{COMPACT_ROW, ResultsGrid};
+use crate::grid::ResultsGrid;
 use crate::grid_view::CachedGrid;
 
 /// A block's header: one row of the block's, the names; with the column types
@@ -21,11 +21,6 @@ use crate::grid_view::CachedGrid;
 pub(crate) fn block_header(cx: &App) -> Pixels {
     let lines = if AppPrefs::global(cx).is_show_column_types() { 2.5 } else { UNIT_ROW };
     rems(lines).to_pixels(cx.theme().font_size)
-}
-
-/// The box a grid of `rows` rows will need, held until it is made.
-pub(crate) fn estimated_height(rows: usize, cx: &App) -> Pixels {
-    block_header(cx) + COMPACT_ROW.table_row_height() * rows as f32
 }
 
 /// A grid for `rows`, whose box the block sizes to the rows it shows. Its

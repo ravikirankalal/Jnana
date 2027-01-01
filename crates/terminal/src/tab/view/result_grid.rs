@@ -2,10 +2,11 @@
 //! `terminal-result-grid`, `statement-unit`): the grid edge to edge across
 //! the block, no inset and no surface, and under it the result's last line
 //! ("Show all N rows" or "Show less" at its left, the row count and Grid |
-//! Raw at its right). Raw is the printed result as before. The grid is the
-//! app's (`grid_host`), mounted here once per block. Grid | Raw and "Show
-//! all" belong to each result, in memory only (`raw_blocks`,
-//! `expanded_blocks`): a result shows its first ten rows (Raw: ten lines),
+//! Raw at its right). A new result shows as Raw, the client's printed result;
+//! Grid is the app's (`grid_host`), mounted here once per block that shows it.
+//! Grid | Raw belongs to each result and is saved with its block (`show_as`);
+//! "Show all" is in memory only (`expanded_blocks`): a result shows its first
+//! ten rows (Raw: ten lines),
 //! and "Show all" opens every row in place (the grid draws at most
 //! `SHOW_ALL_LIMIT` rows; past that a line says so and that a copy has every
 //! row). An opened result (and a printed one opened with "Show more") folds
@@ -41,12 +42,6 @@ pub(super) const SHOW_ALL_LIMIT: usize = 500;
 const REVEAL: RowReveal = RowReveal { limit: RESULT_ROWS, cap: SHOW_ALL_LIMIT };
 
 impl TerminalTab {
-    /// How the block's result shows now: a block left on the default Grid
-    /// shows as Raw when its own switch was turned to Raw (this block only).
-    pub(super) fn result_view(&self, block: &Block) -> ShowAs {
-        if block.show_as == ShowAs::Grid && self.raw_blocks.contains(&block.id) { ShowAs::Table } else { block.show_as }
-    }
-
     /// How many rows a finished Grid or Raw result keeps behind its "Show
     /// all" line: `Some` for every such result of more than [`RESULT_ROWS`]
     /// rows that was not expanded. It does not depend on whether the grid is
@@ -55,7 +50,7 @@ impl TerminalTab {
     /// so no result of over ten rows is drawn whole without the button.
     pub(super) fn rows_hidden(&self, block: &Block) -> Option<usize> {
         let rows = block.table.as_ref()?.rows.len();
-        let shows_rows = matches!(self.result_view(block), ShowAs::Grid | ShowAs::Table);
+        let shows_rows = block.show_as.is_grid_or_table();
         REVEAL.hidden(rows, self.expanded_blocks.contains(&block.id)).filter(|_| shows_rows && !block.is_running())
     }
 
@@ -73,7 +68,7 @@ impl TerminalTab {
         let id = block.id;
         let total = block.table.as_ref().map_or(0, |t| t.rows.len());
         let tab = cx.weak_entity();
-        let words = Self::show_all_words(total, hidden, self.result_view(block) == ShowAs::Grid);
+        let words = Self::show_all_words(total, hidden, block.show_as == ShowAs::Grid);
         let line = ShowAllLine::new(SharedString::from(format!("terminal-block-show-all-{id}")), words, move |_, _, cx| {
             _ = tab.update(cx, |t, cx| t.expand_result(id, cx));
         });
@@ -86,14 +81,14 @@ impl TerminalTab {
     pub(super) fn rows_opened(&self, block: &Block) -> bool {
         self.expanded_blocks.contains(&block.id)
             && !block.is_running()
-            && matches!(self.result_view(block), ShowAs::Grid | ShowAs::Table)
+            && block.show_as.is_grid_or_table()
             && block.table.as_ref().is_some_and(|t| t.rows.len() > RESULT_ROWS)
     }
 
     /// Whether "Show more" has opened the block's printed result past its
     /// first [`PAGE_LINES`] lines.
     pub(super) fn lines_opened(&self, block: &Block) -> bool {
-        matches!(self.result_view(block), ShowAs::Grid | ShowAs::Table) && block.shown > PAGE_LINES && block.lines.len() > PAGE_LINES
+        block.show_as.is_grid_or_table() && block.shown > PAGE_LINES && block.lines.len() > PAGE_LINES
     }
 
     /// What the block's menu offers for its result: `Some(true)` "Show
@@ -151,7 +146,7 @@ impl TerminalTab {
     /// lines that stand in for an unmounted grid stop at the same row.
     pub(super) fn rows_cut(&self, block: &Block) -> Option<usize> {
         let rows = block.table.as_ref()?.rows.len();
-        REVEAL.cut(rows, self.expanded_blocks.contains(&block.id)).filter(|_| !block.is_running() && self.result_view(block) == ShowAs::Grid)
+        REVEAL.cut(rows, self.expanded_blocks.contains(&block.id)).filter(|_| !block.is_running() && block.show_as == ShowAs::Grid)
     }
 
     /// After "Show all" on a result of more than [`SHOW_ALL_LIMIT`] rows: the
@@ -178,7 +173,7 @@ impl TerminalTab {
         cx.has_global::<ResultGridFactory>()
             && !block.is_running()
             && block.table.as_ref().is_some_and(|t| !t.is_empty())
-            && match self.result_view(block) {
+            && match block.show_as {
                 ShowAs::Grid => self.grids.contains_key(&block.id),
                 ShowAs::Table => true,
                 _ => false,
@@ -201,7 +196,7 @@ impl TerminalTab {
         let wanted: Vec<u64> = self
             .blocks
             .iter()
-            .filter(|b| self.result_view(b) == ShowAs::Grid && !b.is_running() && b.table.as_ref().is_some_and(|t| !t.is_empty()))
+            .filter(|b| b.show_as == ShowAs::Grid && !b.is_running() && b.table.as_ref().is_some_and(|t| !t.is_empty()))
             .map(|b| b.id)
             .collect();
         self.grids.retain(|id, _| wanted.contains(id));
@@ -217,19 +212,10 @@ impl TerminalTab {
         }
     }
 
-    /// The bar's choice: Grid or Raw, for this one result (a block that was
-    /// set to the printed table by name moves with it); no other changes.
+    /// The bar's choice: Grid or Raw, for this one result; no other changes.
     fn choose_result_view(&mut self, block: u64, grid: bool, cx: &mut Context<Self>) {
-        if grid {
-            self.raw_blocks.remove(&block);
-        } else {
-            self.raw_blocks.insert(block);
-        }
-        if let Some(b) = self.block_by_id_mut(block)
-            && grid
-            && b.show_as == ShowAs::Table
-        {
-            b.show_as = ShowAs::Grid;
+        if let Some(b) = self.block_by_id_mut(block) {
+            b.show_as = if grid { ShowAs::Grid } else { ShowAs::Table };
         }
         self.save(cx);
         cx.notify();
@@ -239,7 +225,7 @@ impl TerminalTab {
     /// left, the row count and Grid | Raw at its right.
     pub(super) fn result_bar(&self, block: &Block, open: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let id = block.id;
-        let grid = self.result_view(block) == ShowAs::Grid;
+        let grid = block.show_as == ShowAs::Grid;
         let rows = block.table.as_ref().map_or(0, |t| t.rows.len());
         let mut count = format!("{rows} row{}", if rows == 1 { "" } else { "s" });
         if let Some(cut) = self.rows_cut(block) {

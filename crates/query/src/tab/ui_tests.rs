@@ -3793,6 +3793,11 @@ mod query_results {
         });
         terminal.update_in(&mut vcx, |t, window, cx| t.submit("select 1;", window, cx));
         vcx.run_until_parked();
+        // A new result is Raw: its switch gives the grid.
+        terminal.update(&mut vcx, |t, cx| {
+            let id = t.blocks().last().map(|b| b.id).expect("the block");
+            t.set_show_as(id, jnana_terminal::ShowAs::Grid, cx).expect("it returned rows");
+        });
         for _ in 0..10 {
             vcx.update(|window, cx| {
                 window.render_frame(cx);
@@ -4216,22 +4221,22 @@ mod query_results {
                     tab.read_with(vcx, |t, _| (window, t.log.work.tabs, logs, grids, t.log.work.tab_spent, t.log.work.spent))
                 };
                 // Twice over the same log: what only the first pass asks for
-                // (a grid made as its block first comes near) ends with it.
+                // ends with it.
                 for pass in ["first", "second"] {
                     let before = counts(&vcx);
                     let extra = |vcx: &VisualTestContext| {
                         let (spacers, next) = (crate::tab::log_ui::SPACER_FRAMES.with(std::cell::Cell::get), NEXT_FRAME.with(std::cell::Cell::get));
-                        let (mounts, refits) = tab.read_with(vcx, |t, _| (t.log.mounts, t.log.work.refits));
-                        [crate::grid_view::width_frames(), refits, spacers, next, mounts]
+                        let refits = tab.read_with(vcx, |t, _| t.log.work.refits);
+                        [crate::grid_view::width_frames(), refits, spacers, next]
                     };
                     let asked = extra(&vcx);
                     let parts = crate::grid::drawn_parts();
-                    let (median, worst, [mounted, drawn, frames]) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0, &|vcx| {
-                        [tab.read_with(vcx, |t, _| t.log.mounts), crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)]
+                    let (median, worst, [drawn, frames]) = time_wheel(&mut vcx, at, &|vcx| log_offset(&tab, vcx).0, &|vcx| {
+                        [crate::grid_view::draws(), pane.read_with(vcx, |p, _| p.renders)]
                     });
                     let after = counts(&vcx);
                     let now = extra(&vcx);
-                    let [width, refits, spacers, next, mounts] = std::array::from_fn(|i| now[i] - asked[i]);
+                    let [width, refits, spacers, next] = std::array::from_fn(|i| now[i] - asked[i]);
                     let built = tab.read_with(&vcx, |t, _| t.log.work.built);
                     let per = |n: usize| n as f64 / 200.;
                     eprintln!("{n} statements, {what}, {pass} pass: median {median:.2} ms a step, worst {worst:.2} ms");
@@ -4244,9 +4249,9 @@ mod query_results {
                         (after.4 - before.4).as_secs_f64() * 5.,
                         (after.5 - before.5).as_secs_f64() * 5.,
                     );
-                    eprintln!("    the worst step mounted {mounted} grids, drew {drawn}, in {frames} window frames");
+                    eprintln!("    the worst step drew {drawn} grids, in {frames} window frames");
                     eprintln!(
-                        "    in 200 steps: {mounts} grids made; {next} next-frame callbacks; frames asked for: {width} for a grid's new width, {refits} by the log (a grid's height or one made on screen), {spacers} by a spacer on screen",
+                        "    in 200 steps: {next} next-frame callbacks; frames asked for: {width} for a grid's new width, {refits} by the log (blocks to measure), {spacers} by a spacer on screen",
                     );
                     eprintln!("{}", parts_a_step(parts));
                     let tall = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().size.height);
@@ -4411,8 +4416,8 @@ mod query_results {
         );
     }
 
-    /// Scrolling a long Activity highlights no statement again, mounts no
-    /// grid it already had and builds only the blocks near the view.
+    /// Scrolling a long Activity highlights no statement again, prints no
+    /// result again and builds only the blocks near the view.
     #[gpui_kit::test]
     fn scrolling_a_long_activity_repeats_no_work(cx: &mut TestAppContext) {
         const N: usize = 60;
@@ -4441,78 +4446,16 @@ mod query_results {
             }
             most
         };
-        let work = |vcx: &VisualTestContext| tab.read_with(vcx, |t, _| (t.log.work.styled.get(), t.log.mounts, t.log.grids.len()));
+        let work = |vcx: &VisualTestContext| tab.read_with(vcx, |t, _| (t.log.work.styled.get(), t.log.words.borrow().len()));
 
         let drawn = log_renders(&tab, &vcx);
         pass(&mut vcx);
         assert!(log_renders(&tab, &vcx) > drawn, "the wheel draws the log");
         let first = work(&vcx);
-        assert_eq!(first, (N, 50, 50), "each statement coloured once, and each kept result's grid made once");
+        assert_eq!(first, (N, 50), "each statement coloured once, and each kept result printed once");
         let most = pass(&mut vcx);
-        assert_eq!(work(&vcx), first, "a second look colours and mounts nothing");
+        assert_eq!(work(&vcx), first, "a second look colours and prints nothing");
         assert!(most > 0 && most <= N / 2, "only blocks near the view are built: {most} of {N}");
-    }
-
-    /// A step in a long Activity draws the grids that show and no other,
-    /// and after a jump no grid on screen is an empty box.
-    #[gpui_kit::test]
-    fn a_long_activity_draws_the_grids_that_show(cx: &mut TestAppContext) {
-        const N: usize = 30;
-        let (tab, mut vcx) = file_tab(cx);
-        vcx.update(|_, cx| {
-            jnana_terminal::init(cx);
-            // The log's scrollbar fades in over 300 ms of the clock, asking a
-            // frame of its own each time, which draws the log again. That is
-            // not what a step is counted for here.
-            cx.set_reduce_motion(true);
-        });
-        let seqs = log_statements(&tab, &mut vcx, N);
-        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
-        settle_log(&tab, &mut vcx, N);
-        let at = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().center());
-        vcx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
-
-        // The grid boxes any of which shows.
-        let showing = |vcx: &mut VisualTestContext| {
-            let view = tab.read_with(vcx, |t, _| t.log.scroll.bounds());
-            vcx.update(|window, _| {
-                seqs.iter()
-                    .filter_map(|seq| window.try_find(SharedString::from(format!("log-{seq}-grid"))).map(|e| e.bounds()))
-                    .filter(|b| b.intersects(&view))
-                    .collect::<Vec<_>>()
-            })
-        };
-        let drawn_at = |drawn: &[gpui_kit::Bounds<gpui_kit::Pixels>], place: &gpui_kit::Bounds<gpui_kit::Pixels>| {
-            drawn.iter().any(|d| (d.origin.y - place.origin.y).abs() < gpui_kit::px(1.) && (d.origin.x - place.origin.x).abs() < gpui_kit::px(1.))
-        };
-
-        let view = tab.read_with(&vcx, |t, _| t.log.scroll.bounds());
-        for jump in ["the top", "the foot", "a page up", "a page up again", "a page down"] {
-            crate::grid_view::take_drawn();
-            match jump {
-                "the top" => tab.update(&mut vcx, |t, _| t.log.scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)))),
-                "the foot" => tab.update(&mut vcx, |t, _| t.log.scroll.scroll_to_bottom()),
-                "a page down" => wheel(&mut vcx, at, -f32::from(view.size.height)),
-                _ => wheel(&mut vcx, at, f32::from(view.size.height)),
-            }
-            settle(&tab, &mut vcx);
-            let drawn = crate::grid_view::take_drawn();
-            let places = showing(&mut vcx);
-            assert!(!places.is_empty(), "{jump}: grids on screen");
-            for place in &places {
-                assert!(drawn_at(&drawn, place), "{jump}: an empty box at {place:?}");
-            }
-
-            // A small step, with every grid near the view already there.
-            let before = crate::grid_view::draws();
-            wheel(&mut vcx, at, if jump == "the top" { -2. } else { 2. });
-            let drawn = crate::grid_view::take_drawn();
-            let places = showing(&mut vcx);
-            for place in &places {
-                assert!(drawn_at(&drawn, place), "{jump}, a step: an empty box at {place:?}");
-            }
-            assert_eq!(crate::grid_view::draws() - before, places.len(), "{jump}: a step draws the grids that show, of {N}");
-        }
     }
 
     /// A block's grid at its full height in a box that scrolls, as a long
@@ -4645,47 +4588,8 @@ mod query_results {
         }
     }
 
-    /// Scrolling a long Activity makes no grid live; the one that ends up
-    /// resting under the pointer goes live without the mouse moving.
-    #[gpui_kit::test]
-    fn a_grid_goes_live_only_once_a_scroll_rests_under_the_pointer(cx: &mut TestAppContext) {
-        const N: usize = 30;
-        let (tab, mut vcx) = file_tab(cx);
-        vcx.update(|_, cx| jnana_terminal::init(cx));
-        let seqs = log_statements(&tab, &mut vcx, N);
-        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
-        settle_log(&tab, &mut vcx, N);
-        let at = tab.read_with(&vcx, |t, _| t.log.scroll.bounds().center());
-        let live = |vcx: &mut VisualTestContext| {
-            vcx.update(|window, cx| {
-                window.render_frame(cx);
-                window.simulate_next_frame(cx);
-                window.render_frame(cx);
-                !window.find_all(("col-header", 1usize)).is_empty()
-            })
-        };
-        let mut under = false;
-        for _ in 0..40 {
-            wheel(&mut vcx, at, 90.);
-            assert!(!live(&mut vcx), "no grid is live while the log moves");
-            under = vcx.update(|window, _| {
-                seqs.iter().any(|seq| window.try_find(SharedString::from(format!("log-{seq}-grid"))).is_some_and(|e| e.bounds().contains(&at)))
-            });
-            if under {
-                break;
-            }
-        }
-        assert!(under, "the scroll ends with a grid under the pointer");
-        vcx.executor().advance_clock(Duration::from_millis(200));
-        vcx.run_until_parked();
-        assert!(live(&mut vcx), "rested, it is live");
-        wheel(&mut vcx, at, 90.);
-        assert!(!live(&mut vcx), "and still again once it moves");
-    }
-
-    /// A long log draws only what is near the view and makes only the grids
-    /// shown there; no block on screen is a blank; and it follows new
-    /// blocks only from its foot.
+    /// A long log draws only what is near the view; no block on screen is a
+    /// blank; and it follows new blocks only from its foot.
     #[gpui_kit::test]
     fn a_long_activity_log_draws_and_follows_like_the_terminal(cx: &mut TestAppContext) {
         let (tab, mut vcx) = file_tab(cx);
@@ -4703,8 +4607,7 @@ mod query_results {
         assert!(there(&mut vcx, format!("log-{last}-outcome")), "the newest, at the foot");
         assert!(there(&mut vcx, format!("activity-spacer-{first}")), "far above: a spacer");
         assert!(!there(&mut vcx, format!("activity-spacer-{late}")), "near the view: drawn");
-        let grids = tab.read_with(&vcx, |t, _| (t.log.grids.contains_key(&last), t.log.grids.len()));
-        assert!(grids.0 && grids.1 < seqs.len(), "grids for what was drawn, not for all: {grids:?}");
+        assert!(there(&mut vcx, format!("log-{last}-raw")), "its rows, printed");
 
         // Scrolled up to read: nothing on screen is blank, and a new block
         // leaves the view where it is.
@@ -4773,9 +4676,8 @@ mod query_results {
         assert!(offers(&mut vcx), "the menu");
     }
 
-    /// Switching to Activity: the newest entries and their grids are there
-    /// in the first frame, and a second switch makes no grid and no colours
-    /// again.
+    /// Switching to Activity: the newest entries and their printed rows are
+    /// there in the first frame, and a second switch makes no colours again.
     #[gpui_kit::test]
     fn a_second_switch_to_activity_makes_nothing_new(cx: &mut TestAppContext) {
         let (tab, mut vcx) = file_tab(cx);
@@ -4788,19 +4690,21 @@ mod query_results {
             }
             t.show_activity(window, cx);
         });
-        vcx.update(|window, cx| window.render_frame(cx));
-        assert!(tab.read_with(&vcx, |t, _| t.log.grids.contains_key(&last)), "the newest grid is made with the first frame");
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(SharedString::from(format!("log-{last}-raw"))).is_some(), "the newest result, in the first frame");
+        });
         for _ in 0..8 {
             settle(&tab, &mut vcx);
         }
-        let made = tab.read_with(&vcx, |t, _| (t.log.mounts, t.log.styles.borrow().1.len()));
+        let made = tab.read_with(&vcx, |t, _| t.log.styles.borrow().1.len());
 
         tab.update_in(&mut vcx, |t, window, cx| t.toggle_activity(window, cx));
         settle(&tab, &mut vcx);
         assert!(!tab.read_with(&vcx, |t, _| t.activity_front()));
         tab.update_in(&mut vcx, |t, window, cx| t.toggle_activity(window, cx));
         settle(&tab, &mut vcx);
-        assert_eq!(tab.read_with(&vcx, |t, _| (t.log.mounts, t.log.styles.borrow().1.len())), made);
+        assert_eq!(tab.read_with(&vcx, |t, _| t.log.styles.borrow().1.len()), made);
     }
 
     /// Nothing reached the server, so nothing may be read as a run: the

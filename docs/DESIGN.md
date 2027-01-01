@@ -526,7 +526,8 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 - The output of a query or table tab is one tab row (`ResultTabs`): Activity pinned at the left, then one tab per result of the last run, then Plan; the receipt and commands stay at the right end while a result is in front.
 - Activity is drawn as the Terminal is: one `LogBlock` per statement, oldest first, newest at the bottom, no prompt. The two share one set of block parts.
-- A result in Activity shows its first 5 rows, then the row count and Open; it is never opened out there (board `activity-open`). The Terminal shows 10, then "Show all".
+- A result in Activity shows its first 5 rows as the engine's client prints them (widths from those rows, without the client's count line), then the row count and Open; it is never opened out there (board `activity-open`). It has no Grid | Raw: Open gives the grid. The Terminal shows 10, then "Show all".
+- A new Terminal result shows as Raw; Grid is one click away on its own Grid | Raw, which is kept with the block. A block saved without a view stays a grid. Result tabs and table tabs are grids.
 - Open stands only on a result with at least one row; nothing marks its absence. It chooses the latest run's tab, or adds a read-only tab after the run's ("from 18:42", a close button) that stays until closed. Kept in part: "500 of 10,000 rows kept", and Run again for a read.
 - In Activity ↵ on a chosen block opens its result (its menu when it has none); Shift+F10 opens the menu.
 

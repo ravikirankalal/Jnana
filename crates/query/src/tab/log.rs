@@ -22,7 +22,6 @@ use gpui_kit::{App, Context, EntityId, FocusHandle, ScrollHandle, SharedString, 
 use jnana_activity::groups::Own;
 use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Engine, Origin, TxnId};
-use jnana_terminal::grid_host::MountedGrid;
 use jnana_ui::sql_hl::Styles;
 use jnana_ui::system::{BlockCommandMenu, BlockOpen, NoteTone, TxnEnding};
 
@@ -96,12 +95,13 @@ pub(super) struct BlockText {
     pub(super) literal: Option<SharedString>,
 }
 
-/// A kept result's words, made once (kept rows never change).
-#[derive(Default)]
+/// A kept result as it is printed in its block, made once (kept rows never
+/// change).
 pub(super) struct ResultText {
-    /// The grid's spoken name, with the rows shown and whether the grid was
-    /// there.
-    pub(super) said: Option<(usize, bool, SharedString)>,
+    /// The first rows as the engine's client prints them.
+    pub(super) lines: Rc<[SharedString]>,
+    /// The printed lines' sideways scroll, kept across draws.
+    pub(super) scroll: ScrollHandle,
 }
 
 /// What drawing Activity has cost, for the headless tests of scrolling.
@@ -112,7 +112,7 @@ pub(super) struct Work {
     pub(super) styled: std::cell::Cell<usize>,
     /// Blocks built in full by the last draw.
     pub(super) built: usize,
-    /// Draws that asked for one more frame for a grid's height.
+    /// Draws that asked for one more frame to measure blocks.
     pub(super) refits: usize,
     /// Time spent in `render_log` since the tab opened.
     pub(super) spent: std::time::Duration,
@@ -200,8 +200,8 @@ impl<'a> Block<'a> {
 /// [`QueryTab::render_log`] comes to read must be added here**, or the log
 /// goes stale.
 ///
-/// Not here: what redraws the view by itself (a grid, the find field, a
-/// hover or a scroll inside the log, a theme, size or focus change).
+/// Not here: what redraws the view by itself (the find field, a hover or a
+/// scroll inside the log, a theme, size or focus change).
 #[derive(PartialEq)]
 pub(super) struct LogFacts {
     /// Entries never change once read: their number and both ends say
@@ -209,7 +209,6 @@ pub(super) struct LogFacts {
     entries: (usize, Option<u64>, Option<u64>),
     /// Nor do kept rows: which statements have them.
     results: Vec<u64>,
-    grids: usize,
     reads_open: HashSet<u64>,
     /// Never-sent and transaction rows, earlier runs' and the newest's.
     past: Vec<NotSentRow>,
@@ -230,7 +229,6 @@ impl QueryTab {
         LogFacts {
             entries: (log.entries.len(), log.entries.front().map(|e| e.seq), log.entries.back().map(|e| e.seq)),
             results: log.results.keys().copied().collect(),
-            grids: log.grids.len(),
             reads_open: log.reads_open.clone(),
             past: log.past.iter().cloned().collect(),
             current: self.not_sent.clone(),
@@ -266,9 +264,7 @@ pub(super) struct TabLog {
     kept_grids: HashSet<EntityId>,
     pending: Vec<Pending>,
     pub(super) results: BTreeMap<u64, KeptResult>,
-    /// The grids the blocks draw, made when first drawn.
-    pub(super) grids: HashMap<u64, MountedGrid>,
-    /// A grid drew past its box this frame: draw once more.
+    /// Blocks are still to be measured: draw once more.
     pub(super) refit: std::cell::Cell<bool>,
     /// Folds of Jnana's own statements the user opened, by their first one.
     pub(super) reads_open: HashSet<u64>,
@@ -299,8 +295,6 @@ pub(super) struct TabLog {
     /// Each statement's colours and whether it only reads, made once per
     /// text, engine and theme (the first field is the theme's).
     pub(super) styles: RefCell<(usize, HashMap<(Engine, SharedString), (Rc<Styles>, bool)>)>,
-    /// Grids made since the tab opened: a second look makes none.
-    pub(super) mounts: usize,
     /// When Activity was last brought forward, until its frame is drawn
     /// (`JNANA_TIMING`).
     pub(super) switched: Option<Instant>,
@@ -335,7 +329,6 @@ impl TabLog {
             kept_grids: HashSet::new(),
             pending: Vec::new(),
             results: BTreeMap::new(),
-            grids: HashMap::new(),
             refit: Default::default(),
             reads_open: HashSet::new(),
             past: VecDeque::new(),
@@ -353,7 +346,6 @@ impl TabLog {
             scrolls: 0,
             measured: HashSet::new(),
             styles: Default::default(),
-            mounts: 0,
             switched: None,
             drew_at: None,
             commands: None,
@@ -368,7 +360,6 @@ impl TabLog {
         self.entries.clear();
         self.pending.clear();
         self.results.clear();
-        self.grids.clear();
         self.past.clear();
         self.count = None;
         self.texts.borrow_mut().clear();
@@ -429,7 +420,6 @@ impl TabLog {
         self.pending = waiting;
         while self.results.len() > KEPT_RESULTS {
             if let Some((seq, _)) = self.results.pop_first() {
-                self.grids.remove(&seq);
                 self.words.borrow_mut().remove(&seq);
             }
         }
