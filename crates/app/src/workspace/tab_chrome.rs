@@ -431,6 +431,7 @@ impl Workspace {
         // The row's one plan, over the bar's tabs, whatever their kind.
         let conn_id = conn.id;
         let bar = self.bar_tabs(conn_id);
+        let no_tab = bar.is_empty();
         // Behind the first page no tab is the one in front.
         let covered = self.start_page_open();
         let bar_selected = self.bar_front(conn_id, &bar).filter(|_| !covered);
@@ -617,7 +618,9 @@ impl Workspace {
         // is as wide as its tabs, so with room the buttons still follow the
         // last tab, and with none they stay in sight (inside the list the
         // scroll clipped them).
-        let commands = h_flex().flex_none().child(new_buttons);
+        // With no tab the suffix alone would make the bar as low as its
+        // buttons, and it stands on the strip's foot: it keeps a tab's height.
+        let commands = h_flex().flex_none().when(no_tab, |c| c.h(jnana_ui::TAB_HEIGHT)).child(new_buttons);
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             // Large tabs: 36px in the 38px bar (decision 9).
             .large()

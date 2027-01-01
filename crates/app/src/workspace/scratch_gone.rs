@@ -61,10 +61,12 @@ impl Workspace {
         let failed = failed_words(&outcome);
         let said: Vec<String> = moved.iter().chain(failed.iter()).cloned().collect();
         // One notice for both, so neither covers the other.
-        let (title, kind) = match (&moved, &failed) {
-            (_, None) => ("The scratch tab is gone", NotificationType::Info),
-            (None, Some(_)) => ("A scratch file couldn’t be moved", NotificationType::Warning),
-            (Some(_), Some(_)) => ("The scratch tab is gone; one file couldn’t be moved", NotificationType::Warning),
+        let (title, kind): (SharedString, _) = match (&moved, outcome.failed.len()) {
+            (_, 0) => ("The scratch tab is gone".into(), NotificationType::Info),
+            (None, 1) => ("A scratch file couldn’t be moved".into(), NotificationType::Warning),
+            (None, n) => (format!("{n} scratch files couldn’t be moved").into(), NotificationType::Warning),
+            (Some(_), 1) => ("The scratch tab is gone; one file couldn’t be moved".into(), NotificationType::Warning),
+            (Some(_), n) => (format!("The scratch tab is gone; {n} files couldn’t be moved").into(), NotificationType::Warning),
         };
         if !said.is_empty() {
             window.push_notification(toast::<MovedToast>(title, said.join(" "), kind), cx);
@@ -179,7 +181,7 @@ impl Workspace {
     }
 }
 
-fn toast<T: 'static>(title: &'static str, message: String, kind: NotificationType) -> Notification {
+fn toast<T: 'static>(title: impl Into<SharedString>, message: String, kind: NotificationType) -> Notification {
     Notification::new().id::<T>().title(title).message(SharedString::from(message)).with_type(kind).autohide(false).placement(gpui_kit::Anchor::BottomRight)
 }
 

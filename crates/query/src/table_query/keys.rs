@@ -65,6 +65,16 @@ impl ResultsControls {
         matches!(ForeignKeys::global(cx).read(cx).out_of(connection, &schema, &table.target.name), Known::Reading)
     }
 
+    /// Why the keys of the table on show couldn't be read, if they couldn't.
+    pub(super) fn keys_failed(&self, cx: &App) -> Option<SharedString> {
+        let (connection, schema) = self.keyed_rows(cx)?;
+        let table = self.table.as_ref()?;
+        match ForeignKeys::global(cx).read(cx).out_of(connection, &schema, &table.target.name) {
+            Known::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
     /// The keys held have changed. Forgotten ones are read again while rows
     /// are on show; a failed read waits for the next run.
     pub(super) fn keys_arrived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
