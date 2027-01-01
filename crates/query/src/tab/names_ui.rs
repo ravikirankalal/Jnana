@@ -2,11 +2,13 @@
 //! Rename query…, Let Jnana name it, Keep the old name, Name queries in this
 //! file, and the names the tab title and the location row show. The rules
 //! are `jnana_db::names`; the plan is [`crate::naming`].
+//!
+//! Not here: how long the note stays (`leaving`).
 
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::dialog::DialogFooter;
@@ -25,6 +27,8 @@ use jnana_ui::{AppIcon, AppPrefs};
 
 use super::{QueryTab, RunKind};
 use crate::naming::{self, Note, Options, Plan};
+
+mod leaving;
 
 /// The narrowest editor the note floats over, in rem.
 pub(super) const FLOATS_FROM: f32 = 30.;
@@ -49,6 +53,8 @@ pub(super) struct NameNote {
     /// The editor's text right after the naming edit: Undo and Keep the old
     /// name act only while it is unchanged.
     text_after: String,
+    /// It goes by itself.
+    time: leaving::Time,
 }
 
 impl QueryTab {
@@ -140,7 +146,7 @@ impl QueryTab {
             self.apply_names(&plan, engine, window, cx);
             let starts: Vec<usize> = self.statements.iter().map(|s| s.range().start).collect();
             if let Some(note) = Note::of(&plan, if kind == RunKind::Script { self.statements.len() } else { ran }, &|ix| starts.get(ix).copied().unwrap_or(0)) {
-                self.name_note = Some(NameNote { note, text_after: self.editor.read(cx).value().to_string() });
+                self.name_note = Some(NameNote { note, text_after: self.editor.read(cx).value().to_string(), time: leaving::Time::new(window, cx) });
             }
         }
         // The run's own numbering: a script sends every statement, the
@@ -179,6 +185,7 @@ impl QueryTab {
         self.name_note = Some(NameNote {
             note: Note::Script { ran: 0, named },
             text_after: self.editor.read(cx).value().to_string(),
+            time: leaving::Time::new(window, cx),
         });
         cx.notify();
     }
@@ -422,10 +429,10 @@ impl QueryTab {
         self.statements.get(0).and_then(|s| s.name()).map(|n| SharedString::from(n.to_string()))
     }
 
-    /// The note after a run that named: floating over the editor's top
-    /// right, or, in a narrow editor, a row under it that wraps.
-    pub(super) fn render_name_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let narrow = self.editor_narrow;
+    /// The note after a run that named: floating in the editor's top right
+    /// corner (left of its tools, which place it), or, with `under`, a row
+    /// under the code that wraps.
+    pub(super) fn render_name_note(&self, under: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.name_note.as_ref()?;
         // The pill is about the text the naming left: any edit since hides it.
         if self.editor.read(cx).value().as_ref() != current.text_after {
@@ -442,17 +449,40 @@ impl QueryTab {
         };
         let undo_label = if cfg!(target_os = "macos") { "Undo ⌘Z" } else { "Undo Ctrl+Z" };
         let action = |id: &'static str, label: &'static str| Button::new(id).link().xsmall().label(label);
+        let (unseen, held) = current.time.wants_telling();
+        let drawn = cx.entity().downgrade();
         // Boards Main and EditedRerun: a small floating pill at the top
         // right of the editor, over the text, not a bar under it.
         Some(
             h_flex()
                 .id("query-name-note")
                 .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(headline.clone())
+                .track_focus(&current.time.focus)
+                // A click on its words leaves the keyboard where it is.
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_hover(cx.listener(|this, over: &bool, window, cx| this.hold_name_note(Some(*over), None, window, cx)))
+                // Drawn, its time starts. And the pointer can leave while the
+                // note isn't drawn (another tab in front), which no hover tells.
+                .on_prepaint(move |bounds, window, cx| {
+                    let left = held && !bounds.contains(&window.mouse_position());
+                    if unseen || left {
+                        window.defer(cx, move |window, cx| {
+                            _ = drawn.update(cx, |this, cx| {
+                                if left {
+                                    this.hold_name_note(Some(false), None, window, cx);
+                                }
+                                this.name_note_seen(window, cx);
+                            })
+                        });
+                    }
+                })
                 .map(|this| {
-                    if narrow {
+                    if under {
                         this.w_full().flex_none().flex_wrap().border_t_1()
                     } else {
-                        this.absolute().top_2().right_4().max_w(relative(0.9)).border_1().rounded(theme.radius).shadow_md().occlude()
+                        this.max_w(relative(1.)).border_1().rounded(theme.radius).shadow_md().occlude()
                     }
                 })
                 .pl_2p5()

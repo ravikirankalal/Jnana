@@ -87,6 +87,7 @@ mod delegate;
 pub(crate) use delegate::drawn_parts;
 mod editing;
 mod edits;
+mod excerpt;
 mod field;
 use field::Field;
 mod header;
@@ -103,6 +104,7 @@ mod rows;
 mod rules;
 pub(crate) use rules::{ColumnRule, Takes};
 mod saved;
+mod sight;
 mod still;
 mod tab_edit;
 mod temporal;
@@ -230,6 +232,12 @@ pub struct ResultsGrid {
     /// a key pressed on a focused grid that is in no frame yet reaches
     /// nothing.
     keys_from: Option<gpui_kit::FocusHandle>,
+    /// Where the grid stood when it was last drawn: an open cell's field
+    /// stays inside it.
+    pub(crate) viewport: Rc<std::cell::Cell<Option<gpui_kit::Bounds<Pixels>>>>,
+    /// The cell that closed because it went out of sight, while the
+    /// selection is still on it.
+    left_behind: Option<sight::LeftBehind>,
     /// View row → data row: the rows shown, in the order shown.
     order: Arc<Vec<usize>>,
     /// The local sort (regular tabs, or without a handler).
@@ -377,6 +385,8 @@ impl ResultsGrid {
             unsorted: false,
             behind: false,
             keys_from: None,
+            viewport: Rc::default(),
+            left_behind: None,
             reordered_at: None,
             #[cfg(test)]
             sorts_done: 0,

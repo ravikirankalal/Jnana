@@ -23,6 +23,8 @@
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, Window, div, rems};
+use jnana_db::console::{Console, ConsoleDefaults, LineRole};
+use jnana_db::{Column, Engine, Outcome, ResultSet, StatementKind, StatementResult};
 use jnana_ui::AppIcon;
 use jnana_ui::system::{BottomLine, Caption, IconButton, LogBlock, MarkKind, ResultItem, ResultStrip, SectionHeader};
 
@@ -33,7 +35,7 @@ pub const ACTIVITY_OPEN_RESULTS: Board = Board {
     id: "activity-open",
     phase: "29",
     title: "Activity keeps the record; a result opens in a tab",
-    note: "No result is opened out in Activity: it shows its first 5 rows, its count and Open, which puts it in a tab. An UPDATE, a COMMIT and a SELECT of nothing have no Open. Opened tabs stay until closed and say when they are from. The Terminal tab still opens results in place. Run again is offered for reads only.",
+    note: "No result is opened out in Activity: it shows its first 5 rows as the engine's client prints them (without the client's count line), its count and Open, which puts it in a tab, where the grid is. An UPDATE, a COMMIT and a SELECT of nothing have no Open. Opened tabs stay until closed and say when they are from. The Terminal tab still opens results in place. Run again is offered for reads only.",
     entry_points: &[
         EntryPoint { place: "Open on a result's line", opens: "that result in a tab (there already: the tab is chosen)", new: true },
         EntryPoint { place: "Enter on the chosen block (today: its menu)", opens: "the same; a block with no Open keeps opening its menu, and Shift+F10 opens the menu on any", new: true },
@@ -71,42 +73,53 @@ const KEPT_ORDER_ROWS: &[&[&str]] = &[
     &["5031", "held", "62.10"],
 ];
 
-/// A grid's id, columns and rows.
-type Table = (&'static str, &'static [(&'static str, &'static str)], &'static [&'static [&'static str]]);
+/// A result's columns and rows.
+type Table = (&'static [(&'static str, &'static str)], &'static [&'static [&'static str]]);
 
-/// A read of `total` rows: the first of them, then its count and Open.
-fn result(block: LogBlock, total: usize, took: &'static str, shown: Table, window: &mut Window, cx: &mut App) -> LogBlock {
-    let (id, columns, rows) = shown;
-    let (height, table) = grid(id, columns, rows, window, cx);
-    let said = if rows.len() < total { format!("Result grid, first {} of {total} rows", rows.len()) } else { format!("Result grid, {total} rows") };
-    block.took(took).outcome(MarkKind::Read, "Read").opens(total, |_, _| {}).grid(said, height, table)
+/// A read of `total` rows: the first of them as the client prints them
+/// (without its count line), then the block's count and Open.
+fn result(mut block: LogBlock, total: usize, took: &'static str, shown: Table) -> LogBlock {
+    let (columns, rows) = shown;
+    let result = StatementResult {
+        sql: String::new(),
+        outcome: Outcome::Rows(ResultSet {
+            columns: columns.iter().map(|(name, ty)| Column::new(*name, *ty)).collect(),
+            cells: rows.iter().flat_map(|r| r.iter().map(|v| Some((*v).into()))).collect(),
+            truncated: false,
+        }),
+        elapsed: Default::default(),
+        error_kind: None,
+        note: None,
+        kind: StatementKind::Read,
+        warnings: 0,
+        sent: None,
+    };
+    let client = Console::new_with(Engine::Postgres, &ConsoleDefaults::jnana(Engine::Postgres)).formatter();
+    for line in client.format_lines(&result, false).into_iter().filter(|l| l.role != LineRole::Footer) {
+        block = block.raw_line(line.text);
+    }
+    block.took(took).outcome(MarkKind::Read, "Read").opens(total, |_, _| {})
 }
 
 /// Activity: results with rows, then the statements that have no Open.
-fn activity(window: &mut Window, cx: &mut App) -> AnyElement {
+fn activity() -> AnyElement {
     let count = result(
         LogBlock::new("ao-count", "SELECT count(*) FROM refunds WHERE status = 'open';").finished("18:40:02"),
         1,
         "3 ms",
-        ("ao-g1", COUNT_COLUMNS, COUNT_ROWS),
-        window,
-        cx,
+        (COUNT_COLUMNS, COUNT_ROWS),
     );
     let three = result(
         LogBlock::new("ao-three", "SELECT id, status, amount FROM refunds WHERE status = 'open';").name("Open refunds").finished("18:40:10"),
         3,
         "6 ms",
-        ("ao-g3", REFUND_COLUMNS, REFUND_ROWS),
-        window,
-        cx,
+        (REFUND_COLUMNS, REFUND_ROWS),
     );
     let many = result(
         LogBlock::new("ao-many", "SELECT id, status, total FROM orders ORDER BY placed_at;").name("Orders").finished("18:40:31"),
         10_000,
         "214 ms",
-        ("ao-gm", ORDER_COLUMNS, ORDER_ROWS),
-        window,
-        cx,
+        (ORDER_COLUMNS, ORDER_ROWS),
     );
     let none = LogBlock::new("ao-none", "SELECT id FROM refunds WHERE amount < 0;")
         .finished("18:40:44")
@@ -182,14 +195,12 @@ fn partly_kept(window: &mut Window, cx: &mut App) -> AnyElement {
     v_flex().w_full().child(strip).child(div().w_full().h(height).child(table)).child(line).into_any_element()
 }
 
-fn already_and_gone(window: &mut Window, cx: &mut App) -> AnyElement {
+fn already_and_gone() -> AnyElement {
     let block = result(
         LogBlock::new("ao-o1-block", "SELECT id, status, total FROM orders WHERE status = 'held';").name("Held orders").finished("18:42:05"),
         128,
         "9 ms",
-        ("ao-o1-grid", ORDER_COLUMNS, ORDER_ROWS),
-        window,
-        cx,
+        (ORDER_COLUMNS, ORDER_ROWS),
     )
     .selected(true);
     let tab = || opened(4, "Held orders", 128, "18:42");
@@ -213,8 +224,8 @@ fn already_and_gone(window: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 fn render(window: &mut Window, cx: &mut App) -> AnyElement {
-    let record = activity(window, cx);
-    let again = already_and_gone(window, cx);
+    let record = activity();
+    let again = already_and_gone();
     let kept = partly_kept(window, cx);
     v_flex()
         .id(ACTIVITY_OPEN_RESULTS.root)

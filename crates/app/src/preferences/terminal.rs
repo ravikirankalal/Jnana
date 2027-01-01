@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -14,7 +15,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     switch::Switch,
-    tab::{Tab, TabBar},
     tooltip::Tooltip,
     v_flex,
 };
@@ -26,13 +26,20 @@ use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
 use jnana_db::console::{ConsoleDefaults, SettingGroup, SettingInfo, SettingValue};
 use jnana_ui::AppPrefs;
+use jnana_ui::system::{SheetTab, SheetTabs};
 
 /// The engine tabs, in the canvas's order: name and client.
 const ENGINES: [(Engine, &str, &str); 3] =
-    [(Engine::Postgres, "Postgres", "psql"), (Engine::MySql, "MariaDB", "mariadb client"), (Engine::Oracle, "Oracle", "SQL*Plus / SQLcl")];
+    [(Engine::Postgres, "Postgres", "psql"), (Engine::MySql, "MariaDB", "the mariadb client"), (Engine::Oracle, "Oracle", "SQL*Plus / SQLcl")];
 
 pub(crate) fn engine_name(engine: Engine) -> &'static str {
     ENGINES.iter().find(|(e, _, _)| *e == engine).map_or("", |(_, name, _)| name)
+}
+
+/// The client a terminal on `engine` behaves like, said on its page.
+fn client_words(engine: Engine) -> String {
+    let client = ENGINES.iter().find(|(e, _, _)| *e == engine).map_or("", |(_, _, client)| client);
+    format!("A terminal here works like {client}.")
 }
 
 /// What is not a setting here, per engine (the canvas's note).
@@ -187,18 +194,14 @@ impl TerminalPane {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = ENGINES.iter().position(|(e, _, _)| *e == self.engine).unwrap_or(0);
-        let muted = cx.theme().muted_foreground;
-        TabBar::new("terminal-engines")
-            .underline()
-            .selected_index(selected)
-            .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                if let Some((engine, _, _)) = ENGINES.get(*ix) {
-                    this.select_engine(*engine, window, cx);
-                }
-            }))
-            .children(ENGINES.iter().map(|(_, name, client)| {
-                Tab::new().label(*name).suffix(div().ml_1p5().text_xs().text_color(muted).child(*client))
-            }))
+        let choose = cx.listener(|this, ix: &usize, window, cx| {
+            if let Some((engine, _, _)) = ENGINES.get(*ix) {
+                this.select_engine(*engine, window, cx);
+            }
+        });
+        ENGINES
+            .iter()
+            .fold(SheetTabs::new("terminal-engines", selected, move |n, window, cx| choose(&n, window, cx)), |tabs, (_, name, _)| tabs.tab(SheetTab::place(*name)))
     }
 
     /// One setting's default: a switch, a choice, or a field.
@@ -357,7 +360,12 @@ impl Render for TerminalPane {
                         "Every new terminal starts from these, chosen for a clean render: one line per row, headings once, nulls shown. A terminal’s own changes stay in it; a default changed here leaves open terminals as they are.",
                     )),
             )
-            .child(self.render_tabs(cx))
+            .child(
+                v_flex().gap_1().child(self.render_tabs(cx)).child({
+                    let said = SharedString::from(client_words(engine));
+                    div().id("terminal-client").test_support().aria_label(said.clone()).text_xs().text_color(muted).child(said)
+                }),
+            )
             .child(self.render_table(cx))
             .child(div().text_xs().text_color(muted).child(fixed_note(engine)))
             .child(

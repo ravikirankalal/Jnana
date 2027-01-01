@@ -34,6 +34,9 @@ pub struct OpenCell {
     agent: bool,
     wrong: bool,
     tall: bool,
+    /// Which side it grows to, where that isn't the value's own.
+    leftward: Option<bool>,
+    upward: bool,
     offers: Vec<(SharedString, OnClick)>,
 }
 
@@ -42,7 +45,21 @@ impl OpenCell {
     /// own. Its parent is the positioned cell. Parts: `{id}-field`,
     /// `{id}-offer-{n}`.
     pub fn new(id: impl Into<SharedString>, field: impl IntoElement) -> Self {
-        Self { id: id.into(), field: field.into_any_element(), numeric: false, changed: false, agent: false, wrong: false, tall: false, offers: Vec::new() }
+        Self { id: id.into(), field: field.into_any_element(), numeric: false, changed: false, agent: false, wrong: false, tall: false, leftward: None, upward: false, offers: Vec::new() }
+    }
+
+    /// Where the room is: it grows to the left (`true`) or to the right,
+    /// whatever side the value is aligned to.
+    pub fn leftward(mut self, leftward: bool) -> Self {
+        self.leftward = Some(leftward);
+        self
+    }
+
+    /// A field of several lines with no room below: its foot stays on the
+    /// cell and it grows up.
+    pub fn upward(mut self) -> Self {
+        self.upward = true;
+        self
     }
 
     /// The field holds several lines: it grows down past the cell.
@@ -107,17 +124,18 @@ impl RenderOnce for OpenCell {
             .child(self.field);
         let wrong = self.wrong.then(|| div().flex_none().text_color(Tone::Danger.fg(cx)).child(Icon::new(AppIcon::Error).xsmall()));
         // What isn't the value stands at the side the field grows to.
-        let (before, after) = if numeric { (Some((offers, wrong)), None) } else { (None, Some((offers, wrong))) };
-        let tall = self.tall;
+        let leftward = self.leftward.unwrap_or(numeric);
+        let (before, after) = if leftward { (Some((offers, wrong)), None) } else { (None, Some((offers, wrong))) };
+        let (tall, upward) = (self.tall, self.tall && self.upward);
         let cell = h_flex()
             .id(id.clone())
             .test_support()
             .absolute()
-            .top_0()
-            .when(!tall, |cell| cell.bottom_0())
+            .when(!upward, |cell| cell.top_0())
+            .when(!tall || upward, |cell| cell.bottom_0())
             .when(tall, |cell| cell.min_h(relative(1.)))
-            .when(numeric, |cell| cell.right_0())
-            .when(!numeric, |cell| cell.left_0())
+            .when(leftward, |cell| cell.right_0())
+            .when(!leftward, |cell| cell.left_0())
             .min_w(relative(1.))
             .px_2()
             .gap_1()
@@ -167,6 +185,27 @@ mod tests {
             assert_eq!(bounds("long").left(), bounds("text").left());
             assert!(bounds("sum").left() < bounds("number").left());
             assert_eq!(bounds("sum").right(), bounds("number").right());
+        });
+    }
+
+    /// Where the owner says the room is, it grows that way: left of a text
+    /// cell at the grid's right edge, up from one in its last rows.
+    #[gpui_kit::test]
+    fn it_grows_to_the_side_it_is_told(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 600., 200., |_, _| {
+            let cell = |id: &'static str| div().id(id).test_support().relative().ml(px(300.)).mt(px(100.)).w(px(80.)).h(rems(1.4));
+            let lines = div().child("one").child("two").child("three");
+            v_flex()
+                .child(cell("edge").child(OpenCell::new("left", "leave at the side door and ring twice").leftward(true)))
+                .child(cell("foot").child(OpenCell::new("up", lines).tall().upward()))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let bounds = |id: &'static str| window.find(id).bounds();
+            assert_eq!(bounds("left").right(), bounds("edge").right());
+            assert!(bounds("left").left() < bounds("edge").left());
+            assert_eq!(bounds("up").bottom(), bounds("foot").bottom());
+            assert!(bounds("up").top() < bounds("foot").top());
         });
     }
 

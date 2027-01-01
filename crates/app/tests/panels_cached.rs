@@ -124,16 +124,6 @@ fn table_details_is_drawn_again_for_what_it_shows(cx: &mut TestAppContext) {
     let can = inspector.read_with(cx, |i, _| i.can_insert());
     let out = redraws(&ui, cx, |_, cx| cx.update(|cx| inspector.update(cx, |i, cx| i.set_can_insert(!can, cx))));
     assert_eq!(out, (true, false), "Insert offered or not");
-    let out = redraws(&ui, cx, |_, cx| {
-        cx.update(|cx| {
-            inspector.update(cx, |i, cx| {
-                let followed = i.object().map(|(_, schema, name)| jnana_explorer::TableName { schema: schema.clone(), name: name.clone() });
-                let context = jnana_explorer::DetailsContext { connection: id, chosen: None, followed, from_tab: Some("orders".into()), front_table: None, open: Vec::new() };
-                i.sync(Some(context), cx);
-            })
-        })
-    });
-    assert!(out.0, "the tab it says the table is from");
 }
 
 #[gpui_kit::test]

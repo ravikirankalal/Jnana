@@ -29,6 +29,7 @@ use crate::{Board, EntryPoint};
 
 mod data;
 mod pane;
+pub mod places;
 
 use pane::{Front, Pane, Place, Read, Start};
 
@@ -42,14 +43,13 @@ pub const TABLE_DETAILS: Board = Board {
         EntryPoint { place: "⌘⇧I; palette \"Choose a table for the details\"", opens: "the panel if it is closed, with that list open", new: true },
         EntryPoint { place: "the arrow and table after a foreign key column, or on a line of Keys & indexes", opens: "that table in the panel", new: true },
         EntryPoint { place: "Follow tabs, while the panel stays on a chosen table", opens: "the table of the tab in front again", new: true },
-        EntryPoint { place: "Open rows at the panel's top, while its table isn't the tab in front", opens: "its table tab, the open one if there is one", new: true },
+        EntryPoint { place: "Show rows and Edit schema in the Database panel's menu, the palette and the table tab's menu", opens: "the table's tab, or its schema's", new: false },
         EntryPoint { place: "⌘I; the button at the title bar's end; the View menu", opens: "the panel, on the table of the tab in front", new: false },
         EntryPoint { place: "\"Table details\" in the ⋯ menu of a table in the Database panel", opens: "the panel on that table; it stays there", new: false },
         EntryPoint { place: "the filter over the columns; ⌘F with the keyboard in the panel", opens: "the columns whose name has it", new: true },
         EntryPoint { place: "\"Frequently used and pinned\", \"All columns\"", opens: "each folds and unfolds its section; remembered", new: true },
         EntryPoint { place: "the pin on a column's line, and Pin column in its menu", opens: "pins the column to the top; a pinned one's pin unpins it", new: true },
         EntryPoint { place: "double-click on a column", opens: "inserts its name in a query tab, else Edit schema on it", new: false },
-        EntryPoint { place: "Go to tab, with a query tab in front", opens: "the last table tab", new: false },
     ],
     size: (1380., 3200.),
     root: "table-details",

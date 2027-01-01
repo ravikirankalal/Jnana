@@ -476,9 +476,11 @@ impl Block {
     }
 }
 
-/// How a block's result shows. `Grid` (the default, phase 25) and `Table`
-/// are drawn for any block; every other form is drawn from the result's rows
-/// ([`Table`]), so it needs a block that returned rows.
+/// How a block's result shows. `Grid` and `Table` are drawn for any block;
+/// every other form is drawn from the result's rows ([`Table`]), so it needs
+/// a block that returned rows. A new block shows as `Table` ([`Block::new`]);
+/// `Default` is only what a saved block that names no form means: the grid,
+/// which was the default when it was saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowAs {
@@ -486,8 +488,8 @@ pub enum ShowAs {
     /// one without rows keeps its text.
     #[default]
     Grid,
-    /// As the engine's client prints it (the bar's "Raw"). Saved sessions
-    /// from before the grid, where this was the default, read `table`.
+    /// As the engine's client prints it (the bar's "Raw"): how a new block
+    /// shows.
     Table,
     Csv,
     Tsv,
@@ -502,7 +504,7 @@ impl ShowAs {
     /// The order of the Show as bar.
     pub const ALL: [ShowAs; 7] = [ShowAs::Grid, ShowAs::Table, ShowAs::Csv, ShowAs::Tsv, ShowAs::Raw, ShowAs::Json, ShowAs::Summary];
 
-    /// The default, which a saved block leaves out.
+    /// `Grid`, which a saved block leaves out.
     pub fn is_grid(&self) -> bool {
         *self == ShowAs::Grid
     }
@@ -871,7 +873,7 @@ impl Block {
             highlight: Vec::new(),
             note: None,
             note_by: None,
-            show_as: ShowAs::Grid,
+            show_as: ShowAs::Table,
             affected: Vec::new(),
             name: None,
             db_error: None,

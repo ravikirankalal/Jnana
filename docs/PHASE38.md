@@ -33,8 +33,8 @@ One idea: **the panel can be walked.** A foreign key shows where it leads and go
 
 | Place | What it has |
 |---|---|
-| Head | The table's icon and name, which is the button that changes it; schema; Open rows (only while its table isn't the tab in front), Edit schema, Refresh, Close |
-| Why this table | A line only when it isn't plain: "From tab orders …", or "Stays on customers. The tab in front is orders." with **Follow tabs** |
+| Head | The table's icon and name, which is the button that changes it (its schema is in the tooltip and the accessible name, not written); Refresh. Show rows and Edit schema are in the Database panel's menu, the palette and the tab's menu (the panel closes with the details button at the tab bar's end, ⌘I, the menu or the palette) |
+| Why this table | A line only for a table you chose: "Stays on customers. The tab in front is orders." with **Follow tabs** |
 | Columns | Filter, Copy all names; Frequently used; the list |
 | Keys & indexes | Leads to, Points here, Indexes, Checks. Two lines each: the columns, then the name and rule |
 | DDL | As before |

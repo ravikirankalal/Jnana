@@ -617,7 +617,7 @@ impl TerminalTab {
         // A result drawn as the grid never shows its printed lines: they are
         // not built (they were built every frame and thrown away).
         let has_bar = self.result_bar_shown(block, cx);
-        let mounted = self.grids.get(&block.id).filter(|_| has_bar && self.result_view(block) == block::ShowAs::Grid);
+        let mounted = self.grids.get(&block.id).filter(|_| has_bar && block.show_as == block::ShowAs::Grid);
         let printed: &[Line] = if mounted.is_some() { &[] } else { visible };
         let lap_began = lap_start();
         let widest = printed.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
