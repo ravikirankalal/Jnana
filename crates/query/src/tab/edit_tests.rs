@@ -132,6 +132,7 @@ fn press(vcx: &mut VisualTestContext, keys: &str) {
     vcx.run_until_parked();
     vcx.update(|window, cx| window.render_frame(cx));
     vcx.simulate_keystrokes(keys);
+    super::long_cell_tests::release(vcx, keys);
     vcx.run_until_parked();
 }
 

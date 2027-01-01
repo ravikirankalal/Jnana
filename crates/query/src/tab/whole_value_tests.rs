@@ -16,7 +16,7 @@ use jnana_db::Engine;
 
 use super::{QueryTab, TableTarget};
 use crate::table_query::{ResultsControls, StandInEdits};
-use super::long_cell_tests::{changes, draw, editing, key, open, type_in};
+use super::long_cell_tests::{changes, draw, editing, key, open, release, type_in};
 use super::test_support::rows;
 use super::ui_tests::setup;
 use crate::grid::ResultsGrid;
@@ -553,6 +553,49 @@ fn letters_typed_while_the_rows_load_never_open_a_cell(cx: &mut TestAppContext) 
     assert!(grid(&tab, &mut vcx).read_with(&vcx, |t, _| t.delegate().is_typing()));
 }
 
+/// The new grid has the keyboard before the chosen cell's row is in it: a
+/// letter typed then is blind too.
+#[gpui_kit::test]
+fn letters_typed_before_the_chosen_row_arrives_never_open_a_cell(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    tab.update(&mut vcx, |t, _| t.answer_rows_late(Duration::from_millis(500)));
+    key(&mut vcx, KEEP);
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    assert_eq!(chosen(&tab, &mut vcx), None, "its row isn't here");
+    key(&mut vcx, "1");
+    arrive(&mut vcx);
+    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
+    key(&mut vcx, "2");
+    assert!(!typing_now(&tab, &mut vcx));
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+}
+
+/// ↵, F2 or Space among blind letters is part of the typing: it neither opens
+/// the cell nor ends it.
+#[gpui_kit::test]
+fn enter_among_blind_letters_opens_no_cell(cx: &mut TestAppContext) {
+    for among in ["enter", "f2", "space", "backspace"] {
+        let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+        let table = grid(&tab, &mut vcx);
+        choose(&table, &mut vcx, 1, 3);
+        answer_late(&tab, &mut vcx);
+        key(&mut vcx, KEEP);
+        key(&mut vcx, "1");
+        key(&mut vcx, "2");
+        arrive(&mut vcx);
+        key(&mut vcx, among);
+        key(&mut vcx, "3");
+        key(&mut vcx, "4");
+        assert!(!typing_now(&tab, &mut vcx), "{among}");
+        assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new(), "{among}");
+        key(&mut vcx, "up");
+        key(&mut vcx, "enter");
+        assert!(typing_now(&tab, &mut vcx), "{among}: ↵ is meant after an arrow");
+    }
+}
+
 /// The rows arrive while the keyboard is outside the tab (the palette,
 /// another tab): back in the tab, it goes on into them.
 #[gpui_kit::test]
@@ -587,6 +630,102 @@ fn the_rows_after_a_run_that_brought_none_take_the_keyboard(cx: &mut TestAppCont
     run_again(&tab, &mut vcx);
     assert!(rows_have_keyboard(&tab, &mut vcx));
     assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
+}
+
+/// Presses `keys` and leaves them down: pressed again without coming up,
+/// they are the held key's repeats.
+fn hold(vcx: &mut VisualTestContext, keys: &str) {
+    vcx.simulate_keystrokes(keys);
+    draw(vcx);
+}
+
+fn typing_now(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> bool {
+    grid(tab, vcx).read_with(vcx, |t, _| t.delegate().is_typing())
+}
+
+/// ↵ and ⌘⇧N held since the rows were loading never act on them; pressed
+/// anew they do.
+#[gpui_kit::test]
+fn a_key_held_since_the_load_never_acts_on_the_rows(cx: &mut TestAppContext) {
+    let null = if cfg!(target_os = "macos") { "cmd-shift-n" } else { "ctrl-shift-n" };
+    for held in ["enter", "f2", null] {
+        let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+        let table = grid(&tab, &mut vcx);
+        choose(&table, &mut vcx, 1, 3);
+        answer_late(&tab, &mut vcx);
+        key(&mut vcx, KEEP);
+        hold(&mut vcx, held);
+        arrive(&mut vcx);
+        hold(&mut vcx, held);
+        assert!(!typing_now(&tab, &mut vcx), "{held}: a repeat");
+        assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new(), "{held}");
+        release(&mut vcx, held);
+        key(&mut vcx, held);
+        let acted = typing_now(&tab, &mut vcx) || !changes(&controls, &mut vcx).is_empty();
+        assert!(acted, "{held}: a press");
+    }
+}
+
+/// ⌘↵ held a moment too long in the panel keeps once and runs nothing.
+#[gpui_kit::test]
+fn the_keep_key_held_in_the_panel_runs_nothing(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "z");
+    let before = runs(&tab, &mut vcx);
+    hold(&mut vcx, KEEP);
+    hold(&mut vcx, KEEP);
+    hold(&mut vcx, KEEP);
+    assert_eq!(changes(&controls, &mut vcx).len(), 1, "kept");
+    assert_eq!(runs(&tab, &mut vcx), before, "nothing ran");
+    release(&mut vcx, KEEP);
+    key(&mut vcx, KEEP);
+    assert_eq!(runs(&tab, &mut vcx), before + 1, "pressed anew");
+}
+
+/// macOS sends no key-up while ⌘ is held: ⌘↵ pressed twice runs twice all
+/// the same, and marks no plain ↵.
+#[gpui_kit::test]
+fn the_run_key_acts_every_time_with_no_key_up(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    let before = runs(&tab, &mut vcx);
+    hold(&mut vcx, KEEP);
+    hold(&mut vcx, KEEP);
+    assert_eq!(runs(&tab, &mut vcx), before + 2);
+    key(&mut vcx, "enter");
+    assert!(typing_now(&tab, &mut vcx), "a plain ↵ acts");
+}
+
+/// A key held with ⌘ is released when ⌘ comes up, as macOS tells it.
+#[gpui_kit::test]
+fn command_coming_up_releases_a_key_held_with_it(cx: &mut TestAppContext) {
+    let null = if cfg!(target_os = "macos") { "cmd-shift-n" } else { "ctrl-shift-n" };
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    answer_late(&tab, &mut vcx);
+    key(&mut vcx, KEEP);
+    hold(&mut vcx, null);
+    arrive(&mut vcx);
+    // ⌘ (Ctrl) comes up with no key-up for the N.
+    vcx.simulate_modifiers_change(gpui_kit::Modifiers::default());
+    hold(&mut vcx, null);
+    assert_eq!(changes(&controls, &mut vcx).len(), 1, "a press");
+}
+
+/// A letter's repeat never types over a chosen cell.
+#[gpui_kit::test]
+fn a_repeating_letter_never_types_over_a_cell(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    let keystroke = gpui_kit::Keystroke::parse("q").expect("a key").with_simulated_ime();
+    vcx.simulate_event(gpui_kit::KeyDownEvent { keystroke, is_held: true, prefer_character_input: false });
+    draw(&mut vcx);
+    assert!(!typing_now(&tab, &mut vcx));
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
 }
 
 /// A table tab answers the key too, edited or not.

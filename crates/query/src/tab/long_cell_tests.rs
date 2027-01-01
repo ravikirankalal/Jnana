@@ -108,7 +108,17 @@ pub(super) fn type_in(vcx: &mut VisualTestContext, text: &str) {
 
 pub(super) fn key(vcx: &mut VisualTestContext, keys: &str) {
     vcx.simulate_keystrokes(keys);
+    release(vcx, keys);
     draw(vcx);
+}
+
+/// The keys come up again, as a person's do (`simulate_keystrokes` only
+/// presses them: a key not released is one held).
+pub(super) fn release(vcx: &mut VisualTestContext, keys: &str) {
+    for key in keys.split(' ') {
+        let keystroke = gpui_kit::Keystroke::parse(key).expect("a key");
+        vcx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+    }
 }
 
 /// "row column=value" for each uncommitted change.

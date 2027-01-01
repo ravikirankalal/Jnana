@@ -311,7 +311,13 @@ impl QueryTab {
     /// The rows of the simulated runs from here on arrive `after` the run
     /// starts, by the test's clock, as a server that takes that long answers.
     pub fn answer_late(&mut self, after: Duration) {
-        self.simulated_late = Some(after);
+        self.simulated_late = Some((after, false));
+    }
+
+    /// [`Self::answer_late`] by a server that names the columns at once: the
+    /// new grid is drawn, empty, until the rows come.
+    pub fn answer_rows_late(&mut self, after: Duration) {
+        self.simulated_late = Some((after, true));
     }
 
     /// The events of a simulated run, then its end.
@@ -402,7 +408,15 @@ impl QueryTab {
         self.file_marks = matches!(kind, super::RunKind::Script | super::RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
         match runs(&script, base, confirmed) {
             Some(Gated::Ran(events)) => match self.simulated_late {
-                Some(after) => {
+                Some((after, columns_first)) => {
+                    let mut events = events;
+                    if columns_first {
+                        let head = events.iter().position(|e| matches!(e, StreamEvent::Rows { .. })).unwrap_or(0);
+                        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+                        for event in events.drain(..head) {
+                            self.apply_stream_event(engine, event, row_limit, window, cx);
+                        }
+                    }
                     self.simulated_due = true;
                     cx.spawn_in(window, async move |tab, cx| {
                         cx.background_executor().timer(after).await;

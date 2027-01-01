@@ -610,7 +610,9 @@ impl QueryTab {
                     }))
                     // A character typed on a selected cell replaces its value.
                     .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
-                        if this.results_ui.update(cx, |c, cx| c.type_over_cell(&e.keystroke, window, cx)) {
+                        // A repeat never types over a cell: had its press
+                        // opened one, the repeats would be the field's.
+                        if !e.is_held && this.results_ui.update(cx, |c, cx| c.type_over_cell(&e.keystroke, window, cx)) {
                             cx.stop_propagation();
                         }
                     }))

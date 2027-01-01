@@ -596,9 +596,10 @@ pub struct QueryTab {
     /// [`QueryTab::simulate`]).
     #[cfg(any(test, feature = "test-support"))]
     simulated: Option<test_support::SimulatedRuns>,
-    /// How long a simulated run's rows take to arrive (at once unless set).
+    /// How long a simulated run's rows take to arrive (at once unless set),
+    /// and whether its columns come ahead of them.
     #[cfg(any(test, feature = "test-support"))]
-    simulated_late: Option<std::time::Duration>,
+    simulated_late: Option<(std::time::Duration, bool)>,
     /// A late simulated run's rows are still to come.
     #[cfg(any(test, feature = "test-support"))]
     simulated_due: bool,
@@ -607,6 +608,8 @@ pub struct QueryTab {
     focus_handle: FocusHandle,
     /// When a letter was last typed that had no rows to go to.
     typed_blind: Option<std::time::Instant>,
+    /// A key still held whose repeats do nothing.
+    held_key: Option<blind_keys::Held>,
     /// The tab's own entity id: who borrows from the connection pool.
     me: gpui_kit::EntityId,
     /// A run waiting for a query connection.
@@ -1112,6 +1115,7 @@ impl QueryTab {
             code_run_waiting: false,
             last_run_step: None,
             typed_blind: None,
+            held_key: None,
             _subscriptions: subscriptions.into_iter().chain([results_sub, Self::watch_blind_keys(cx)]).collect(),
         };
         this.title = this.compute_title(cx);

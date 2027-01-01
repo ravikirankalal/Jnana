@@ -336,6 +336,12 @@ impl ResultsGrid {
         cx.notify();
     }
 
+    /// Whether no cell is chosen yet because the one asked for across a
+    /// re-run hasn't come.
+    pub(crate) fn seeks_cell(table: &TableState<Self>) -> bool {
+        table.selected_cell().is_none() && table.delegate().whole.as_ref().is_some_and(|w| w.want.is_some())
+    }
+
     /// Chooses the cell asked for across a re-run once its row is here; one
     /// the person has chosen since stands instead.
     fn find_wanted(table: &mut TableState<Self>, cx: &mut Context<TableState<Self>>) {

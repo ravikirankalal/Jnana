@@ -193,6 +193,8 @@ impl QueryTab {
                     .track_focus(&self.focus_handle)
                     .size_full()
                     .capture_any_mouse_down(cx.listener(|this, _, _, _| this.end_blind_typing()))
+                    .capture_key_up(cx.listener(|this, e: &gpui_kit::KeyUpEvent, _, _| this.key_released(&e.keystroke.key)))
+                    .on_modifiers_changed(cx.listener(|this, e: &gpui_kit::ModifiersChangedEvent, _, cx| this.modifiers_released(e.modifiers, cx)))
                     // Arrows pressed while the rows load move the chosen cell
                     // once they are here; with nothing under way the keyboard
                     // goes back to the rows instead.
