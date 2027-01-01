@@ -43,6 +43,9 @@ const MOST: usize = 5;
 const UPPER: f32 = 0.45;
 const KEPT_LINES: f32 = 4.;
 const LINE: f32 = 1.75;
+/// The least of the whole list's room, in rem: what stands under it scrolls
+/// before this goes.
+const LEAST_LIST: f32 = 4.;
 
 /// A column line in sight: its place in the table, and whether it stands in
 /// the upper section.
@@ -519,7 +522,9 @@ impl Inspector {
         let upper = v_flex()
             .id("inspector-used-part")
             .test_support()
-            .flex_none()
+            // In a low window it gives way, and its lines scroll.
+            .min_h_0()
+            .overflow_hidden()
             .w_full()
             .max_h(relative(UPPER))
             .child(often)
@@ -566,10 +571,14 @@ impl Inspector {
         } else {
             self.render_lines(d, cx)
         };
+        // The list gives way to what stands under it, down to a few lines;
+        // nothing is drawn over the chosen column or the foot.
+        let list = v_flex().id("inspector-columns-room").test_support().flex_1().min_h(rems(LEAST_LIST)).w_full().overflow_hidden().child(list);
         v_flex()
             .flex_1()
             .min_h_0()
             .w_full()
+            .overflow_hidden()
             // ⇧F10: the chosen column's menu.
             .on_action({
                 let anchor = self.columns.menu_anchor.clone();
@@ -637,8 +646,10 @@ impl Inspector {
         Some(
             v_flex()
                 .id("inspector-in-hand")
+                // Taller than the room left, it scrolls.
+                .overflow_y_scroll()
                 .test_support()
-                .flex_none()
+                .min_h_0()
                 .w_full()
                 .px(rems(0.75))
                 .py_2()

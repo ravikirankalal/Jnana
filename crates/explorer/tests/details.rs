@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, MouseButton, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, MouseButton, ScrollDelta, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, point, px,
+    size,
 };
 use jnana_connections::{ConnectionRegistry, ProfileStore, StatementLog};
 use jnana_db::{ColumnInfo, ConnectionProfile, ConstraintInfo, ConstraintKind, DbObject, DetailsPart, Engine, FakeMeta, ObjectKind, TableDetails};
@@ -416,6 +417,30 @@ fn the_chosen_place_stays_when_another_table_comes(cx: &mut TestAppContext) {
     assert_eq!(places(&pane, cx), ["Columns", "DDL"]);
     pane.loaded(cx, orders(2));
     assert_eq!(on(cx), "keys");
+}
+
+/// A low window, many columns and a chosen one with much to say: the list
+/// gives way, and nothing is drawn over the chosen column or the foot.
+#[gpui_kit::test]
+fn in_a_low_window_the_list_gives_way_to_what_stands_under_it(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    let mut details = orders(60);
+    details.columns[0].comment = Some("Who ordered, and when. ".repeat(30));
+    details.comment = Some("One line per order".into());
+    details.row_estimate = Some(12_000);
+    details.size_bytes = Some(2_400_000);
+    pane.loaded(cx, details);
+    pane.click(cx, "inspector-col-c0-name");
+    VisualTestContext::from_window(pane.window, cx).simulate_resize(size(px(390.), px(360.)));
+    cx.run_until_parked();
+    pane.act(cx, |window, _| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        let (list, chosen, foot) = (bounds("inspector-columns-room"), bounds("inspector-in-hand"), bounds("inspector-table-comment"));
+        assert!(list.size.height > px(0.), "{list:?}");
+        assert!(list.bottom() <= chosen.top(), "the list ends above the chosen column: {list:?} {chosen:?}");
+        assert!(chosen.bottom() <= foot.top(), "the chosen column ends above the foot: {chosen:?} {foot:?}");
+        assert!(foot.bottom() <= px(360.), "the foot is on screen: {foot:?}");
+    });
 }
 
 #[gpui_kit::test]

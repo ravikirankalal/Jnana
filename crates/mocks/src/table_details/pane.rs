@@ -466,7 +466,8 @@ impl Pane {
                 .pt_1()
                 .child(
                     v_flex()
-                        .flex_none()
+                        .min_h_0()
+                        .overflow_hidden()
                         .w_full()
                         .max_h(relative(0.45))
                         .child(often)
@@ -476,7 +477,10 @@ impl Pane {
                 .child(div().flex_1().min_h(rems(7.)).w_full().child(list))
                 .into_any_element()
         };
-        v_flex().flex_1().min_h_0().child(bar).child(content).children(self.in_hand(cx)).into_any_element()
+        // As the app: the list gives way, nothing is drawn over what stands
+        // under it.
+        let content = v_flex().flex_1().min_h(rems(4.)).w_full().overflow_hidden().child(content);
+        v_flex().flex_1().min_h_0().overflow_hidden().child(bar).child(content).children(self.in_hand(cx)).into_any_element()
     }
 
     fn fold_all(&mut self, folded: bool, cx: &mut Context<Self>) {
@@ -504,8 +508,9 @@ impl Pane {
         Some(
             v_flex()
                 .id(self.part("in-hand"))
+                .overflow_y_scroll()
                 .test_support()
-                .flex_none()
+                .min_h_0()
                 .w_full()
                 .px(rems(0.75))
                 .py_2()
