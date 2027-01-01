@@ -9,7 +9,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex};
-use gpui_kit::{Action, App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _};
+use gpui_kit::{Action, App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 use jnana_db::ObjectKind;
 
 use crate::AppIcon;
@@ -100,7 +100,9 @@ impl RenderOnce for ObjectHead {
                     .overflow_hidden()
                     .child(div().flex().flex_initial().min_w_0().child(choose)),
             )
-            .child(h_flex().flex_none().children(self.commands))
+            // The commands stand under the title bar row's own at the window's
+            // right edge: its gap, and its padding (0.5 rem, the band's is 0.75).
+            .child(h_flex().flex_none().gap_2().mr(rems(-0.25)).children(self.commands))
     }
 }
 
@@ -116,7 +118,8 @@ mod tests {
     use crate::system::harness;
 
     /// The name is the button; in the narrowest panel a long one is cut and
-    /// the commands stay inside.
+    /// the commands stay inside, spaced and ended as the title bar's own, which
+    /// stand right above them.
     #[gpui_kit::test]
     fn the_name_chooses_and_the_commands_stay(cx: &mut TestAppContext) {
         let asked = Rc::new(Cell::new(0));
@@ -136,7 +139,10 @@ mod tests {
             assert_eq!(button.expanded(), Some(true));
             let (rows, close) = (window.find("rows").bounds(), window.find("close").bounds());
             assert!(button.bounds().right() <= rows.left(), "{:?} before {rows:?}", button.bounds());
-            assert!(close.right() <= gpui_kit::px(262.));
+            let half = window.rem_size() * 0.5;
+            let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| (a - b).abs() <= gpui_kit::px(0.5);
+            assert!(near(close.right(), gpui_kit::px(262.) - half), "{close:?} ends half a rem before the edge");
+            assert!(near(close.left() - rows.right(), half), "{rows:?} and {close:?} stand half a rem apart");
         });
         harness::act(cx, window, |window, cx| window.click("head-choose", cx));
         assert_eq!(asked.get(), 1);
