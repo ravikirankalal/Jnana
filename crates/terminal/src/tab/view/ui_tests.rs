@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
 use jnana_connections::ConnectionRegistry;
 use uuid::Uuid;

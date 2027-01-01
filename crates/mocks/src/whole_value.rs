@@ -27,8 +27,8 @@
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use jnana_ui::AppIcon;
 use jnana_ui::system::{BottomLine, DockedPanel, EmptyState, IconButton, Tone, WholeValue, docked_split};
