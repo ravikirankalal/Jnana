@@ -43,7 +43,7 @@ use std::time::Duration;
 use jnana_db::Environment;
 use jnana_query::txn;
 use jnana_ui::actions::{NewConnection, ShowConnectionsView};
-use jnana_ui::status::{ConnAction, ConnState, ConnWord, StatusMark};
+use jnana_ui::status::{ConnAction, ConnState, ConnWord};
 use jnana_ui::system::{IconButton, MarkColumn};
 
 use super::conn_line::{Extra, Facts, SHORT_PANEL, SwitcherLine, Target, switcher_line};
@@ -345,7 +345,7 @@ impl Workspace {
         // front terminal's or a lost session (or shortens it).
         let state_full: Option<String> = current.and_then(|id| {
             let profile = ConnectionRegistry::global(cx).read(cx).profile(id).cloned()?;
-            let line = self.switcher_state_line(id, &profile, false, cx);
+            let line = self.switcher_state_line(id, &profile, cx);
             line.extra.is_some().then_some(line.full)
         });
         // Searching finds any saved connection, open or not.
@@ -435,64 +435,6 @@ impl Workspace {
             .collect();
         saved.sort_by(|a, b| b.0.cmp(&a.0));
         saved.into_iter().take(RECENT).map(|(_, id, name, mark)| (id, name, mark)).collect()
-    }
-
-    /// Near the rail's top with the panel hidden (decision 15, board BH5),
-    /// under Jnana's mark: the current connection's engine mark, its state dot overlapping its
-    /// corner; a click opens the header as a popover beside the rail.
-    pub(super) fn render_rail_connection(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = self.conns.active_id()?;
-        let profile = ConnectionRegistry::global(cx).read(cx).profile(id)?.clone();
-        let state = self.connection_state(id, cx);
-        let theme = cx.theme().clone();
-        let mark = profile.mark();
-        let name = profile.display_name();
-        let ws = cx.entity().downgrade();
-        let trigger = Button::new("rail-connection")
-            .ghost()
-            .w(jnana_ui::RAIL_BUTTON)
-            .h(jnana_ui::RAIL_BUTTON)
-            // Board CS: the same words as the switcher's line 2.
-            .accessibility_label(SharedString::from(format!("{name}, {}", self.switcher_state_line(id, &profile, true, cx).full)))
-            // The state's word too: the corner dot is never colour alone.
-            .tooltip(SharedString::from(format!("{name} · {}", state.words())))
-            .on_click({
-                let ws = ws.clone();
-                move |event, _, cx| {
-                    // The popover opens on a mouse press; keyboard and
-                    // accessibility presses open it here.
-                    if event.is_keyboard() {
-                        _ = ws.update(cx, |ws, cx| {
-                            ws.rail_header_open = true;
-                            cx.notify();
-                        });
-                    }
-                }
-            })
-            .child(
-                div()
-                    .relative()
-                    .child(jnana_ui::engine_mark(mark).size(jnana_ui::RAIL_ICON).text_color(jnana_ui::engine_color(mark, theme.is_dark())))
-                    .child(div().absolute().right(rems(-0.25)).bottom(rems(-0.25)).child(StatusMark::new(state))),
-            );
-        let content_ws = ws.clone();
-        Some(
-            Popover::new("rail-connection-popover")
-                .anchor(gpui_kit::Anchor::TopLeft)
-                .open(self.rail_header_open)
-                .on_open_change(move |open, _, cx| {
-                    _ = ws.update(cx, |ws, cx| {
-                        ws.rail_header_open = *open;
-                        cx.notify();
-                    });
-                })
-                .trigger(trigger)
-                .content(move |_, window, cx| {
-                    let header = content_ws.update(cx, |ws, cx| ws.render_connection_header(window, cx)).ok();
-                    div().w(rems(18.)).children(header).into_any_element()
-                })
-                .into_any_element(),
-        )
     }
 
     /// The connection header (decision 5), above every panel's view.
@@ -605,7 +547,7 @@ impl Workspace {
         // the green dot alone; it has no word.
         let dot = match (current, &profile) {
             (Some(id), Some(p)) => {
-                let word = self.switcher_state_line(id, p, false, cx).word;
+                let word = self.switcher_state_line(id, p, cx).word;
                 let label = SharedString::from(word.label());
                 Some(MarkColumn::new(div().id("connection-header-dot").test_support().role(gpui_kit::Role::Label).aria_label(label).child(word.mark())))
             }
@@ -614,7 +556,7 @@ impl Workspace {
         // The header as one group that names all it shows: the connection,
         // its URL and its state (the dot has no word of its own).
         let group_label: SharedString = match (current, &profile) {
-            (Some(id), Some(p)) => format!("{}, {}, {}", p.display_name(), connection_url(p), self.switcher_state_line(id, p, false, cx).word.label()).into(),
+            (Some(id), Some(p)) => format!("{}, {}, {}", p.display_name(), connection_url(p), self.switcher_state_line(id, p, cx).word.label()).into(),
             _ => "Connection header".into(),
         };
         let lines = v_flex().flex_1().min_w_0().gap(rems(0.125)).child(switcher).child(
@@ -809,7 +751,7 @@ impl Workspace {
             // of another tab, said in place.
             // Never "Connected" in words: the dot at the right edge says it,
             // and the line gives the URL (user, host, port, database).
-            let line = self.switcher_state_line(id, profile, false, cx);
+            let line = self.switcher_state_line(id, profile, cx);
             let is_url = line.word == ConnWord::Connected && (line.text == "Connected" || line.text == profile.target());
             let text = if is_url { connection_url(profile) } else { line.text.clone() };
             // The label carries what the line shows: the URL while connected
@@ -1164,7 +1106,7 @@ impl Workspace {
     }
 
     /// The switcher header's line 2 for `id` (its state part).
-    pub(super) fn switcher_state_line(&self, id: Uuid, profile: &jnana_db::ConnectionProfile, followed: bool, cx: &App) -> SwitcherLine {
+    pub(super) fn switcher_state_line(&self, id: Uuid, profile: &jnana_db::ConnectionProfile, cx: &App) -> SwitcherLine {
         let state = self.connection_state(id, cx);
         let registry = ConnectionRegistry::global(cx).read(cx);
         let name = profile.display_name();
@@ -1179,7 +1121,6 @@ impl Workspace {
             lost: registry.lost_sessions(id).len(),
             waits_for_click: self.waits_for_click(id, cx),
             apply_pending: self.apply_pending.contains(&id),
-            followed,
             short,
         });
         line.actions = super::conn_line::after_a_stop(line.actions, self.open_stopped(id, cx));

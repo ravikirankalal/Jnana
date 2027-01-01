@@ -63,8 +63,6 @@ pub(super) struct Facts<'a> {
     pub waits_for_click: bool,
     /// Changed settings wait for a reconnect.
     pub apply_pending: bool,
-    /// An agent or others follow on the line: "Connected", not the host.
-    pub followed: bool,
     /// The sidebar is under [`SHORT_PANEL`].
     pub short: bool,
 }
@@ -101,8 +99,7 @@ pub(super) fn switcher_line(f: &Facts) -> SwitcherLine {
                 return SwitcherLine { full: format!("Connected · {text}"), word, text: "Connected".into(), extra: Some(Extra::Lost { count: f.lost, text }), actions: vec![conn(ConnAction::Reconnect)] };
             }
             // Row 1.
-            let text = if f.followed { "Connected".to_string() } else { f.target.to_string() };
-            line(word, text, vec![])
+            line(word, f.target.to_string(), vec![])
         }
         // Row 7: Connecting…, Reconnecting… with the host.
         ConnState::Connecting => line(word, format!("Connecting to {}…", f.host), vec![]),
@@ -172,7 +169,7 @@ mod tests {
     }
 
     fn facts(state: &ConnState) -> Facts<'_> {
-        Facts { state, name: "Shop", host: "localhost", target: "localhost:5432/shop", terminal: None, lost: 0, waits_for_click: false, apply_pending: false, followed: false, short: false }
+        Facts { state, name: "Shop", host: "localhost", target: "localhost:5432/shop", terminal: None, lost: 0, waits_for_click: false, apply_pending: false, short: false }
     }
 
     /// CS row 1: all connected: the host, no action.

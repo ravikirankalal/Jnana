@@ -1062,7 +1062,7 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
 }
 
 /// About Jnana stands at the rail's foot, its mark whole; the views start at
-/// the top, with the panel hidden under the connection's engine mark.
+/// the top, and stand at the same places with the panel open or closed.
 #[gpui_kit::test]
 fn about_jnana_is_at_the_foot_of_the_rail(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -1080,13 +1080,14 @@ fn about_jnana_is_at_the_foot_of_the_rail(cx: &mut TestAppContext) {
         for layer in ["brand-mark-glyph-ink", "brand-mark-glyph-lit"] {
             assert!(w.find(layer).visible(), "{layer}");
         }
-        assert!(!shown(w, "rail-connection"), "the panel shows the connection");
     });
+    let icons = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| ["rail-connections", "rail-database", "rail-scripts", "brand-mark"].map(|id| w.find(id).bounds()))
+    };
+    let open = icons(&ui, cx);
+    assert!(open[0].bottom() <= open[1].top() && open[1].bottom() <= open[2].top() && open[2].bottom() <= open[3].top(), "Connections, Database, Scripts, Jnana: {open:?}");
     ui.press(cx, "secondary-b");
-    ui.look(cx, |w, _| {
-        let (about, engine, connections) = (w.find("brand-mark").bounds(), w.find("rail-connection").bounds(), w.find("rail-connections").bounds());
-        assert!(engine.bottom() <= connections.top() && connections.bottom() <= about.top(), "the connection, the views, Jnana: {engine:?} {connections:?} {about:?}");
-    });
+    assert_eq!(icons(&ui, cx), open, "closing the panel adds and moves nothing");
 }
 
 /// Whether the rail's mark moves, as the screen says it: its name, and the

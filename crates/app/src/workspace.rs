@@ -432,8 +432,6 @@ pub struct Workspace {
     /// Where each of `closed_tabs` stood in its bar (0-based): ⌘⇧T puts it
     /// back there (board TB).
     closed_at: Vec<usize>,
-    /// The header open as a popover from the rail (panel hidden, decision 15).
-    rail_header_open: bool,
     /// Each connection's state and how long it has lasted, for the tabs,
     /// the sidebar header and the status bar.
     sessions: crate::session::SessionWatch,
@@ -917,7 +915,6 @@ impl Workspace {
             switcher_trigger: cx.focus_handle(),
             closed_tabs: Vec::new(),
             closed_at: Vec::new(),
-            rail_header_open: false,
             sessions: Default::default(),
             applied: HashMap::new(),
             apply_pending: HashSet::new(),

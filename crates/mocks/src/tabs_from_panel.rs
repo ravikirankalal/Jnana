@@ -31,7 +31,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use jnana_db::{EngineMark, ObjectKind};
-use jnana_ui::system::{BarStart, EmptyState, HiddenTabsChip, IconButton, ListRow, MarkColumn, ObjectMark, StatusDot, StripSide, Tone};
+use jnana_ui::system::{BarStart, EmptyState, HiddenTabsChip, IconButton, ListRow, MarkColumn, ObjectMark, StripSide, Tone};
 use jnana_ui::{AppIcon, TAB_HEIGHT, TITLE_BAR_HEIGHT, bar_chevron_button, engine_icon};
 
 use crate::connection_form::part;
@@ -207,15 +207,6 @@ fn title_bar(top: &Top, window: &Window, cx: &App) -> AnyElement {
 
 fn rail(id: &str, open: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    // With the panel closed the connection's mark stands here.
-    let connection = (!open).then(|| {
-        let dot = div().absolute().right(rems(-0.25)).bottom(rems(-0.25)).child(StatusDot::new(Tone::Success).label("Connected").id(key(id, "rail-dot")));
-        h_flex()
-            .flex_none()
-            .size(jnana_ui::RAIL_BUTTON)
-            .justify_center()
-            .child(div().relative().child(engine_icon(EngineMark::Postgres, cx).size(jnana_ui::RAIL_ICON)).child(dot))
-    });
     v_flex()
         .flex_none()
         .w(jnana_ui::RAIL_WIDTH)
@@ -227,7 +218,6 @@ fn rail(id: &str, open: bool, cx: &App) -> AnyElement {
         .bg(theme.sidebar)
         .border_r_1()
         .border_color(theme.border)
-        .children(connection)
         .child(IconButton::in_rail(key(id, "rail-connections"), AppIcon::Connections, "Connections"))
         .child(IconButton::in_rail(key(id, "rail-database"), AppIcon::Database, "Database").pressed(open))
         .child(IconButton::in_rail(key(id, "rail-scripts"), AppIcon::Scripts, "Scripts"))
