@@ -492,6 +492,7 @@ impl QueryTab {
         self.rows_commit_unknown = false;
         self.outputs.clear();
         self.run_sent = 0;
+        self.server_answered = false;
         self.table_unread = false;
         self.selected_output = 0;
         self.selected_set = 0;
@@ -626,6 +627,7 @@ impl QueryTab {
                     _ => messages::for_summary(&summary, row_limit),
                 };
                 message.session_lost = summary.error_kind == Some(ErrorKind::SessionLost);
+                self.server_answered |= summary.sent && summary.error_kind == Some(ErrorKind::Server);
                 if message.session_lost {
                     self.table_unread |= !summary.sent && self.run_kind == Some(RunKind::Table) && self.run_by.is_none();
                     message.problem = Some(messages::Problem::Lost);

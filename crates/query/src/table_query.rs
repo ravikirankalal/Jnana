@@ -725,6 +725,18 @@ impl ResultsControls {
         self.shown.as_ref().and_then(|s| s.table.upgrade())
     }
 
+    /// Whether the tab sends nothing now (a lost session that waits for
+    /// Reconnect), in the words for it; the tab's bar says so too. Asked
+    /// before this grid's own work takes a session. Never while the tab is
+    /// being updated.
+    fn held(&self, cx: &mut App) -> Option<&'static str> {
+        let tab = self.tab.upgrade()?;
+        tab.update(cx, |tab, cx| {
+            tab.hold_send(cx)?;
+            Some(if tab.is_reconnecting() { "still reconnecting" } else { "choose Reconnect first" })
+        })
+    }
+
     /// A query connection of the tab's connection for this grid's own work
     /// (paging, applying edits); `None` without a tab.
     fn acquire(&self, cx: &mut App) -> Option<Result<jnana_db::Acquire, jnana_db::AcquireError>> {

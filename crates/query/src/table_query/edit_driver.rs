@@ -263,6 +263,11 @@ impl ResultsControls {
     }
 
     fn way(&self, cx: &mut Context<Self>) -> Result<Way, String> {
+        // A change typed or run again while Reconnect is awaited is not sent:
+        // it is kept, and only the user's Run again sends it.
+        if let Some(why) = self.held(cx) {
+            return Err(why.into());
+        }
         // The tab is read as the app's way reads it, stand-in or not: a test
         // must meet what the app would.
         #[cfg(any(test, feature = "test-support"))]
@@ -809,6 +814,13 @@ impl ResultsControls {
         self.close_cell(cx);
         self.edits.guard_open = false;
         self.edits.agent.ender = None;
+        // No COMMIT is left waiting to go by itself after Reconnect: the
+        // press is dropped, and what was changed stays.
+        if self.held(cx).is_some() {
+            self.edits.after = None;
+            cx.notify();
+            return;
+        }
         // The new rows still being typed go in first. One that lacks a value
         // stops the Commit: it would be left out unseen.
         let open = self.edits.journal.open_rows();
@@ -975,6 +987,9 @@ impl ResultsControls {
 
     /// Run the kept changes again. After a lost COMMIT it asks first.
     pub fn run_edits_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.held(cx).is_some() {
+            return;
+        }
         if let Some(stop) = self.edits.journal.stop().filter(|s| s.cause == StopCause::CommitUnknown) {
             let cut = jnana_db::commit_cut_by(stop.end.as_ref());
             let me = cx.entity().downgrade();
@@ -991,6 +1006,10 @@ impl ResultsControls {
 
     fn run_again_now(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         self.close_cell(cx);
+        // Asked again: the session may have gone while the question was up.
+        if self.held(cx).is_some() {
+            return;
+        }
         // A connection that is down is brought back first: nothing is sent
         // into it, and the changes stay kept.
         if self.edits.stand_in.is_none()

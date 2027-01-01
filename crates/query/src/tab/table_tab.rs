@@ -46,15 +46,14 @@ impl QueryTab {
 
     /// Retry in place of the grid: reconnects first when the session is
     /// lost (then loads: a read, so it is safe), else runs the table query
-    /// again as the bar says now.
+    /// again as the bar says now. Where Reconnect is the user's to choose
+    /// (a Manual profile), it sends nothing and says so: Retry isn't it.
     pub fn retry_table_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table.is_none() || self.running_here() || self.awaiting_reconnect.is_some() {
+        if self.table.is_none() || self.running_here() || self.hold_send(cx).is_some() {
             return;
         }
         let lost = self.connection(cx).is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_lost(id));
-        // Retry is the user's choice: where Reconnect is waited for, it is
-        // that first.
-        if lost || self.waits_for_users_reconnect(cx) {
+        if lost {
             self.reconnect(true, window, cx);
         } else {
             self.run_table_query(window, cx);
@@ -407,6 +406,7 @@ impl QueryTab {
             _ => (AppIcon::Error, theme.danger),
         };
         let retry_tip = match problem.kind {
+            _ if self.waits_for_users_reconnect(cx) => "Choose Reconnect first, then try again",
             LoadProblemKind::Lost => "Reconnect and load the table again",
             LoadProblemKind::CouldntConnect => "Connect and load the table",
             _ => "Run the table query again",

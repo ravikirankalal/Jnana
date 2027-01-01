@@ -49,7 +49,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
                 return Some(why);
             }
             // The tab lost its session while the card waited: nothing is sent.
-            if let Some(why) = file.read(cx).refuses_runs(cx) {
+            if let Some(why) = file.update(cx, |f, cx| f.hold_send(cx)) {
                 return Some(why);
             }
             file.update(cx, |f, cx| {

@@ -840,6 +840,9 @@ pub struct QueryTab {
     lost_earlier: Vec<session_ui::Earlier>,
     /// A run was pressed and not sent: the strip says so.
     not_run_asked: bool,
+    /// The server answered a statement of this run with an error: proof of a
+    /// session.
+    server_answered: bool,
     /// The tab's own Reconnect under way; dropping it leaves the pool's line.
     reconnect_task: Option<gpui_kit::Task<()>>,
     /// Statements of the current (or last) run that reached the server.
@@ -1106,6 +1109,7 @@ impl QueryTab {
             lost_earlier: Vec::new(),
             reconnect_task: None,
             not_run_asked: false,
+            server_answered: false,
             run_sent: 0,
             table_unread: false,
             table_reread: false,

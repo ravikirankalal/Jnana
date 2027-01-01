@@ -54,7 +54,7 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
     if paging {
         return Err(busy("the tab is still loading more rows, so the query did not run; wait for them (table_read says still_loading), or the user can stop it with Esc"));
     }
-    if let Some(why) = cx.update(|cx| tab.read(cx).refuses_runs(cx)) {
+    if let Some(why) = cx.update(|cx| tab.update(cx, |t, cx| t.hold_send(cx))) {
         return Err(busy(not_queried(why)));
     }
     let filters = filters_arg(args)?;
@@ -98,7 +98,7 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
     }
     // Nor into a tab without its session: it would set the query and send
     // nothing.
-    if let Some(why) = cx.update(|cx| tab.read(cx).refuses_runs(cx)) {
+    if let Some(why) = cx.update(|cx| tab.update(cx, |t, cx| t.hold_send(cx))) {
         finish(&tab, ix, Some("not run".into()), cx);
         return Err(busy(not_queried(why)));
     }

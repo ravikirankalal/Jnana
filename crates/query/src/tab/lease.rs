@@ -263,6 +263,9 @@ impl QueryTab {
     /// Sends `script` again as run `kind` (Run again; Reconnect and run
     /// again) on a query connection, waiting in line when all are busy.
     pub(super) fn launch_again(&mut self, script: String, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hold_send(cx).is_some() {
+            return;
+        }
         let Some(id) = self.connection(cx) else { return };
         if ConnectionRegistry::global(cx).read(cx).connection(id).is_none() {
             return;
@@ -292,6 +295,11 @@ impl QueryTab {
     /// (borrowing one first): the connection then stays with the tab, so
     /// its next runs use the schema and no other tab's connection changes.
     pub fn set_schema(&mut self, schema: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        // It is sent on a session of the tab's: none is taken for it while
+        // the tab waits for one.
+        if self.hold_send(cx).is_some() {
+            return;
+        }
         let Some(id) = self.connection(cx) else { return };
         if ConnectionRegistry::global(cx).read(cx).connection(id).is_none() {
             return;

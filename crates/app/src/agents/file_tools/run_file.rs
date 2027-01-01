@@ -190,7 +190,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         return Err(busy("the file's tab is still loading more rows, so nothing ran; wait for them, or the user can stop it with Esc"));
     }
     // A tab that lost its session sends nothing: said, never taken as a run.
-    if let Some(why) = cx.update(|cx| file.read(cx).refuses_runs(cx)) {
+    if let Some(why) = cx.update(|cx| file.update(cx, |f, cx| f.hold_send(cx))) {
         return Err(busy(&format!("{why}, so nothing ran; call again once the tab has reconnected")));
     }
     if let Some(n) = statement

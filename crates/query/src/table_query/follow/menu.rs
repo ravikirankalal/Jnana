@@ -212,6 +212,13 @@ impl FollowMenu {
     /// Counts the rows of each line, one statement at a time.
     fn count(&mut self, lines: Vec<Line>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(controls) = self.controls.upgrade() else { return };
+        if let Some(why) = controls.update(cx, |c, cx| c.held(cx)) {
+            for line in lines {
+                self.counts.insert(line.label.clone(), Count::Failed(format!("Not run: {why}.")));
+            }
+            cx.notify();
+            return;
+        }
         let (engine, tab, style, acquire) = {
             let this = controls.read(cx);
             let Some(engine) = this.table.as_ref().map(|t| t.engine) else { return };

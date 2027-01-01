@@ -350,6 +350,91 @@ fn a_run_pressed_while_reconnecting_is_said_on_the_bar(cx: &mut TestAppContext) 
     assert!(!tab.read_with(cx, |t, _| t.is_reconnecting()), "the first Esc ends the wait");
 }
 
+/// Load more would read on a fresh session: held like a run, and said.
+#[gpui_kit::test]
+fn load_more_waits_for_a_manual_reconnect(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    ui.replay(cx, &tab, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let c = controls.clone();
+    ui.act(cx, move |window, cx| c.update(cx, |c, cx| c.press_load_more(false, window, cx)));
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Not run: choose Reconnect first."), "{said}");
+    });
+    assert!(!controls.read_with(cx, |c, _| c.is_paging()));
+}
+
+/// Commit pressed while the bar waits sends nothing and leaves nothing to go
+/// by itself: the change is kept until the user runs it again.
+#[gpui_kit::test]
+fn commit_waits_for_a_manual_reconnect_and_never_goes_by_itself(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    ui.replay(cx, &tab, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let db = jnana_query::StandInEdits::default();
+    let (c, stand_in) = (controls.clone(), db.clone());
+    ui.act(cx, move |window, cx| {
+        c.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&stand_in);
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
+    cx.run_until_parked();
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    assert!(db.calls().is_empty(), "nothing is sent: {:?}", db.calls());
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Not run: choose Reconnect first."), "{said}");
+    });
+    ui.click(cx, "lost-strip-reconnect");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(Ok(()), window, cx)));
+    cx.run_until_parked();
+    assert!(db.calls().is_empty(), "nothing goes by itself: {:?}", db.calls());
+    let c = controls.clone();
+    ui.act(cx, move |window, cx| c.update(cx, |c, cx| c.run_edits_again(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(db.statements().len(), 1, "the change was kept");
+    assert!(!db.calls().iter().any(|call| call == "commit"), "and Commit is the user's to press");
+}
+
+/// A silent tunnel with a change open and a tab that lost its session: the
+/// window asks once, and the tab's part waits for the answer.
+#[gpui_kit::test]
+fn reconnect_with_a_lost_tab_on_a_silent_tunnel_asks_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    assert!(tab.read_with(cx, |t, _| t.session_is_lost()));
+    let silent = jnana_db::SilentSession { session: jnana_db::SessionId::new(2), epoch: jnana_db::Epoch::FIRST, txn: None, open: true };
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.set_tunnel_silent_for_test(id, true, cx);
+            c.set_silent_sessions_for_test(id, vec![silent], cx);
+        })
+    });
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.request_reconnect(id, window, cx)));
+    ui.look(cx, |w, _| assert!(shown(w, "tx-guard-body")));
+    assert!(!tab.read_with(cx, |t, _| t.is_reconnecting()), "nothing before the answer");
+    ui.click(cx, "tx-guard-go");
+    ui.look(cx, |w, _| assert!(!shown(w, "tx-guard-body"), "no second question"));
+}
+
 /// A run that worked is proof of a session: the window stops saying lost, and
 /// the bar keeps what was lost without asking for a Reconnect.
 #[gpui_kit::test]

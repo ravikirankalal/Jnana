@@ -538,6 +538,41 @@ impl QueryTab {
         }
     }
 
+    /// For anything that would send on the tab's behalf while it sends
+    /// nothing ([`Self::refuses_runs`]): why, and said on the strip as a
+    /// pressed run is. `None`: it may go.
+    pub fn hold_send(&mut self, cx: &mut Context<Self>) -> Option<&'static str> {
+        let why = self.refuses_runs(cx)?;
+        self.say_not_run(cx);
+        Some(why)
+    }
+
+    /// The window has just started the connection's own Reconnect: a tab
+    /// with a lost session goes along, asking the registry for nothing (that
+    /// would start it a second time, or ask the window's question again).
+    pub fn join_connections_reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session_is_lost() || self.awaiting_reconnect.is_some() || self.running.is_some() {
+            return;
+        }
+        let Some(id) = self.connection(cx) else { return };
+        self.not_run_asked = false;
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        // A connection with nothing of its own to bring back says nothing
+        // more of this tab: it takes its session now. Else its answer is
+        // waited for (`on_session_status`).
+        let held_lost = self.own_session_key(cx).and_then(|key| registry.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
+        let now = registry.status(id) == ConnStatus::Connected
+            && !registry.is_lost(id)
+            && !held_lost
+            && !registry.tunnel_silent(id)
+            && registry.link(id) != Some(jnana_db::Link::Reconnecting);
+        if now {
+            return self.open_own_session(id, false, window, cx);
+        }
+        self.awaiting_reconnect = Some(AwaitReconnect { run_again: false, own: false, queued: false });
+        cx.notify();
+    }
+
     /// A run that worked says the tab has a session; what was lost stays
     /// named until the strip goes.
     fn session_worked(&mut self) {
@@ -1021,13 +1056,15 @@ impl QueryTab {
     /// and on a connection that confirms commits its writes are tied to the
     /// open transaction, for the gutter marks and the strip.
     pub(super) fn after_run(&mut self, cx: &mut Context<Self>) {
+        let server_answered = std::mem::take(&mut self.server_answered);
         if self.connection(cx).is_none() {
             return;
         }
-        // A run that worked is proof of a session: nothing says it is lost
-        // or asks for a Reconnect any more.
+        // A run that worked, or one the server answered with an error, is
+        // proof of a session: nothing says it is lost or asks for a
+        // Reconnect any more.
         let worked = !self.messages.iter().any(|m| m.session_lost)
-            && self.outputs.iter().any(|o| !matches!(o.body, OutputBody::Error | OutputBody::Pending));
+            && (server_answered || self.outputs.iter().any(|o| !matches!(o.body, OutputBody::Error | OutputBody::Pending)));
         if worked && self.session_is_lost() {
             self.session_worked();
         }
@@ -1134,6 +1171,12 @@ impl QueryTab {
                 self.messages.push(message);
                 self.push_not_sent(super::not_sent::from_driver("Couldn’t reconnect", by, &e), cx);
                 self.keep_one_reconnect();
+                cx.notify();
+            }
+            // Connecting was given up: the wait ends, and the strip's
+            // Reconnect answers again.
+            ConnStatus::Idle => {
+                self.awaiting_reconnect = None;
                 cx.notify();
             }
             _ => {}
