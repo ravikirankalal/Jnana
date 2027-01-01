@@ -146,6 +146,7 @@ impl ResultsControls {
             cx.notify();
             return;
         };
+        self.ran_on_server(cx);
         // The user's run, in this tab's Activity; Jnana's own SQL.
         let request = RunRequest { tab: Some(self.tab.entity_id().as_u64()), ..RunRequest::default() };
         let task_key = key.clone();

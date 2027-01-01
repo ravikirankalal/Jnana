@@ -843,6 +843,9 @@ pub struct QueryTab {
     /// The server answered a statement of this run with an error: proof of a
     /// session.
     server_answered: bool,
+    /// The last loss cut only the table's own load: a read, so nothing was
+    /// changed.
+    lost_read: bool,
     /// The tab's own Reconnect under way; dropping it leaves the pool's line.
     reconnect_task: Option<gpui_kit::Task<()>>,
     /// Statements of the current (or last) run that reached the server.
@@ -1110,6 +1113,7 @@ impl QueryTab {
             reconnect_task: None,
             not_run_asked: false,
             server_answered: false,
+            lost_read: false,
             run_sent: 0,
             table_unread: false,
             table_reread: false,

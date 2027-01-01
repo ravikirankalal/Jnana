@@ -251,6 +251,9 @@ pub struct ResultsGrid {
     server_sort: Option<(usize, bool)>,
     /// A regular tab's local filters (and sort, mirrored in `sort`).
     local: Option<TableQuery>,
+    /// The table query these rows came from, which the query line may have
+    /// left behind (a table tab's grid only).
+    pub(crate) rows_of: Option<TableQuery>,
     /// Rows the local filter hides for a value that could not be shown.
     uncompared: usize,
     /// Display position (after the leading columns) → data column.
@@ -381,6 +384,7 @@ impl ResultsGrid {
             sort: None,
             server_sort: None,
             local: None,
+            rows_of: None,
             uncompared: 0,
             pinned: Vec::new(),
             hidden: BTreeSet::new(),

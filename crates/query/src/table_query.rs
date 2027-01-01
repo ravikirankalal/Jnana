@@ -520,6 +520,28 @@ impl ResultsControls {
 
 
 
+    /// The query the rows on show came from, when the query line has been
+    /// given another since, one that has brought no rows. `None` where the
+    /// line and the rows agree.
+    pub fn older_rows_query(&self, cx: &App) -> Option<TableQuery> {
+        self.table.as_ref()?;
+        let of = self.grid()?.read(cx).delegate().rows_of.clone()?;
+        (of != self.query).then_some(of)
+    }
+
+    /// The SQL of the rows on show: the query line's, unless they are from
+    /// before it ([`Self::older_rows_query`]).
+    pub fn rows_sql(&self, cx: &App) -> Option<String> {
+        let t = self.table.as_ref()?;
+        let query = self.older_rows_query(cx).unwrap_or_else(|| self.query.clone());
+        Some(jnana_db::sql::table_query(t.engine, &t.target, &self.written(&query, cx)))
+    }
+
+    /// Whether the last table query sent was refused, cancelled or failed.
+    pub fn load_failed(&self) -> bool {
+        self.load_failed
+    }
+
     /// The table query's SQL; `None` in a regular tab.
     pub fn table_sql(&self, cx: &App) -> Option<String> {
         let t = self.table.as_ref()?;
@@ -641,8 +663,14 @@ impl ResultsControls {
             (Some(t), true) => Some(EmptyNote::Filtered { filters: applied.filters.len(), table: t.target.name.clone() }),
             _ => None,
         };
+        let of_table = from_table && self.table.is_some();
         table.update(cx, |t, cx| {
             let grid = t.delegate_mut();
+            // Kept by the grid from its first rows: a later attach may find
+            // another query in the line.
+            if of_table && grid.rows_of.is_none() {
+                grid.rows_of = Some(applied.clone());
+            }
             grid.set_request_handler(Some(handler));
             grid.set_empty_note(empty_note);
             if let Some((name, desc)) = server_sort {
@@ -743,6 +771,13 @@ impl ResultsControls {
             })
         });
         Some(why)
+    }
+
+    /// This grid sends something of the tab's: the tab's bar stops saying
+    /// nothing has run. Told once this update is over.
+    fn ran_on_server(&self, cx: &mut App) {
+        let tab = self.tab.clone();
+        cx.defer(move |cx| _ = tab.update(cx, |tab, cx| tab.something_ran(cx)));
     }
 
     /// A query connection of the tab's connection for this grid's own work

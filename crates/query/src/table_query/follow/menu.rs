@@ -241,6 +241,7 @@ impl FollowMenu {
             cx.notify();
             return;
         };
+        controls.update(cx, |c, cx| c.ran_on_server(cx));
         self.counting = Some(cx.spawn_in(window, async move |this, cx| {
             let lease = acquire.await;
             for (label, sql) in work {

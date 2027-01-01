@@ -622,7 +622,11 @@ impl QueryTab {
                         let reconnected = self.lost_strip.as_ref().is_some_and(|s| s.reconnected());
                         let in_flight = self.lost_in_flight.as_ref().filter(|f| session_ui::in_flight_statement(f) == summary.sql.trim());
                         let end = self.session_end(cx);
-                        messages::for_unknown(&summary.sql, jnana_db::commit_cut_by(end.as_ref()), in_flight, self.lost_writes, reconnected)
+                        let cut = jnana_db::commit_cut_by(end.as_ref());
+                        match !matches!(in_flight, Some(jnana_db::InFlight::RolledBack { .. })) && self.is_own_load(&summary.sql) {
+                            true => messages::for_read_lost(&summary.sql, cut),
+                            false => messages::for_unknown(&summary.sql, cut, in_flight, self.lost_writes, reconnected),
+                        }
                     }
                     _ => messages::for_summary(&summary, row_limit),
                 };

@@ -365,6 +365,7 @@ impl ResultsControls {
     fn began(&mut self, id: TxnId, key: Option<SessionKey>, db: Arc<dyn EditDb>, cx: &mut Context<Self>) {
         self.edits.txn = Some(OpenEdits { id, key });
         self.edits.db = Some(db);
+        self.ran_on_server(cx);
         if self.edits.stop_asked {
             self.stop_statement(cx);
         }
@@ -987,6 +988,16 @@ impl ResultsControls {
 
     /// Run the kept changes again. After a lost COMMIT it asks first.
     pub fn run_edits_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // After a lost session the button reads "Reconnect and run again":
+        // where Reconnect is awaited, pressing it is the user's choosing it.
+        // A plain "Run again" stays held.
+        if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::ConnectionLost)
+            && let Some(tab) = self.tab.upgrade()
+            && { let tab = tab.read(cx); tab.waits_for_users_reconnect(cx) && !tab.is_reconnecting() }
+        {
+            window.defer(cx, move |window, cx| tab.update(cx, |tab, cx| tab.reconnect_then_run_edits(window, cx)));
+            return;
+        }
         if self.held(cx).is_some() {
             return;
         }

@@ -108,9 +108,12 @@ pub(in crate::agents) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx
         f.is_paging(cx).then_some("load")
     };
     let (committed_changed, committed_deleted) = controls.agent_committed_shown(cx);
-    let q = controls.query();
+    // Said beside the rows' count, so of the rows' own query; a newer one
+    // that brought nothing is told apart.
+    let older = controls.older_rows_query(cx);
+    let q = older.as_ref().unwrap_or_else(|| controls.query());
     let rows = controls.agent_rows(0, cx);
-    let query = json!({
+    let mut query = json!({
         "shown": rows.as_ref().map(|r| r.shown),
         "more_on_server": rows.as_ref().map(|r| r.truncated),
         "filters": q.filters.len(),
@@ -118,6 +121,14 @@ pub(in crate::agents) fn state_json(client: ClientId, tab: &Entity<QueryTab>, cx
         "sort": q.sorts.iter().map(|(c, desc)| json!({ "column": c, "desc": desc })).collect::<Vec<_>>(),
         "limit": q.limit,
     });
+    if older.is_some() {
+        let newer = controls.query();
+        query["not_run"] = json!({
+            "filters": newer.filters.len(),
+            "sort": newer.sorts.iter().map(|(c, desc)| json!({ "column": c, "desc": desc })).collect::<Vec<_>>(),
+            "limit": newer.limit,
+        });
+    }
     let state = TabState {
         version: 0,
         // The table on show, never just the tab's own.

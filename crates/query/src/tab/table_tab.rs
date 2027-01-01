@@ -153,6 +153,7 @@ impl QueryTab {
             gpui_kit::SharedString::from(why.map_or_else(|| problem.title.clone(), |why| format!("{}: {why}", problem.title)))
         });
         let last_run = self.last_run_words();
+        let older_rows = failed.is_none().then(|| self.render_older_rows(cx)).flatten();
         let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(failed, last_run, cx));
         let commands = self.front_commands(cx);
         let tabs = self.result_tabs(commands, cx);
@@ -233,6 +234,7 @@ impl QueryTab {
                     .children(self.render_commit_strip(cx))
                     .children(trail)
                     .children(query_block)
+                    .children(older_rows)
                     .child(tabs)
                     .child(
                         v_flex()
@@ -394,6 +396,27 @@ impl QueryTab {
                 loading_state("table-loading", text).into_any_element()
             }
         }
+    }
+
+    /// Under the query line when it shows a query the rows aren't of, and
+    /// none is on its way to replace them.
+    fn render_older_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let controls = self.results_ui.read(cx);
+        if self.rows_under_way() || controls.is_read_waiting() || controls.older_rows_query(cx).is_none() {
+            return None;
+        }
+        let words = "These rows are from before this query, which has not run.";
+        Some(
+            div()
+                .id("table-older-rows")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(words)
+                .flex_none()
+                .w_full()
+                .child(jnana_ui::system::Band::sub_header("table-older-rows-band").tone(jnana_ui::Tone::Warning).as_bar().words(words, None))
+                .into_any_element(),
+        )
     }
 
     /// What failed and when, the server's words verbatim, Retry and Copy

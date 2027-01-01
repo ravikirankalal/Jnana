@@ -30,7 +30,9 @@ pub(super) fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize,
                 let rows: Vec<Vec<Option<String>>> = r.rows.into_iter().skip(offset).collect();
                 let pending_rows: Vec<bool> = r.pending.into_iter().skip(offset).collect();
                 let mut out = json!({
-                    "sql": c.table_sql(cx),
+                    // The query these rows came from, not the one the line
+                    // may hold since.
+                    "sql": c.rows_sql(cx),
                     "columns": r.columns,
                     "types": r.types,
                     "keys": r.keys,
@@ -41,7 +43,8 @@ pub(super) fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize,
                     "empty": r.empty,
                     "uncommitted_changes": pending_json(&c.agent_pending_changes(cx), &me),
                 });
-                page(&mut out, offset, r.shown, r.truncated, c.query().limit);
+                let limit = c.older_rows_query(cx).map_or(c.query().limit, |q| q.limit);
+                page(&mut out, offset, r.shown, r.truncated, limit);
                 // Added rows are named too, by number "new3".
                 let added: serde_json::Map<String, Value> = r.added.iter().map(|(row, id)| (row.to_string(), json!(new_name(*id)))).collect();
                 if !added.is_empty() {
@@ -74,6 +77,22 @@ pub(super) fn rows_json(client: ClientId, tab: &Entity<QueryTab>, offset: usize,
         out["rows_match_sql"] = json!(false);
         out["note"] = json!("The table query hasn't finished (it runs, or waits for an edit's statement): don't act on these rows or their numbers, read again.");
     } else {
+        // A newer query in the line that brought nothing: which, and why.
+        let newer = cx.update(|cx| {
+            let tab = tab.read(cx);
+            let c = tab.results_controls().read(cx);
+            c.older_rows_query(cx)?;
+            let why = match tab.refuses_runs(cx) {
+                Some(why) => format!(", because {why}"),
+                None if c.load_failed() => ", because it was refused, cancelled or failed".to_string(),
+                None => String::new(),
+            };
+            Some((c.table_sql(cx)?, why))
+        });
+        if let Some((sql, why)) = newer {
+            out["not_run_query"] = json!(sql);
+            out["note"] = json!(format!("\"sql\" is the query these rows came from. The tab's query line holds a newer one (\"not_run_query\") that has not run{why}: its filters, sort and limit are not in these rows."));
+        }
         for change in out.get_mut("uncommitted_changes").and_then(Value::as_array_mut).into_iter().flatten() {
             if change["row"].is_null() {
                 change["in_results"] = json!(false);

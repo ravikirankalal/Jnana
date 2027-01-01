@@ -471,6 +471,62 @@ fn reconnect_with_a_lost_tab_on_a_silent_tunnel_asks_once(cx: &mut TestAppContex
     ui.look(cx, |w, _| assert!(!shown(w, "tx-guard-body"), "no second question"));
 }
 
+/// "Reconnect and run again" is the user's own Reconnect: the session comes
+/// back, the kept change runs, and the bar stops saying nothing has.
+#[gpui_kit::test]
+fn reconnect_and_run_again_does_both_on_a_manual_profile(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    ui.replay(cx, &tab, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let db = jnana_query::StandInEdits::default();
+    let (c, stand_in) = (controls.clone(), db.clone());
+    ui.act(cx, move |window, cx| {
+        c.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&stand_in);
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    db.fail_next("run", jnana_db::EditFailureKind::ConnectionLost, "server closed the connection");
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
+    cx.run_until_parked();
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["UPDATE a SET x = 1"], 1)), vec![], vec![])]);
+    ui.look(cx, |w, _| assert_eq!(w.find("edit-again").label(), Some("Reconnect and run again")));
+    ui.click(cx, "edit-again");
+    assert!(tab.read_with(cx, |t, _| t.is_reconnecting()), "the button reconnects");
+    assert_eq!(db.statements().len(), 1, "nothing is sent before the session is there");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(Ok(()), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(db.statements().len(), 2, "then the change runs");
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(!said.contains("nothing has run since") && !said.contains("Not run"), "{said}");
+    });
+}
+
+/// A table's own load cut short is a read: nothing to check.
+#[gpui_kit::test]
+fn a_lost_table_load_says_nothing_was_changed(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let sql = controls.read_with(cx, |c, cx| c.table_sql(cx)).expect("a table tab");
+    let mut event = lost(None, vec![], vec![]);
+    if let SessionEvent::SessionLost { in_flight, .. } = &mut event {
+        *in_flight = Some(jnana_db::InFlight::Unknown { statement: sql });
+    }
+    push(&ui, cx, id, vec![event]);
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.contains("The rows didn’t load; nothing was changed."), "{said}");
+        assert!(!said.contains("Check the data") && !said.contains("took effect"), "{said}");
+    });
+}
+
 /// A run that worked is proof of a session: the window stops saying lost, and
 /// the bar keeps what was lost without asking for a Reconnect.
 #[gpui_kit::test]

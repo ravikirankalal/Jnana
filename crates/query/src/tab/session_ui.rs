@@ -309,6 +309,8 @@ pub(crate) struct AwaitReconnect {
     pub own: bool,
     /// Every connection is busy: it stands in the pool's line.
     pub queued: bool,
+    /// Then run the grid's kept changes again ("Reconnect and run again").
+    pub edits: bool,
 }
 
 /// The notice after a lost session was replaced.
@@ -380,7 +382,10 @@ impl QueryTab {
                     shown,
                     Some(LostStrip::Lost { reconnected: false, txn: Some(_), .. } | LostStrip::Lost { reconnected: false, commit_unknown: true, .. })
                 );
-                if told && txn.is_none() && in_flight.is_none() {
+                // The table's own load cut short took no effect: a read is
+                // the one thing in flight that is known to.
+                let read = txn.is_none() && matches!(in_flight, Some(InFlight::Unknown { statement }) if self.is_own_load(statement));
+                if told && txn.is_none() && (in_flight.is_none() || read) {
                     return;
                 }
                 self.not_run_asked = false;
@@ -411,9 +416,10 @@ impl QueryTab {
                     production,
                     reconnected: false,
                     // The session reports a COMMIT in flight as unknown.
-                    commit_unknown: matches!(in_flight, Some(InFlight::Unknown { .. })),
+                    commit_unknown: !read && matches!(in_flight, Some(InFlight::Unknown { .. })),
                     run_since: false,
                 });
+                self.lost_read = read;
                 // The statement in flight, if its run already reported it.
                 if let Some(f) = in_flight {
                     self.restate_in_flight(f, false, cx);
@@ -571,8 +577,26 @@ impl QueryTab {
         if now {
             return self.open_own_session(id, false, window, cx);
         }
-        self.awaiting_reconnect = Some(AwaitReconnect { run_again: false, own: false, queued: false });
+        self.awaiting_reconnect = Some(AwaitReconnect { run_again: false, own: false, queued: false, edits: false });
         cx.notify();
+    }
+
+    /// The grid's "Reconnect and run again": the user's own Reconnect, and
+    /// once the tab has its session, its kept changes are run.
+    pub(crate) fn reconnect_then_run_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reconnect(false, window, cx);
+        if let Some(wait) = self.awaiting_reconnect.as_mut() {
+            wait.edits = true;
+        }
+    }
+
+    /// Something of the tab's went to the server since its session came back:
+    /// "nothing has run since" stops being so.
+    pub(crate) fn something_ran(&mut self, cx: &mut Context<Self>) {
+        if let Some(LostStrip::Lost { reconnected: true, run_since: run_since @ false, .. }) = &mut self.lost_strip {
+            *run_since = true;
+            cx.notify();
+        }
     }
 
     /// A run that worked says the tab has a session; what was lost stays
@@ -602,7 +626,9 @@ impl QueryTab {
         // With every connection busy it stands in the pool's line: said on
         // the strip, which Esc and its Cancel leave.
         let queued = ConnectionRegistry::global(cx).read(cx).pool(id).is_some_and(|pool| pool.busy() >= usize::from(pool.limit));
-        self.awaiting_reconnect = Some(AwaitReconnect { run_again, own: true, queued });
+        // What was asked of the connection's wait is asked of this one.
+        let edits = self.awaiting_reconnect.is_some_and(|wait| wait.edits);
+        self.awaiting_reconnect = Some(AwaitReconnect { run_again, own: true, queued, edits });
         cx.notify();
         // A simulated connection has no pool: the test says how it went.
         #[cfg(any(test, feature = "test-support"))]
@@ -718,6 +744,10 @@ impl QueryTab {
             let kind = self.run_kind.unwrap_or(RunKind::Statement);
             self.launch_again(script, kind, window, cx);
         }
+        if wait.edits {
+            let results = self.results_ui.clone();
+            window.defer(cx, move |window, cx| results.update(cx, |c, cx| c.run_edits_again(window, cx)));
+        }
         cx.notify();
     }
 
@@ -747,6 +777,7 @@ impl QueryTab {
         let cut = jnana_db::commit_cut_by(self.session_end(cx).as_ref());
         let stmt = in_flight_statement(in_flight);
         let writes = self.lost_writes;
+        let read = matches!(in_flight, InFlight::Unknown { .. }) && self.is_own_load(stmt);
         if let Some(m) = self
             .messages
             .iter_mut()
@@ -754,9 +785,21 @@ impl QueryTab {
             .find(|m| matches!(m.tone, Tone::Unknown | Tone::Muted) && m.sql.as_deref() == Some(stmt))
         {
             let at = m.at;
-            *m = messages::for_unknown(stmt, cut, Some(in_flight), writes, reconnected);
+            *m = match read {
+                true => messages::for_read_lost(stmt, cut),
+                false => messages::for_unknown(stmt, cut, Some(in_flight), writes, reconnected),
+            };
             m.at = at;
         }
+    }
+
+    /// Whether `sql` is a table tab's own load, which Jnana wrote and knows
+    /// as a read.
+    pub(super) fn is_own_load(&self, sql: &str) -> bool {
+        fn bare(sql: &str) -> &str {
+            sql.trim().trim_end_matches(';').trim_end()
+        }
+        self.table.as_ref().is_some_and(|t| bare(&t.sql) == bare(sql))
     }
 
     /// A run goes out on `session`: what the run before left on screen that
@@ -1420,6 +1463,9 @@ impl QueryTab {
             // Alone: after the summary the bar would cut it off.
             Some(words) if matches!(esc, EscStops::BreakOut | EscStops::Unanswered) => (String::new(), words.to_string()),
             Some(words) => (head, format!("{body} {words}.").trim_start().to_string()),
+            // The buttons wait, and so does the person: said, until the
+            // server answers.
+            None if busy => ("Waiting for the server…".to_string(), String::new()),
             None => (head, body),
         };
         let rollback = transactions.clone();
@@ -1470,6 +1516,14 @@ impl QueryTab {
             }
             _ => false,
         };
+        if self.lost_read && matches!(strip, LostStrip::Lost { txn: None, commit_unknown: false, .. }) {
+            const READ: &str = "The rows didn’t load; nothing was changed.";
+            const NONE_OPEN: &str = "No transaction was open, so nothing was undone.";
+            text = match text.contains(NONE_OPEN) {
+                true => text.replace(NONE_OPEN, READ),
+                false => format!("{READ} {text}"),
+            };
+        }
         let busy = self.awaiting_reconnect.is_some();
         // Never "Reconnect to continue" beside "Reconnecting…".
         if busy {

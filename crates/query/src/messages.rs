@@ -178,6 +178,17 @@ pub fn for_unknown(stmt: &str, cut: &str, in_flight: Option<&InFlight>, lost_wri
     m
 }
 
+/// The entry of a table's own load that was cut short: a read, so there is
+/// nothing to check. `cut` as in [`for_unknown`].
+pub fn for_read_lost(stmt: &str, cut: &str) -> Message {
+    let mut m = Message::new(Tone::Muted, "The rows didn’t load", None);
+    m.detail = Some(Detail { title: format!("{cut} while this statement ran."), body: "The rows didn’t load; nothing was changed.".into() });
+    m.sql = Some(stmt.trim().to_string());
+    m.copy_sql = true;
+    m.problem = Some(Problem::Lost);
+    m
+}
+
 /// "Not committed. Transaction 7 was lost with nfs-prod’s session." and
 /// what the server undid (decision D11).
 pub fn for_lost_commit(txn: TxnId, name: &str, commit: bool, writes: Option<(usize, u64)>) -> Message {
