@@ -539,10 +539,12 @@ fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
     // The status bar says it after the name, in every tab kind; a table tab
     // has no line of its own for it.
     ui.look(cx, |window, _| {
-        let name = window.find("status-connection-name").bounds();
         let word = window.find("status-read-only");
         assert_eq!(word.label(), Some("Read-only"));
-        assert!(word.bounds().left() >= name.right(), "after the name: {name:?} {:?}", word.bounds());
+        // Where the state's own words say the name, the word stands alone.
+        if let Some(name) = window.try_find("status-connection-name") {
+            assert!(word.bounds().left() >= name.bounds().right(), "after the name: {:?} {:?}", name.bounds(), word.bounds());
+        }
         assert!(window.try_find("path-read-only").is_none());
     });
     let tab = ui.front(cx);

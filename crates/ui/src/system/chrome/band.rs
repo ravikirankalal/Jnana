@@ -36,6 +36,13 @@ enum Fill {
     Tone(Tone),
 }
 
+/// The one way a strip over or under a panel's top row stands as a bar: a bar
+/// high while what is in it fits one line (its hairline included), taller
+/// only where it wraps.
+pub(crate) fn bar_high<E: gpui_kit::Styled>(strip: E) -> E {
+    strip.min_h(crate::BAR_HEIGHT).py(rems(0.0625))
+}
+
 /// One band.
 #[derive(IntoElement)]
 pub struct Band {
@@ -152,7 +159,7 @@ impl RenderOnce for Band {
             .px(rems(0.75))
             .map(|d| match self.place {
                 Place::Header => d.min_h(crate::BAR_HEIGHT).border_b_1(),
-                Place::SubHeader if self.bar => d.min_h(crate::BAR_HEIGHT).py(rems(0.0625)).border_b_1(),
+                Place::SubHeader if self.bar => bar_high(d).border_b_1(),
                 Place::SubHeader => d.py(rems(0.375)).border_b_1(),
                 Place::Footer => d.py(rems(0.375)).border_t_1(),
             })

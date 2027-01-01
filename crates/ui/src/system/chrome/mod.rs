@@ -72,6 +72,7 @@ pub use answers::{Answers, Question, YesOrNo};
 pub(crate) use answers::bind_answer_keys;
 pub use apply_bar::ApplyBar;
 pub use band::Band;
+pub(crate) use band::bar_high;
 pub use bar_start::BarStart;
 pub use bottom_line::{BottomLine, Paging};
 pub use chip::Chip;

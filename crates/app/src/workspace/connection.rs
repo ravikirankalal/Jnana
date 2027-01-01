@@ -285,6 +285,7 @@ impl Workspace {
                 .child(
                     Band::sub_header("apply-notice-band")
                         .tone(Tone::Info)
+                        .as_bar()
                         .child(
                             h_flex()
                                 .flex_1()

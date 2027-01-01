@@ -320,6 +320,7 @@ impl RenderOnce for CommitBar {
                 .child(sentence);
             let words_row = h_flex().min_w_0().gap_2().child(icon).child(said);
             let band = Band::sub_header(Self::part(&self.id, "band")).tone(tone);
+            let band = if narrow { band } else { band.as_bar() };
             return root
                 .child(if narrow {
                     band.child(

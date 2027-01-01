@@ -687,7 +687,7 @@ fn the_front_table_tab_selects_its_table_in_the_sidebar_and_the_inspector(cx: &m
     assert_eq!(ui.revealed(cx), orders());
     assert_eq!(ui.inspected(cx), orders());
 
-    ui.click_label(cx, "customers");
+    ui.click_label(cx, "customers in public");
     assert_eq!(ui.front(cx), customers_tab);
     assert_eq!(ui.revealed(cx), customers_table());
 }
@@ -820,6 +820,35 @@ fn a_table_tab_s_lines_meet_the_connection_s_box(cx: &mut TestAppContext) {
     ui.look(cx, |_, _| {});
     cx.run_until_parked();
     meet(&ui, cx, "narrower");
+    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(900.)));
+    cx.run_until_parked();
+
+    // Edit mode: its strip over the rows is a bar, the lines as they were.
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    ui.look(cx, |w, _| assert_eq!(w.find("edit").bounds().size.height, jnana_ui::BAR_HEIGHT, "the edit strip"));
+    meet(&ui, cx, "editing");
+
+    // A load that failed says so where the rows were.
+    let failed = ui.open_table(cx, "public", "customers");
+    ui.settle_connection(cx);
+    ui.act(cx, |_, cx| failed.update(cx, |t, cx| t.simulate_never_sent(cx)));
+    ui.look(cx, |w, _| assert!(shown(w, "table-load-problem")));
+    meet(&ui, cx, "an error");
+
+    // A followed key brings the trail: one more bar over the query line,
+    // which then ends with the connection's box.
+    let target = jnana_query::TableTarget::new("public", "orders");
+    let filter = jnana_db::sql::Filter::new("id", "int4", jnana_db::sql::FilterOp::Eq, "1");
+    ui.act(cx, |window, cx| failed.update(cx, |t, cx| t.follow_to(target, vec![filter], "id = 1", window, cx)));
+    ui.look(cx, |w, _| {
+        let header = w.find("connection-header").bounds();
+        let trail = w.find("table-trail").bounds();
+        let line = w.find("table-query-bar").bounds();
+        assert_eq!(trail.size.height, jnana_ui::BAR_HEIGHT, "{trail:?}");
+        assert_eq!(trail.top(), header.top());
+        assert_eq!(line.bottom(), header.bottom(), "the lines meet under the trail");
+    });
 }
 
 #[gpui_kit::test]

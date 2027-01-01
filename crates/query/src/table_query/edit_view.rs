@@ -390,7 +390,7 @@ impl ResultsControls {
                 BandAct::Reload => this.run_table(window, cx),
             }))
         });
-        let band = Band::sub_header("edit-band").tone(tone).words(words, detail.map(SharedString::from));
+        let band = Band::sub_header("edit-band").tone(tone).as_bar().words(words, detail.map(SharedString::from));
         Some(match button {
             Some(button) => band.child(button).into_any_element(),
             None => band.into_any_element(),

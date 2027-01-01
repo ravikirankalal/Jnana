@@ -264,7 +264,8 @@ fn chips_count_the_tabs_out_of_view_and_a_click_scrolls_toward_them(cx: &mut Tes
 /// Closes `tab` with its × button, hovering it first (the button shows on
 /// hover), as the pointer does.
 fn close_with_the_button(ui: &Ui, cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>) {
-    let title = ui.title(cx, tab);
+    // A table tab is named with its schema.
+    let title = format!("{} in public", ui.title(cx, tab));
     ui.hover_label(cx, &title);
     settle(ui, cx);
     ui.click(cx, ("close-tab", tab.entity_id().as_u64()));
@@ -300,7 +301,7 @@ fn closing_a_back_tab_leaves_the_open_tab_open(cx: &mut TestAppContext) {
     let (a, b, c) = (all[all.len() - 3].clone(), all[all.len() - 2].clone(), all[all.len() - 1].clone());
     // B is the open tab.
     let title_b = ui.title(cx, &b);
-    ui.click_label(cx, &title_b);
+    ui.click_label(cx, &format!("{title_b} in public"));
     settle(&ui, cx);
     assert_eq!(ui.front(cx).entity_id(), b.entity_id(), "B is open");
     let before = ui.tabs(cx).len();
@@ -378,7 +379,7 @@ fn the_close_button_of_a_tab_behind_covers_no_title_and_moves_nothing(cx: &mut T
     let tabs = [
         ("close-tab", query.entity_id(), ui.title(cx, &query)),
         ("close-tab", running.entity_id(), ui.title(cx, &running)),
-        ("close-tab", table.entity_id(), ui.title(cx, &table)),
+        ("close-tab", table.entity_id(), format!("{} in public", ui.title(cx, &table))),
         ("close-terminal", terminal.0, terminal.1),
         ("close-schema", schema.0, schema.1),
         ("close-edit", edit.0, edit.1),

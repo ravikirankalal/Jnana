@@ -1350,6 +1350,7 @@ impl QueryTab {
                 .child(
                     Band::sub_header("merge-notice-band")
                         .tone(jnana_ui::Tone::Info)
+                        .as_bar()
                         .child(div().flex_1().min_w_0().truncate().child(text))
                         .child(
                             jnana_ui::IconButton::new("merge-notice-dismiss", AppIcon::Close, "Dismiss")
@@ -1397,6 +1398,7 @@ impl QueryTab {
                 .child(
                     Band::sub_header("ssh-strip-band")
                         .tone(jnana_ui::Tone::Warning)
+                        .as_bar()
                         .child(StateMark::new(MarkKind::Waiting).tight())
                         .child(div().flex_1().min_w_0().text_xs().child(words))
                         .child(
@@ -1423,7 +1425,7 @@ impl QueryTab {
                 .flex_none()
                 .w_full()
                 .text_color(theme.foreground)
-                .child(Band::sub_header("session-notice-band").tone(jnana_ui::Tone::Info)
+                .child(Band::sub_header("session-notice-band").tone(jnana_ui::Tone::Info).as_bar()
                 .child(
                     h_flex()
                         .flex_1()
