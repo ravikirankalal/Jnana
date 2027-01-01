@@ -49,8 +49,6 @@ pub(crate) struct Handover {
     open: bool,
     wrap: bool,
     want: Option<Wanted>,
-    /// Where a cell was last chosen ([`ResultsGrid::starting_place`]).
-    last: Option<(usize, usize)>,
 }
 
 impl Handover {
@@ -333,14 +331,13 @@ impl ResultsGrid {
         // One not yet found goes on to the next grid.
         let want =
             want.or_else(|| whole.and_then(|w| w.want.as_ref()).map(|w| Wanted { key: w.key.clone(), column: w.column.clone(), looked: 0, step: w.step }));
-        Some(Handover { open, wrap: whole.is_none_or(|w| w.wrap), want, last: grid.last_place })
+        Some(Handover { open, wrap: whole.is_none_or(|w| w.wrap), want })
     }
 
     pub(crate) fn take_over(table: &mut TableState<Self>, from: Handover, window: &mut Window, cx: &mut Context<TableState<Self>>) {
         if !table.delegate().paneled {
             return;
         }
-        table.delegate_mut().last_place = from.last;
         let whole = table.delegate_mut().whole_mut(window, cx);
         (whole.open, whole.wrap, whole.want) = (from.open, from.wrap, from.want);
         cx.notify();

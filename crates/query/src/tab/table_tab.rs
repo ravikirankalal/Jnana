@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::ConnectionRegistry;
@@ -314,7 +314,7 @@ impl QueryTab {
 
     /// What the held rows wait for: a run of the table on show, or its wait
     /// for a connection.
-    fn rows_under_way(&self) -> bool {
+    pub(super) fn rows_under_way(&self) -> bool {
         // A simulated run answering late is on no server, but under way.
         #[cfg(any(test, feature = "test-support"))]
         if self.simulated_due {

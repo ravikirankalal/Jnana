@@ -76,6 +76,7 @@ impl ResultsControls {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        ResultsGrid::carry_place(old, table, cx);
         let (handover, from) = match self.held_rows.take() {
             Some(held) => (Some(held.handover.moved(held.moved)), Some(held.from)),
             None => (ResultsGrid::whole_handover(old.read(cx), &self.key_names(), false), None),

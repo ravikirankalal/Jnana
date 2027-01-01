@@ -199,6 +199,13 @@ impl ResultsGrid {
         }
     }
 
+    /// The place goes on to the grid that replaces `old` (a table query run
+    /// again), keyboard or not.
+    pub(crate) fn carry_place(old: &Entity<TableState<Self>>, table: &Entity<TableState<Self>>, cx: &mut gpui_kit::App) {
+        let last = old.read(cx).delegate().last_place;
+        table.update(cx, |t, _| t.delegate_mut().last_place = last);
+    }
+
     /// Where an arrow starts with no cell chosen: the last one chosen, as far
     /// as it is still in the rows, else the first row's first cell.
     pub(crate) fn starting_place(&self) -> (usize, usize) {

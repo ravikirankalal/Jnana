@@ -116,7 +116,8 @@ pub(super) fn key(vcx: &mut VisualTestContext, keys: &str) {
 /// presses them: a key not released is one held).
 pub(super) fn release(vcx: &mut VisualTestContext, keys: &str) {
     for key in keys.split(' ') {
-        let keystroke = gpui_kit::Keystroke::parse(key).expect("a key");
+        // `parse` takes only text that lasts: a test's few keys may leak.
+        let keystroke = gpui_kit::Keystroke::parse(Box::leak(key.into())).expect("a key");
         vcx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
     }
 }
