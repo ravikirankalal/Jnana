@@ -213,7 +213,7 @@ impl QueryTab {
         self.editor.update(cx, |editor, cx| editor.marked_text_range(window, cx)).is_some()
     }
 
-    pub(super) fn hint_uses(&mut self, cx: &App) -> HintUses {
+    fn hint_uses(&mut self, cx: &App) -> HintUses {
         *self.suggest.uses.get_or_insert_with(|| AppPrefs::global(cx).store().map(|s| s.hint_uses()).unwrap_or_default())
     }
 

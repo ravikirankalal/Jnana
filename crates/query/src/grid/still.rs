@@ -74,7 +74,7 @@ pub(crate) fn clamp_sideways(table: &TableState<ResultsGrid>, width: Pixels, rem
 }
 
 /// How many table columns stay at the left: the leading ones and the pinned.
-pub(super) fn fixed_count(grid: &ResultsGrid, columns: usize) -> usize {
+fn fixed_count(grid: &ResultsGrid, columns: usize) -> usize {
     (grid.lead() + grid.view.iter().take_while(|c| grid.is_pinned(**c)).count()).min(columns)
 }
 

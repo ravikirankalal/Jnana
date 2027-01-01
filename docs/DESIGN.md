@@ -30,13 +30,8 @@ Legacy clients hide what they do. Jnana shows it, quietly:
    `DECIMAL(12,2)`), so you never guess how a value was typed.
 4. **NULL is visibly different from an empty string.**
 5. **Estimates are labelled as estimates** (`≈ 50k rows` from planner stats).
-6. **Status bar names the session**: the connection's name at the front at all
-   times (after the state's mark; in the bar's strong text; cut past 16 rem,
-   whole in the tooltip; Production and Staging said beside it), then server
-   version, database, user, backend pid / SID, and transaction state. Short of
-   room the version gives way first, then the engine's name, then whole
-   segments from the end; the connection's name never does (board
-   `status-name`).
+6. **Status bar names the session**: server version, database, user, backend
+   pid / SID, and transaction state.
 7. **Errors are shown verbatim** with SQLSTATE / ORA code, detail and hint.
 
 ## Tokens
@@ -130,7 +125,7 @@ Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **Kind hues** (decision 10; `jnana_ui::TabKind::hue`, fixed accents `Accent::TabTerminal`, `TabQuery`, `TabTable`, `TabView`): the kind icon only, on tabs and on the left panels' lines (`ObjectMark`, phase 37). Terminal violet, Query and SQL file magenta, Table olive, View and materialized view light cyan (dark `#78DDFB`, light `#014867`). A back tab's icon mixes 18 % toward `title_bar`. The schema map (phase 34, an experiment) also uses the olive for "PK" and the lines that arrive at a primary key, and `Accent::ForeignKey` (apricot, dark `#F0A37E`, light `#9A431B`) for "FK" and the lines that leave by one.
 - **Identity colours** (phase 25, board `identity-colors`; fixed accents `Accent::You` and `Accent::Agent`, each used for nothing else): you are Emerald (dark `#5BD68B`, light `#166B38`), the agent is Violet (dark `#A58CFF`, light `#5B38C9`), at least 25° of hue apart. The agent's glyph is Lucide Sparkles (`AppIcon::Agent`). `Tone::Agent` derives from `Accent::Agent`, not from the theme's primary.
 - **The state slot** holds the tab's one mark: the spinner while it runs, else the pin (transaction or held session), else the unsaved dot, else the unseen-results dot. The kind icon never changes. An agent's terminal adds the bare violet sparkles after its kind icon.
-- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 20px icons (`RAIL_ICON`; larger than the tab bar's, the user's word of 27 Dec 2026), all on the centre line. The views start at the top; About Jnana stands alone at the foot (the user, 27 Dec 2026: "we should move the app icon to left bottom corner, instead of top"; it headed the rail since phase 28, board `rail-mark`): the brand glyph at 28px (its selected column travels round the cube while any query is in flight, boards `running-mark`; still under reduced motion), every line 10.5 wide on a 208 cube (`MarkLines::Even`), its ink and `primary` each mixed a little toward the rail's colour (`MarkShade::Soft`; only the rail, the other marks and the brand files stay at full strength), on the rail's own padding. The rail is the same with the panel open or hidden (⌘B): nothing is added or moved (the user: the three icons stay fixed). The connection and its header are reached by opening the panel (a rail icon, ⌘B), and switched with ⌘K and ⌃⌘1–9.
+- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 20px icons (`RAIL_ICON`; larger than the tab bar's, the user's word of 27 Dec 2026), all on the centre line. The views start at the top; About Jnana stands alone at the foot (the user, 27 Dec 2026: "we should move the app icon to left bottom corner, instead of top"; it headed the rail since phase 28, board `rail-mark`): the brand glyph at 28px (its selected column travels round the cube while any query is in flight, boards `running-mark`; still under reduced motion), every line 10.5 wide on a 208 cube (`MarkLines::Even`), its ink and `primary` each mixed a little toward the rail's colour (`MarkShade::Soft`; only the rail, the other marks and the brand files stay at full strength), on the rail's own padding. With the panel hidden (⌘B) the current connection's engine mark, its state dot over the corner, sits over the views; a click opens the connection header as a popover.
 
 ## Icons
 
@@ -467,14 +462,12 @@ mistake a SQL client allows, so the bar spends its colour only there.
   tooltip. A tab that is down shows a Reconnect button next to its close
   button; the tab's menu offers Reconnect in any state and Disconnect while
   connected.
-- **Two looks of tabs, no third** (the user's ruling): the window's, whose tabs
-  are opened, moved and closed (connection and query tabs: GPUI Kit's standard
-  tab, each with its close button), and the result bar's, for the fixed places
-  inside a panel or a page (`ResultStrip`, and `SheetTabs`: Table details'
-  Columns · Keys & indexes · DDL, Edit schema's sheets, Preferences ›
-  Terminal's engines). Small sets of choices in forms (engine, environment,
-  connect with, appearance) are radio groups, not tabs. The engine and target
-  are in a query tab's tooltip, not on it.
+- **One tab style for the whole app**: connection tabs, query tabs and the
+  Results / Messages / Activity / Plan tabs all use GPUI Kit's standard tab,
+  each with its close button where a tab can be closed. No segmented toggles
+  anywhere: small sets of choices in forms (engine, environment, connect with,
+  appearance) are radio groups. The engine and target are in the tab's
+  tooltip, not on it.
 - **Same metrics in every row**: default tab size (32px row) in all three bars,
   each bar full width with one bottom hairline. The sidebar's filter row has
   the same height and hairline, so the header reads as one band.
@@ -502,7 +495,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 ## v2 phase 1 (built from the approved canvas "Jnana v2 phase 1")
 
 - Table details at the right edge (⌘I, toolbar toggle; docs/PHASE38.md): the table's name is the button that chooses another (⌘⇧I); Columns · Keys & indexes · DDL; "Frequently used and pinned" fixed over "All columns", both headings folding (from 12 columns on, or wherever a column is pinned; no use counts shown); the chosen column whole at the foot. It follows the tabs until a table is chosen, then stays and says so. Resizable, 340px default.
-- Location row: `connection / database / schema ⌄`; the schema menu shows the exact switch statement. Right side: Explain, Run, Run file. Format SQL (⇧⌘F), Wrap long lines and Find in SQL stand in the editor's own top right corner (`EditorTools`, board `editor-tools`) while it has the keyboard, fade away when it leaves, are gone while the caret's line reaches them or Find is open; a click leaves the keyboard in the editor. A naming note stands left of them.
+- Location row: `connection / database / schema ⌄`; the schema menu shows the exact switch statement. Right side: Format SQL (⇧⌘F), word wrap, find.
 - Output panel "⋯": Dock bottom / right / fill (⇧⌘\ dock, ⇧⌘M maximize, ⇧⌘J show/hide). ⌘J stays Activity (since phase 29: Show activity).
 - Title bar: sidebar toggle, Back / Forward through visited query tabs (Alt+←/→; ⌃- / ⌃⇧- on macOS, since ⌘[ ] indent in the editor). Phase 21: ⌘[ / ⌘] are Back / Forward (the editor's indent keys were already taken back), ⌃- / ⌃⇧- stay as aliases.
 - Query tab menu (chevron): Rename… (F2), Duplicate, Move to connection, Copy SQL, Close other tabs, Close tab. A table tab is named after its table and can't be renamed (Rename is greyed). A terminal tab in front has the same chevron: Rename… (the same dialog; empty goes back to Jnana's number), Close tab.
@@ -520,14 +513,13 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Anything that turns or slides while work goes on is drawn at 30 frames a second at most (`ANIMATION_FPS`): the library's `Spinner`, `busy` and `ProgressBar`, never the kit's `Spinner`, `Button::loading` or indeterminate `Progress`, which ask for every screen frame and can stall the window.
 - Foreign keys (board `foreign-keys`): a key column's header says where it leads after its type; cells at rest carry nothing, and the pointed and the selected one show an arrow at the left end (⌄ where rows point to the value). Once a key is followed, a trail over the query names each table on the way.
 - The docked Activity panel is gone (phase 29, below).
-- The query block (`QueryBar`, board `table-query-bar`) sits above the tab row on one line: Views, the table query read-only in SQL colours (no label, box or caret), then Filter, Limit and Run at the right end; one hairline under it. Filter carries the number of conditions and holds, in its popover, the sort, grouping and hidden columns (`SetLine`) over the conditions. Run's dot is the one "not yet run" mark.
+- The query block (`QueryBar`, board `table-query-bar`) sits above the tab row: the table query read-only in SQL colours, with no label, box or caret, over its controls; one hairline under the block. Run's dot is the one "not yet run" mark.
 
 ## Activity beside the results (phase 29, board `result-activity`)
 
 - The output of a query or table tab is one tab row (`ResultTabs`): Activity pinned at the left, then one tab per result of the last run, then Plan; the receipt and commands stay at the right end while a result is in front.
 - Activity is drawn as the Terminal is: one `LogBlock` per statement, oldest first, newest at the bottom, no prompt. The two share one set of block parts.
-- A result in Activity shows its first 5 rows as the engine's client prints them (widths from those rows, without the client's count line), then the row count and Open; it is never opened out there (board `activity-open`). It has no Grid | Raw: Open gives the grid. The Terminal shows 10, then "Show all".
-- A new Terminal result shows as Raw; Grid is one click away on its own Grid | Raw, which is kept with the block. A block saved without a view stays a grid. Result tabs and table tabs are grids.
+- A result in Activity shows its first 5 rows, then the row count and Open; it is never opened out there (board `activity-open`). The Terminal shows 10, then "Show all".
 - Open stands only on a result with at least one row; nothing marks its absence. It chooses the latest run's tab, or adds a read-only tab after the run's ("from 18:42", a close button) that stays until closed. Kept in part: "500 of 10,000 rows kept", and Run again for a read.
 - In Activity ↵ on a chosen block opens its result (its menu when it has none); Shift+F10 opens the menu.
 

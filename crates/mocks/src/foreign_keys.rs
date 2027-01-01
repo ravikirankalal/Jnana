@@ -28,11 +28,10 @@ use gpui_kit::{
 };
 use jnana_ui::AppIcon;
 use jnana_ui::system::{
-    BottomLine, Caption, ColumnHeader, EmptyState, ErrorNote, IconButton, LoadingRow, MenuRow, QueryBar, ResultItem, ResultStrip, SectionHeader, Trail,
+    BottomLine, Caption, Chip, ColumnHeader, EmptyState, ErrorNote, IconButton, LoadingRow, MenuRow, QueryBar, ResultItem, ResultStrip, SectionHeader, Trail,
     TrailStop, divider,
 };
 
-use crate::table_query_bar::filter_button;
 use crate::{Board, EntryPoint};
 
 pub const FOREIGN_KEYS: Board = Board {
@@ -247,8 +246,10 @@ fn query(id: &'static str, sql: &'static str, column: &'static str, value: &'sta
     QueryBar::new(part(id, "bar"), sql)
         .expand(false, |_, _, _| {})
         .views(IconButton::in_bar(part(id, "views"), AppIcon::History, "Views"))
-        .filter(filter_button(id, 1, format!("{column} = {value}")))
+        .condition(Chip::new(part(id, "filter"), column).detail("=").value(value).on_click(|_, _, _| {}).removable(|_, _, _| {}))
+        .add(IconButton::labelled(part(id, "add"), AppIcon::Add, "Filter"))
         .limit(Some("1,000".into()), choices, |_, _, _| {})
+        .on_clear(|_, _, _| {})
         .run(false, |_, _, _| {})
 }
 

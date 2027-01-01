@@ -215,7 +215,7 @@ impl ResultsControls {
     // The filter popover
     // -----------------------------------------------------------------------
 
-    /// Opens the filter popover with the current conditions, plus a new one on
+    /// Opens "+ Filter" with the current conditions, plus a new one on
     /// `column` when given.
     pub fn open_filters(&mut self, column: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let filters = self.query.filters.clone();

@@ -23,7 +23,7 @@ use jnana_db::ObjectKind;
 use jnana_ui::AppIcon;
 use jnana_ui::system::{
     Band, ColumnKey, ColumnRow, ColumnsHeading, EmptyState, ErrorNote, ExactText, FactList, FindList, IconButton, LeadsTo, ListRow, LoadingRow, MarkColumn, MetaLine,
-    ObjectHead, ObjectMark, SheetTab, SheetTabs, StatusDot, Tone,
+    ObjectHead, ObjectMark, StatusDot, Tone,
 };
 use jnana_ui::Accent;
 
@@ -44,7 +44,7 @@ pub(super) enum Front {
 }
 
 impl Front {
-    pub(super) fn table(self) -> &'static str {
+    fn table(self) -> &'static str {
         match self {
             Self::Table(name) | Self::Query(name) => name,
         }
@@ -71,22 +71,9 @@ pub(super) enum Place {
     Ddl,
 }
 
-/// How the places look: as decided, and the two it is compared with on the
-/// board `panel-places`.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Look {
-    /// As the results' tabs (`SheetTabs`).
-    Segments,
-    /// As the window's tabs.
-    Window,
-    /// As it was: the kit's own, on its own height.
-    Before,
-}
-
 /// A state to start in.
 #[derive(Clone, Copy)]
 pub(super) struct Start {
-    pub look: Look,
     pub shown: &'static str,
     pub front: Front,
     pub read: Read,
@@ -103,7 +90,7 @@ pub(super) struct Start {
 
 impl Start {
     pub const fn new(shown: &'static str, front: Front) -> Self {
-        Self { look: Look::Segments, shown, front, read: Read::Shown, place: Place::Columns, folded: false, all_folded: false, pinned: &[], selected: None, find: "", choosing: None }
+        Self { shown, front, read: Read::Shown, place: Place::Columns, folded: false, all_folded: false, pinned: &[], selected: None, find: "", choosing: None }
     }
 }
 
@@ -181,10 +168,7 @@ impl Pane {
         self.table = data::table(name);
         self.kept = name != self.start.front.table();
         self.start.read = Read::Shown;
-        // The place chosen stays; a view has no keys to stay on.
-        if self.table.kind == ObjectKind::View && self.start.place == Place::Keys {
-            self.start.place = Place::Columns;
-        }
+        self.start.place = Place::Columns;
         self.selected = None;
         self.pins.clear();
         self.copied = None;
@@ -226,42 +210,54 @@ impl Pane {
     // --- the head -----------------------------------------------------------
 
     fn head(&self, cx: &mut Context<Self>) -> AnyElement {
+        let close = IconButton::new(self.part("close"), AppIcon::Close, "Close details").on_click(|_, _, _| {});
         if self.start.read == Read::Nothing {
             return Band::header(self.part("head"))
                 .child(Label::new("Details").id(self.part("title")).flex_1().text_sm().font_weight(FontWeight::SEMIBOLD))
+                .child(close)
                 .into_any_element();
         }
-        ObjectHead::new(self.part("head"), self.table.kind, self.table.name.clone(), cx.listener(|this, _, window, cx| {
+        let own_tab = self.start.front == Front::Table(self.start.front.table()) && !self.kept;
+        let mut head = ObjectHead::new(self.part("head"), self.table.kind, self.table.name.clone(), cx.listener(|this, _, window, cx| {
             let open = !this.choosing;
             this.open_list(open, window, cx)
         }))
-        .within(self.table.schema)
-        .choosing(self.choosing)
-        .command(IconButton::in_bar(self.part("refresh"), AppIcon::Refresh, "Read the details again").loading(self.start.read == Read::Loading).on_click(|_, _, _| {}))
-        .into_any_element()
+        .meta([self.table.schema])
+        .choosing(self.choosing);
+        if !own_tab {
+            head = head.command(IconButton::new(self.part("rows"), AppIcon::Table, "Open rows").on_click(|_, _, _| {}));
+        }
+        if self.table.kind == ObjectKind::Table {
+            head = head.command(IconButton::new(self.part("edit"), AppIcon::Write, "Edit schema").on_click(|_, _, _| {}));
+        }
+        head.command(IconButton::new(self.part("refresh"), AppIcon::Refresh, "Read the details again").loading(self.start.read == Read::Loading).on_click(|_, _, _| {}))
+            .command(close)
+            .into_any_element()
     }
 
     /// Why this table is shown, while it isn't simply the front tab's.
     fn why(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.start.read == Read::Nothing || !self.kept {
+        if self.start.read == Read::Nothing {
             return None;
         }
         let name = &self.table.name;
-        let words = match self.start.front {
-            Front::Table(front) => format!("Stays on {name}. The tab in front is {front}."),
-            Front::Query(_) => format!("Stays on {name}, whatever tab is in front."),
+        let words = match (self.kept, self.start.front) {
+            (true, Front::Table(front)) => format!("Stays on {name}. The tab in front is {front}."),
+            (true, Front::Query(_)) => format!("Stays on {name}, whatever tab is in front."),
+            (false, Front::Query(from)) => format!("From tab {from}, the last table tab you used"),
+            (false, Front::Table(_)) => return None,
         };
-        let button = Button::new(self.part("why-do"))
-            .ghost()
-            .xsmall()
-            .text_color(cx.theme().link)
-            .label("Follow tabs")
-            .on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)));
-        let pin = div().flex_none().child(Icon::new(AppIcon::Pin).xsmall());
+        let button = Button::new(self.part("why-do")).ghost().xsmall().text_color(cx.theme().link);
+        let button = if self.kept {
+            button.label("Follow tabs").on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)))
+        } else {
+            button.label("Go to tab").on_click(|_, _, _| {})
+        };
+        let icon = self.kept.then(|| div().flex_none().child(Icon::new(AppIcon::Pin).xsmall()));
         Some(
             Band::sub_header(self.part("why"))
                 .filled()
-                .child(h_flex().flex_1().min_w_0().gap_1p5().child(pin).child(Label::new(words).id(self.part("why-words")).min_w_0().truncate().text_xs()))
+                .child(h_flex().flex_1().min_w_0().gap_1p5().children(icon).child(Label::new(words).id(self.part("why-words")).min_w_0().truncate().text_xs()))
                 .child(button)
                 .into_any_element(),
         )
@@ -274,58 +270,24 @@ impl Pane {
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
         let places = self.places();
         let selected = places.iter().position(|(place, ..)| *place == self.start.place).unwrap_or(0);
         let order: Vec<Place> = places.iter().map(|(place, ..)| *place).collect();
-        let choose = cx.listener(move |this, ix: &usize, _, cx| {
-            if let Some(place) = order.get(*ix) {
-                this.start.place = *place;
-            }
-            cx.notify();
-        });
-        match self.start.look {
-            Look::Segments => places
-                .into_iter()
-                .fold(SheetTabs::new(self.part("tabs"), selected, move |n, window, cx| choose(&n, window, cx)).in_panel(), |tabs, (place, label, count)| {
-                    let tab = SheetTab::place(label).count(count);
-                    tabs.tab(if place == Place::Keys { tab.short("Keys") } else { tab })
-                })
-                .into_any_element(),
-            Look::Window => self.window_tabs(places, selected, cx),
-            Look::Before => {
-                let muted = cx.theme().muted_foreground;
-                TabBar::new(self.part("tabs"))
-                    .w_full()
-                    .small()
-                    .selected_index(selected)
-                    .children(places.into_iter().map(|(_, label, count)| {
-                        Tab::new().small().label(label).children(count.map(|n| div().ml(rems(0.375)).text_xs().text_color(muted).child(n.to_string())))
-                    }))
-                    .on_click(choose)
-                    .into_any_element()
-            }
-        }
-    }
-
-    /// The places as the window's tabs look: words on the bar, the front one
-    /// over its line. A picture to choose by, drawn here alone.
-    fn window_tabs(&self, places: Vec<(Place, &'static str, Option<usize>)>, selected: usize, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let tabs = places.into_iter().enumerate().map(|(n, (_, label, count))| {
-            let front = n == selected;
-            h_flex()
-                .relative()
-                .flex_none()
-                .h_full()
-                .px(rems(0.6))
-                .gap_1p5()
-                .items_center()
-                .text_color(if front { theme.tab_active_foreground } else { theme.tab_foreground })
-                .child(div().text_size(jnana_ui::TAB_LABEL_SIZE).child(label))
-                .children(count.map(|n| div().text_xs().text_color(theme.muted_foreground).child(n.to_string())))
-                .when(front, |tab| tab.child(div().absolute().bottom_0().left_0().right_0().h(jnana_ui::ACTIVE_TAB_LINE).bg(theme.ring)))
-        });
-        h_flex().flex_none().w_full().h(jnana_ui::BAR_HEIGHT).px_1().border_b_1().border_color(theme.border).children(tabs).into_any_element()
+        TabBar::new(self.part("tabs"))
+            .w_full()
+            .small()
+            .selected_index(selected)
+            .children(places.into_iter().map(|(_, label, count)| {
+                Tab::new().small().label(label).children(count.map(|n| div().ml(rems(0.375)).text_xs().text_color(muted).child(n.to_string())))
+            }))
+            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                if let Some(place) = order.get(*ix) {
+                    this.start.place = *place;
+                }
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     // --- columns ------------------------------------------------------------
@@ -466,8 +428,7 @@ impl Pane {
                 .pt_1()
                 .child(
                     v_flex()
-                        .min_h_0()
-                        .overflow_hidden()
+                        .flex_none()
                         .w_full()
                         .max_h(relative(0.45))
                         .child(often)
@@ -477,10 +438,7 @@ impl Pane {
                 .child(div().flex_1().min_h(rems(7.)).w_full().child(list))
                 .into_any_element()
         };
-        // As the app: the list gives way, nothing is drawn over what stands
-        // under it.
-        let content = v_flex().flex_1().min_h(rems(4.)).w_full().overflow_hidden().child(content);
-        v_flex().flex_1().min_h_0().overflow_hidden().child(bar).child(content).children(self.in_hand(cx)).into_any_element()
+        v_flex().flex_1().min_h_0().child(bar).child(content).children(self.in_hand(cx)).into_any_element()
     }
 
     fn fold_all(&mut self, folded: bool, cx: &mut Context<Self>) {
@@ -508,9 +466,8 @@ impl Pane {
         Some(
             v_flex()
                 .id(self.part("in-hand"))
-                .overflow_y_scroll()
                 .test_support()
-                .min_h_0()
+                .flex_none()
                 .w_full()
                 .px(rems(0.75))
                 .py_2()

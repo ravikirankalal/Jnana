@@ -24,8 +24,8 @@ fn intents_navigate_from_one_place(cx: &mut TestAppContext) {
         })
     });
     assert_ne!(ui.front(cx).entity_id(), table.entity_id());
-    let (ws, back) = (ui.workspace.clone(), table.entity_id());
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&Intent::GoToTab(TabTarget::Tab(back)), window, cx)));
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&Intent::GoToTab(TabTarget::LastTableTab), window, cx)));
     assert_eq!(ui.front(cx).entity_id(), table.entity_id(), "Go to tab");
     // Insert column name never reaches a table tab (phase 22: no editor)...
     let ws = ui.workspace.clone();
@@ -38,6 +38,10 @@ fn intents_navigate_from_one_place(cx: &mut TestAppContext) {
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&Intent::InsertText("status".into()), window, cx)));
     assert!(query.read_with(cx, |t, cx| t.sql(cx)).contains("status"));
+    // Hide details closes the inspector.
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&Intent::HideDetails, window, cx)));
+    ui.look(cx, |w, _| assert!(!shown(w, "inspector")));
 }
 
 #[gpui_kit::test]

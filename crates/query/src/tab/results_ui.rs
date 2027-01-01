@@ -54,10 +54,8 @@ impl QueryTab {
                 // Another cell or row chosen: an open cell left behind is
                 // settled, its field's own leaving or not.
                 TableEvent::SelectCell(..) | TableEvent::SelectRow(..) => {
-                    let row = matches!(event, TableEvent::SelectRow(..));
                     table.update(cx, |t, cx| {
                         let cell = t.selected_cell();
-                        t.delegate_mut().selection_moved(cell.filter(|_| !row));
                         t.delegate_mut().keyboard_on(cell);
                         cx.notify();
                     });
@@ -74,7 +72,6 @@ impl QueryTab {
                         this.results_ui.update(cx, |c, cx| c.close_cell(cx));
                     }
                     table.update(cx, |t, cx| {
-                        t.delegate_mut().selection_moved(None);
                         t.delegate_mut().clear_picked();
                         cx.notify();
                     });

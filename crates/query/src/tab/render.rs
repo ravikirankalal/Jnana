@@ -217,15 +217,11 @@ impl QueryTab {
         let gutter = self.render_gutter(window, cx);
         let ghost = self.render_ghost(window, cx);
         let suggestion_list = self.render_suggestion_list(window, cx);
-        // Narrow, or with Find in the corner, the note after a run takes a row
-        // under the code instead of floating over it.
-        let finding = self.is_find_open(cx);
+        // Narrow, the note after a run takes a row under the code instead of
+        // floating over it.
+        let note = self.render_name_note(cx);
         let narrow = self.editor_narrow;
-        let under_code = narrow || finding;
-        let note = self.render_name_note(under_code, cx);
-        let (over, under) = if under_code { (None, note) } else { (note, None) };
-        // Gone while Find stands in their corner.
-        let corner = if finding { Vec::new() } else { self.render_editor_tools(over, ghost.is_some(), window, cx) };
+        let (over, under) = if narrow { (None, note) } else { (note, None) };
         let measured = cx.entity().downgrade();
         let editor = v_flex()
             .size_full()
@@ -256,10 +252,9 @@ impl QueryTab {
                 .children(self.render_agent_bars(cx))
                 // Grey text at the caret (phase 13).
                 .children(ghost)
-                // Format, Wrap and Find in the corner, the note after a run
-                // left of them.
-                .children(corner)
                 .children(suggestion_list)
+                // The note after a run floats over the editor's top right.
+                .children(over)
                 .on_prepaint(move |bounds, window, cx| {
                     let now = bounds.size.width < rems(names_ui::FLOATS_FROM).to_pixels(window.rem_size());
                     if now != narrow {

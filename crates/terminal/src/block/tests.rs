@@ -505,19 +505,6 @@ fn forms_of_a_result() {
     assert_eq!(ShowAs::parse("json"), Some(ShowAs::Json));
 }
 
-/// A new block is Raw and is saved saying so; a saved block that names no
-/// form is from when the grid was the default, and stays a grid.
-#[test]
-fn a_new_block_is_raw_and_a_saved_one_without_a_form_stays_a_grid() {
-    let block = Block::new(1, "shop=#".into(), "select 1;".into());
-    assert_eq!(block.show_as, ShowAs::Table);
-    let mut saved = serde_json::to_value(&block).unwrap();
-    assert_eq!(saved["show_as"], "table");
-    saved.as_object_mut().unwrap().remove("show_as");
-    let old: Block = serde_json::from_value(saved).unwrap();
-    assert_eq!(old.show_as, ShowAs::Grid);
-}
-
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }

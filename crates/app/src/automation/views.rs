@@ -229,6 +229,7 @@ pub(super) fn inspector_read(t: &Target, cx: &mut AsyncApp) -> Res {
         json!({
             "visible": w.is_inspector_visible(),
             "object": inspector.object().map(|(c, s, n)| json!({ "connection": c.to_string(), "schema": s, "name": n })),
+            "from_tab": inspector.from_tab(),
             "kept": w.details_kept(),
             "pinned_columns": inspector.pinned(),
             "tab": tab,

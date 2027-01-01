@@ -337,7 +337,7 @@ fn an_agents_step_leaves_the_chosen_table(cx: &mut TestAppContext) {
     agent(&ui, cx);
     pause(cx);
     open_file(&ui, cx, "details-agent.sql");
-    let about = |cx: &mut TestAppContext| (ui.inspected(cx).map(|(_, name)| name), ui.workspace.read_with(cx, |ws, _| ws.details_kept()));
+    let about = |cx: &mut TestAppContext| (ui.inspected(cx).0.map(|(_, name)| name), ui.workspace.read_with(cx, |ws, _| ws.details_kept()));
     assert_eq!(about(cx), (Some("customers".to_string()), true));
 }
 

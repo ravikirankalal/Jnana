@@ -267,8 +267,9 @@ fn a_sideways_swipe_over_a_wide_result_never_scrolls_the_transcript(cx: &mut Tes
     cx.run_until_parked();
     let wide = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the wide block");
     let grid = gpui_kit::ElementId::NamedInteger("terminal-block-x".into(), wide);
-    // A new result is the printed text ("Raw"), the surface that scrolls
-    // sideways under the tab's own handler.
+    // A result shows as a Grid by default (the kit's table, which scrolls itself); the
+    // printed text, "Raw", is the surface that scrolls sideways under the tab's own handler.
+    ui.click_label(cx, "Raw");
     let at = ui.look(cx, |w, _| w.find(grid.clone()).bounds().center());
     let swipe = |cx: &mut TestAppContext, dx: f32, dy: f32, phase: TouchPhase| {
         ui.act(cx, |window, cx| {
@@ -323,10 +324,6 @@ fn a_result_with_no_rows_shows_the_header_and_the_terminal_s_own_line(cx: &mut T
     let id = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the block");
     let line = gpui_kit::ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-empty-{id}")));
     let grid = gpui_kit::ElementId::NamedInteger("terminal-block-grid".into(), id);
-    // A new result is Raw; the switch gives the grid.
-    ui.look(cx, |w, _| assert!(w.try_find(grid.clone()).is_none(), "no grid in Raw"));
-    ui.click_label(cx, "Grid");
-    ui.look(cx, |_, _| {});
     // At rest the grid is one painted drawing, and its box names the columns.
     ui.look(cx, |w, _| {
         let said = w.find(grid.clone()).label().map(str::to_string).unwrap_or_default();
@@ -390,8 +387,6 @@ fn a_terminal_result_has_compact_rows(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let id = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the block");
     let grid = gpui_kit::ElementId::NamedInteger("terminal-block-grid".into(), id);
-    // A new result is Raw; the switch gives the grid.
-    ui.click_label(cx, "Grid");
     // The pointer makes it the live table, whose cells are in the tree.
     ui.look(cx, |_, _| {});
     ui.act(cx, |window, cx| window.hover(grid.clone(), cx));

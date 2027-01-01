@@ -6,8 +6,6 @@
 
 use jnana_ui::system::EditLook;
 
-use super::excerpt::excerpt;
-use super::field::MOST_ROWS;
 use super::*;
 
 /// A cell being typed into: data row, data column.
@@ -18,10 +16,9 @@ pub(crate) struct Typing {
     /// Why the column can't take what is typed.
     pub misfit: Option<String>,
     pub changed: bool,
-    /// The committed value as a sentence quotes it; `None` is NULL.
     pub was: Option<String>,
-    /// The cell already holds something else than that.
-    pub moved: bool,
+    /// The value the cell held when it was opened.
+    pub holds: Option<String>,
     pub empty: bool,
     pub not_null: bool,
     /// In a new row, and whether a value was given for it.
@@ -41,32 +38,7 @@ pub(super) struct CellEditor {
     pub(super) touched: bool,
     pub(super) field: Field,
     pub(super) subscription: Subscription,
-    /// What drawing needs of the field's text, taken once each time it
-    /// changes: a frame never copies a long value.
-    pub(super) read: Read,
-    /// The most rows a field of several lines grows to.
-    pub(super) rows: std::cell::Cell<usize>,
-    /// Where its cell was last drawn.
-    pub(super) at: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<Pixels>>>>,
 }
-
-/// What is known of an open field's text.
-#[derive(Default)]
-pub(super) struct Read {
-    pub(super) empty: bool,
-    /// It differs from what the field was filled with.
-    differs: bool,
-    /// Why the column can't take it; unset again when new rules arrive.
-    pub(super) misfit: std::cell::OnceCell<Option<String>>,
-    /// The start of its first lines, as far as a field's width is measured.
-    pub(super) measured: SharedString,
-    /// Its lines, counted to a field's most rows.
-    pub(super) lines: usize,
-}
-
-/// Lines of a value measured for the field's width, and characters of each.
-const MEASURED_LINES: usize = 20;
-const MEASURED_CHARS: usize = 80;
 
 /// What typing into a cell changed: `None` when the text is what the field
 /// was filled with (a NULL opened and closed stays NULL, never `''`).
@@ -137,35 +109,7 @@ impl ResultsGrid {
         }
         let (field, subscription) = Self::new_field(text.unwrap_or_default(), window, cx);
         let opened = field.value(cx);
-        self.left_behind = None;
-        self.editor = Some(CellEditor {
-            cell: (r, c),
-            opened,
-            touched: false,
-            field,
-            subscription,
-            read: Read::default(),
-            rows: std::cell::Cell::new(MOST_ROWS),
-            at: Default::default(),
-        });
-        self.read_field(cx);
-    }
-
-    /// Reads the open field's text once, for what the frames after it say.
-    pub(super) fn read_field(&mut self, cx: &App) {
-        let Some(editor) = self.editor.as_ref() else { return };
-        let text = editor.field.value(cx);
-        let (_, col) = editor.cell;
-        let read = Read {
-            empty: text.is_empty(),
-            differs: *text != *editor.opened,
-            misfit: self.misfit(col, Some(&text)).into(),
-            measured: text.split(['\n', '\r']).take(MEASURED_LINES).map(|line| line.chars().take(MEASURED_CHARS).collect::<String>()).collect::<Vec<_>>().join("\n").into(),
-            lines: text.split('\n').take(MEASURED_LINES).count(),
-        };
-        if let Some(editor) = self.editor.as_mut() {
-            editor.read = read;
-        }
+        self.editor = Some(CellEditor { cell: (r, c), opened, touched: false, field, subscription });
     }
 
     /// Keeps what was typed into the cell being edited. A cell nothing was
@@ -203,21 +147,15 @@ impl ResultsGrid {
     /// Opens the selected cell with `text` in place of its value: a character
     /// typed on a selected cell.
     pub(crate) fn type_over(table: &mut TableState<Self>, text: &str, window: &mut Window, cx: &mut Context<TableState<Self>>) -> bool {
-        // A cell scrolled away from takes it at its end instead.
-        if let Some(taken) = Self::type_on(table, text, window, cx) {
-            return taken;
-        }
         let Some((row, col)) = table.selected_cell() else { return false };
         if !Self::open_at(table, row, col, window, cx) {
             return false;
         }
         let Some(editor) = table.delegate_mut().editor.as_mut() else { return false };
-        // "Type to replace", of any value: one of several lines too, and a
-        // long one that opened with nothing selected. Esc brings it back.
+        // A value of one line is replaced (all of it is selected); one of
+        // several keeps them, the character added at its end.
         editor.touched = true;
-        let field = editor.field.clone();
-        field.select_all(window, cx);
-        field.replace(text.to_string(), window, cx);
+        editor.field.clone().replace(text.to_string(), window, cx);
         true
     }
 
@@ -250,16 +188,16 @@ impl ResultsGrid {
     pub(crate) fn typing(&self, cx: &App) -> Option<Typing> {
         let editor = self.editor.as_ref()?;
         let (row, col) = editor.cell;
+        let text = editor.field.value(cx);
         let checked = editor.touched || self.mark(row, col).is_some();
         let new = self.is_new(row);
-        let was = self.committed_ref(row, col);
         Some(Typing {
             lines: editor.field.is_lines(),
-            misfit: checked.then(|| editor.read.misfit.get_or_init(|| self.misfit(col, Some(&editor.field.value(cx)))).clone()).flatten(),
-            changed: (editor.touched && editor.read.differs) || self.mark(row, col).is_some(),
-            moved: was != self.current_ref(row, col),
-            was: was.map(|was| excerpt(jnana_db::stand_in_words(was))),
-            empty: editor.read.empty,
+            misfit: checked.then(|| self.misfit(col, Some(&text))).flatten(),
+            changed: (editor.touched && text != editor.opened) || self.mark(row, col).is_some(),
+            was: self.committed_value(row, col),
+            holds: self.current_value(row, col),
+            empty: text.is_empty(),
             new,
             given: new && self.is_given(row, col),
             not_null: self.rule(col).not_null,
@@ -269,14 +207,9 @@ impl ResultsGrid {
 
     /// What a data cell shows: what is typed for it, else the row's value.
     pub(crate) fn current_value(&self, row: usize, col: usize) -> Option<String> {
-        self.current_ref(row, col).map(str::to_string)
-    }
-
-    /// [`Self::current_value`], not copied.
-    fn current_ref(&self, row: usize, col: usize) -> Option<&str> {
         match self.mark(row, col).and_then(|m| m.typed.as_ref()) {
-            Some(typed) => typed.as_deref(),
-            None => self.cell(row, col),
+            Some(typed) => typed.clone(),
+            None => self.cell(row, col).map(str::to_string),
         }
     }
 

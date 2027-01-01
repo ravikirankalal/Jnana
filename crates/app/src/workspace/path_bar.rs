@@ -1,5 +1,5 @@
 //! What is under the query tab row: the path bar (connection / database /
-//! schema, the run commands, Show schema), the document body with the
+//! schema, the editor tools, Show schema), the document body with the
 //! inspector at its right edge, and what Open as query does.
 //!
 //! Not here: the title bar and the tab row (tab_chrome.rs), the tab's own
@@ -15,7 +15,8 @@ impl Workspace {
     /// Where the tab in front runs its statements, read like a file path:
     /// connection / database / schema, and a table tab's table, the last
     /// part brightest; the schema opens a menu that switches the session's
-    /// schema. Cancel, Explain and Run sit at the row's right end.
+    /// schema. The editor's tools (Format SQL, Word wrap, Find), then
+    /// Cancel, Explain and Run sit at the row's right end.
     fn render_location(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.active_tab()?.clone();
         let id = tab.read(cx).connection(cx)?;
@@ -141,7 +142,11 @@ impl Workspace {
                     .child(name),
             );
         }
-        // Phase 22 (TT3): a table tab has no editor, so no Explain, Run or
+        let (wrap, finding) = {
+            let tab = tab.read(cx);
+            (tab.is_word_wrap(), tab.is_find_open(cx))
+        };
+        // Phase 22 (TT3): a table tab has no editor, so no editor tools or
         // Run file. Its row ends with what is about the table (phase 36): the
         // result's own commands stand on the result's tabs.
         let tools = if tab.read(cx).is_table_tab() {
@@ -154,8 +159,7 @@ impl Workspace {
                         .on_click(self.listener_for(ShellCommand::ShowSchema, cx)),
                 )
         } else {
-            // The editor's own commands stand in its corner (the query tab).
-            h_flex().flex_none().child(self.render_run_commands(cx))
+            self.render_editor_tools(wrap, finding, &theme, cx)
         };
         Some(
             h_flex()
@@ -217,6 +221,35 @@ impl Workspace {
         };
         let (Some(sql), Some(connection)) = (sql, connection) else { return };
         self.open_sql_on(connection, sql.to_string(), false, window, cx);
+    }
+
+    /// A query tab's editor tools in the path row: Format SQL, Word wrap,
+    /// Find, then the run commands.
+    fn render_editor_tools(&self, wrap: bool, finding: bool, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> gpui_kit::Div {
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(
+                IconButton::new("format-sql", AppIcon::Format, "Format SQL")
+                    .shortcut(Box::new(FormatSql), Some(QUERY_CONTEXT))
+                    .on_click(self.listener_for(ShellCommand::FormatSql, cx)),
+            )
+            .child(
+                IconButton::new("word-wrap", AppIcon::WordWrap, "Word wrap")
+                    .pressed(wrap)
+                    .tooltip(if wrap { "Stop wrapping long lines" } else { "Wrap long lines" })
+                    .named("Word wrap")
+                    .on_click(self.listener_for(ShellCommand::ToggleWordWrap, cx)),
+            )
+            .child(
+                IconButton::new("find-in-sql", AppIcon::Find, "Find in SQL")
+                    .pressed(finding)
+                    .shortcut(Box::new(Search), Some("Input"))
+                    .on_click(self.listener_for(ShellCommand::Find, cx)),
+            )
+            // 1px: the hairline divider between the editor's tools and the run commands.
+            .child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border))
+            .child(self.render_run_commands(cx))
     }
 
     pub(super) fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
