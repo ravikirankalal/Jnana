@@ -194,7 +194,11 @@ fn reconnect_on_the_lost_bar_acts_and_says_so(cx: &mut TestAppContext) {
         assert!(shown(w, "status-reconnect"));
     });
     ui.click(cx, "lost-strip-reconnect");
-    ui.look(cx, |w, _| assert_eq!(w.find("lost-strip-reconnect").label(), Some("Reconnecting\u{2026}")));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("lost-strip-reconnect").label(), Some("Reconnecting\u{2026}"));
+        // The wait's Cancel stays with it: nothing dismisses the bar meanwhile.
+        assert!(shown(w, "lost-strip-cancel") && !shown(w, "lost-strip-dismiss"));
+    });
     let finish = |ui: &Ui, cx: &mut TestAppContext, outcome: Result<(), String>| {
         ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(outcome, window, cx)));
     };

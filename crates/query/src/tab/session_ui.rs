@@ -1383,9 +1383,12 @@ impl QueryTab {
         if self.awaiting_reconnect.is_some_and(|wait| wait.queued) {
             text.push_str(" Waiting for a free connection.");
         }
-        let button = strip.action().or(nobody.then_some("Reconnect"));
+        // Under way the button stays, disabled, saying so, also where Jnana
+        // would have reconnected by itself and had none to offer.
+        let button = strip.action().or((busy || nobody).then_some("Reconnect"));
         let has_txn = matches!(strip, LostStrip::Lost { txn: Some(_), .. });
-        let dismissable = !matches!(strip.action(), Some(_));
+        // Not while it waits: its Cancel goes with the strip.
+        let dismissable = strip.action().is_none() && !busy;
         Some(
             div()
                 .id("lost-strip")
