@@ -1142,16 +1142,12 @@ impl QueryTab {
                         .small()
                         .text_color(if info { theme.info } else { theme.danger }),
                 )
-                // One line, so the strip stays a bar: cut short of room, the
-                // whole in its tooltip (and in the strip's name).
-                .child({
-                    let whole = SharedString::from(format!("{bold} {text}"));
-                    let said = gpui_kit::StyledText::new(whole.clone()).with_highlights([(
+                .child(
+                    div().flex_1().min_w_0().child(gpui_kit::StyledText::new(SharedString::from(format!("{bold} {text}"))).with_highlights([(
                         0..bold.len(),
                         gpui_kit::HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
-                    )]);
-                    cut_line("lost-strip-words", whole).child(said)
-                })
+                    )])),
+                )
                 .child(
                     h_flex()
                         .flex_none()
@@ -1355,7 +1351,7 @@ impl QueryTab {
                     Band::sub_header("merge-notice-band")
                         .tone(jnana_ui::Tone::Info)
                         .as_bar()
-                        .child(cut_line("merge-notice-words", text.clone()).child(text))
+                        .child(div().flex_1().min_w_0().truncate().child(text))
                         .child(
                             jnana_ui::IconButton::new("merge-notice-dismiss", AppIcon::Close, "Dismiss")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1436,7 +1432,7 @@ impl QueryTab {
                         .min_w_0()
                         .gap_2()
                         .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.link))
-                        .child(cut_line("session-notice-words", text.clone()).child(text)),
+                        .child(div().min_w_0().truncate().child(text)),
                 )
                 .child(
                     h_flex()
@@ -1457,17 +1453,6 @@ impl QueryTab {
                 .into_any_element(),
         )
     }
-}
-
-/// A strip's words on one line, giving way before its buttons: cut with "…"
-/// short of room, `whole` on hover.
-fn cut_line(id: &'static str, whole: SharedString) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx))
 }
 
 /// The Commit bar while an agent waits on the transaction: "Qa21Bot is

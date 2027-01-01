@@ -108,7 +108,6 @@ impl QueryTab {
     pub(super) fn show_problem(&mut self, title: &str, body: Option<String>, cx: &mut Context<Self>) {
         self.messages = vec![Message::new(Tone::Error, title, body.clone()).with_problem(messages::Problem::Connect)];
         self.push_not_sent(not_sent::jnana_problem(title, body.as_deref()), cx);
-        self.give_rows_keyboard_back_if_idle(cx);
         cx.notify();
     }
 
@@ -119,7 +118,6 @@ impl QueryTab {
     pub(super) fn show_driver_problem(&mut self, title: &str, by: jnana_db::Speaker, error: String, sql: Option<String>, cx: &mut Context<Self>) {
         self.messages = vec![Message::new(Tone::Error, title, Some(error.clone())).with_problem(messages::Problem::Connect)];
         self.push_not_sent(not_sent::from_driver(title, by, &error).statement(sql), cx);
-        self.give_rows_keyboard_back_if_idle(cx);
         cx.notify();
     }
 

@@ -87,7 +87,6 @@ mod delegate;
 #[cfg(test)]
 pub(crate) use delegate::drawn_parts;
 mod editing;
-pub(crate) use editing::panel_keys;
 mod edits;
 mod excerpt;
 mod field;

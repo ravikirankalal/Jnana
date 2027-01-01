@@ -33,21 +33,6 @@ fn bar(ui: &Ui, cx: &mut TestAppContext) -> (Option<String>, String) {
     })
 }
 
-/// A screen reader hears the bar's words: each has a role, or it would be
-/// left out of the accessibility tree.
-#[gpui_kit::test]
-fn the_bars_words_have_a_role(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    ui.settle_connection(cx);
-    connect(&ui, cx, profile().id);
-    ui.look(cx, |w, _| {
-        for id in ["status-connection-state", "status-connection-name", "status-cursor", "status-limit"] {
-            assert_eq!(w.find(id).role(), Some(gpui_kit::Role::Label), "{id}");
-        }
-        assert_eq!(w.find("status-limit").label().map(|l| l.starts_with("Limit ")), Some(true));
-    });
-}
-
 #[gpui_kit::test]
 fn the_name_stands_on_every_kind_of_tab_with_the_panel_closed(cx: &mut TestAppContext) {
     let ui = boot(cx);

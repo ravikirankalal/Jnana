@@ -38,9 +38,6 @@ struct Wanted {
     column: String,
     /// Data rows already looked at, as they arrive.
     looked: usize,
-    /// Arrows pressed while the rows loaded: rows down, columns right of
-    /// that cell.
-    step: (isize, isize),
 }
 
 /// What an open panel, and the cell the keyboard is on, take from the grid
@@ -49,16 +46,6 @@ pub(crate) struct Handover {
     open: bool,
     wrap: bool,
     want: Option<Wanted>,
-}
-
-impl Handover {
-    /// The chosen cell moved by the arrows pressed since it was noted.
-    pub(crate) fn moved(mut self, by: (isize, isize)) -> Self {
-        if let Some(want) = self.want.as_mut() {
-            want.step = (want.step.0 + by.0, want.step.1 + by.1);
-        }
-        self
-    }
 }
 
 /// What the panel shows of the value.
@@ -319,11 +306,10 @@ impl ResultsGrid {
                 .map(|name| Some((name.clone(), grid.current_ref(row, grid.column_index(name)?).map(Into::into))))
                 .collect::<Option<Vec<_>>>()
                 .filter(|key| !key.is_empty())?;
-            Some(Wanted { key, column: grid.columns.get(col)?.name.clone(), looked: 0, step: (0, 0) })
+            Some(Wanted { key, column: grid.columns.get(col)?.name.clone(), looked: 0 })
         });
         // One not yet found goes on to the next grid.
-        let want =
-            want.or_else(|| whole.and_then(|w| w.want.as_ref()).map(|w| Wanted { key: w.key.clone(), column: w.column.clone(), looked: 0, step: w.step }));
+        let want = want.or_else(|| whole.and_then(|w| w.want.as_ref()).map(|w| Wanted { key: w.key.clone(), column: w.column.clone(), looked: 0 }));
         Some(Handover { open, wrap: whole.is_none_or(|w| w.wrap), want })
     }
 
@@ -359,12 +345,7 @@ impl ResultsGrid {
             }
             None
         });
-        // Where the arrows pressed meanwhile lead from it.
-        let (down, right) = want.step;
-        let (lead, last_row, last_col) = (grid.lead(), grid.row_count().saturating_sub(1), grid.lead() + grid.view.len().saturating_sub(1));
-        let found = found.flatten().map(|(row, col)| {
-            (row.saturating_add_signed(down).min(last_row), col.saturating_add_signed(right).clamp(lead, last_col.max(lead)))
-        });
+        let found = found.flatten();
         // With every row here and none of them it, there is nothing to wait for.
         let over = chosen || found.is_some() || (grid.fetch != Fetch::Arriving && grid.row_count() > 0);
         if let Some(whole) = table.delegate_mut().whole.as_mut() {

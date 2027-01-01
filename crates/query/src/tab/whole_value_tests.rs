@@ -7,7 +7,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::component::table::TableState;
 use gpui_kit::test::TestWindowExt as _;
@@ -410,96 +409,6 @@ fn the_keep_key_in_a_cell_runs_and_keeps_the_keyboard_on_it(cx: &mut TestAppCont
     assert_eq!(changes(&controls, &mut vcx).len(), 1, "kept");
     assert!(rows_have_keyboard(&tab, &mut vcx));
     assert_eq!(grid(&tab, &mut vcx).read_with(&vcx, |t, _| t.selected_cell()), Some((1, 3)));
-}
-
-/// A server that answers late: the run takes the rows away, the tab holds
-/// the keyboard, and what is pressed meanwhile counts.
-fn answer_late(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
-    tab.update(vcx, |t, _| t.answer_late(Duration::from_millis(500)));
-}
-
-fn arrive(vcx: &mut VisualTestContext) {
-    vcx.executor().advance_clock(Duration::from_millis(600));
-    draw(vcx);
-}
-
-fn chosen(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> Option<(usize, usize)> {
-    grid(tab, vcx).read_with(vcx, |t, _| t.selected_cell())
-}
-
-#[gpui_kit::test]
-fn the_keyboard_and_the_cell_stay_over_a_run_that_takes_time(cx: &mut TestAppContext) {
-    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
-    let table = grid(&tab, &mut vcx);
-    choose(&table, &mut vcx, 1, 3);
-    answer_late(&tab, &mut vcx);
-    key(&mut vcx, KEEP);
-    arrive(&mut vcx);
-    assert!(rows_have_keyboard(&tab, &mut vcx));
-    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
-}
-
-#[gpui_kit::test]
-fn an_arrow_pressed_while_the_rows_load_moves_the_cell_once_they_are_here(cx: &mut TestAppContext) {
-    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
-    let table = grid(&tab, &mut vcx);
-    choose(&table, &mut vcx, 0, 3);
-    answer_late(&tab, &mut vcx);
-    key(&mut vcx, KEEP);
-    key(&mut vcx, "down");
-    arrive(&mut vcx);
-    assert!(rows_have_keyboard(&tab, &mut vcx));
-    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
-}
-
-#[gpui_kit::test]
-fn a_keyboard_put_elsewhere_while_the_rows_load_stays_there(cx: &mut TestAppContext) {
-    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
-    let table = grid(&tab, &mut vcx);
-    choose(&table, &mut vcx, 1, 3);
-    answer_late(&tab, &mut vcx);
-    key(&mut vcx, KEEP);
-    let elsewhere = vcx.update(|window, cx| {
-        let other = cx.focus_handle();
-        other.focus(window, cx);
-        other
-    });
-    arrive(&mut vcx);
-    assert!(!rows_have_keyboard(&tab, &mut vcx));
-    assert!(vcx.update(|window, _| elsewhere.is_focused(window)));
-}
-
-#[gpui_kit::test]
-fn the_keep_key_in_a_cell_keeps_the_keyboard_over_a_run_that_takes_time(cx: &mut TestAppContext) {
-    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
-    let table = grid(&tab, &mut vcx);
-    choose(&table, &mut vcx, 1, 3);
-    open(&controls, &mut vcx, 1, 3);
-    type_in(&mut vcx, "z");
-    answer_late(&tab, &mut vcx);
-    key(&mut vcx, KEEP);
-    arrive(&mut vcx);
-    assert!(rows_have_keyboard(&tab, &mut vcx));
-    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
-}
-
-/// The run that waited for a free connection is given up: nothing is held,
-/// and the next arrow moves in the rows.
-#[gpui_kit::test]
-fn a_wait_given_up_gives_the_keyboard_back_to_the_rows(cx: &mut TestAppContext) {
-    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
-    let table = grid(&tab, &mut vcx);
-    choose(&table, &mut vcx, 0, 3);
-    tab.update_in(&mut vcx, |t, window, cx| {
-        let id = t.connection(cx).expect("the tab's connection");
-        t.hold_rows_keyboard(window, cx);
-        t.simulate_waiting(id, None, cx);
-    });
-    draw(&mut vcx);
-    key(&mut vcx, "escape");
-    assert!(rows_have_keyboard(&tab, &mut vcx));
-    key(&mut vcx, "down");
-    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
 }
 
 /// A table tab answers the key too, edited or not.

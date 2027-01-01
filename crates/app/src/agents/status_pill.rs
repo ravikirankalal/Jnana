@@ -97,9 +97,6 @@ pub fn status_pill(
         return Some(
             h_flex()
                 .id("agent-status")
-                .role(gpui_kit::Role::Label)
-                .aria_label(SharedString::from(text.clone()))
-                .aria_value(SharedString::from(text.clone()))
                 .px_2()
                 .mx_1()
                 .gap_1p5()
@@ -165,7 +162,6 @@ pub fn status_pill(
                 h_flex()
                     .id("agent-status-open")
                     .test_support()
-                    .role(gpui_kit::Role::Button)
                     .aria_label(text.clone())
                     .gap_1p5()
                     .items_center()

@@ -139,10 +139,13 @@ impl ResultsControls {
         let was: String = cell.was.clone().unwrap_or_else(|| "NULL".into());
         const KEYS: &str = "Tab right · ↵ below · Esc undo";
         const SHORT: &str = "Tab → · ↵ ↓ · Esc";
-        // Typed into in the panel: its header's words, and no others.
-        if cell.panel {
+        // In the panel ↵ is a new line, and ⌘↵ keeps.
+        if cell.enter_breaks {
             let was = if cell.changed && !cell.new { "changed · " } else { "" };
-            let (keys, short) = crate::grid::panel_keys(cell.enter_breaks);
+            let (keys, short) = match cfg!(target_os = "macos") {
+                true => ("↵ new line · ⌘↵ keep · Esc drop", "↵ line · ⌘↵ keep · Esc"),
+                false => ("Enter new line · Ctrl+Enter keep · Esc drop", "Enter line · Ctrl+Enter keep · Esc"),
+            };
             return Some((format!("{was}{keys}"), short.to_string()));
         }
         // In several lines Enter still moves on; a break is typed with Alt.

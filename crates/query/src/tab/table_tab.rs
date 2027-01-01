@@ -191,19 +191,6 @@ impl QueryTab {
                     .key_context(TABLE_TAB_CONTEXT)
                     .track_focus(&self.focus_handle)
                     .size_full()
-                    // Arrows pressed while the rows load move the chosen cell
-                    // once they are here; with nothing under way the keyboard
-                    // goes back to the rows instead.
-                    .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
-                        if !this.focus_handle.is_focused(window) || e.keystroke.modifiers.modified() {
-                            return;
-                        }
-                        if !this.rows_under_way() {
-                            this.give_rows_keyboard_back(cx);
-                        } else if this.results_ui.update(cx, |c, _| c.move_held_rows(&e.keystroke.key)) {
-                            cx.stop_propagation();
-                        }
-                    }))
                     // ⌘F finds in results from anywhere in the tab (TT15).
                     .on_action(cx.listener(|this, _: &FindInResults, window, cx| {
                         if this.activity_front {
@@ -251,61 +238,6 @@ impl QueryTab {
                 deferred(anchored().position(m.position).child(m.menu.clone())).with_priority(1)
             }))
             .into_any_element()
-    }
-
-    /// A table query is about to replace the rows: where the keyboard is in
-    /// them, the tab holds it until the new ones are drawn, with which cell
-    /// it was on (`crate::table_query`'s `held_rows`).
-    pub(super) fn hold_rows_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = self.focus_handle.clone();
-        let table = self.selected_table();
-        let in_rows = table.as_ref().filter(|t| {
-            t.read(cx).focus_handle(cx).is_focused(window) || (tab.is_focused(window) && t.read(cx).delegate().awaits_keys())
-        });
-        match in_rows {
-            Some(table) => {
-                self.results_ui.update(cx, |c, cx| c.hold_rows(table, tab.clone(), cx));
-                tab.focus(window, cx);
-            }
-            // Held for a run still loading, and the keyboard still there.
-            None if tab.is_focused(window) => {}
-            None => self.results_ui.update(cx, |c, _| c.drop_held_rows()),
-        }
-    }
-
-    /// What the held rows wait for: a run of the table on show, or its wait
-    /// for a connection.
-    fn rows_under_way(&self) -> bool {
-        // A simulated run answering late is on no server, but under way.
-        #[cfg(any(test, feature = "test-support"))]
-        if self.simulated_due {
-            return true;
-        }
-        self.running_here() || self.pending.is_some() || self.waiting.is_some()
-    }
-
-    /// Nothing more is to come for the held rows (the run or its wait is
-    /// over, and no new grid took the keyboard): it goes back into the rows
-    /// there are once they are drawn, unless the person has put it elsewhere,
-    /// and the arrows kept go with the run.
-    pub(super) fn give_rows_keyboard_back(&mut self, cx: &mut Context<Self>) {
-        let Some(from) = self.results_ui.update(cx, |c, _| c.take_held_rows()) else { return };
-        if let Some(table) = self.selected_table() {
-            // The grid looks whether `from` still has the keyboard.
-            table.update(cx, |t, cx| {
-                t.delegate_mut().take_keys_when_drawn(from);
-                cx.notify();
-            });
-        }
-    }
-
-    /// A run that ends before it began (no connection chosen, a connect or an
-    /// open that failed): [`Self::give_rows_keyboard_back`], unless another
-    /// is under way.
-    pub(super) fn give_rows_keyboard_back_if_idle(&mut self, cx: &mut Context<Self>) {
-        if !self.rows_under_way() {
-            self.give_rows_keyboard_back(cx);
-        }
     }
 
     /// Follows the key of the selected cell of the table's own rows.

@@ -308,21 +308,6 @@ impl QueryTab {
         self.simulated = Some(runs);
     }
 
-    /// The rows of the simulated runs from here on arrive `after` the run
-    /// starts, by the test's clock, as a server that takes that long answers.
-    pub fn answer_late(&mut self, after: Duration) {
-        self.simulated_late = Some(after);
-    }
-
-    /// The events of a simulated run, then its end.
-    fn play(&mut self, engine: Engine, events: Vec<StreamEvent>, total: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
-        for event in events {
-            self.apply_stream_event(engine, event, row_limit, window, cx);
-        }
-        self.complete_run(total, window, cx);
-    }
-
     /// Starts a run of `kind` answered by `runs` (see [`Self::simulate`]).
     pub(super) fn start_simulated(&mut self, kind: super::RunKind, runs: SimulatedRuns, window: &mut Window, cx: &mut Context<Self>) {
         use super::RunKind;
@@ -401,20 +386,13 @@ impl QueryTab {
         self.run_base = base;
         self.file_marks = matches!(kind, super::RunKind::Script | super::RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
         match runs(&script, base, confirmed) {
-            Some(Gated::Ran(events)) => match self.simulated_late {
-                Some(after) => {
-                    self.simulated_due = true;
-                    cx.spawn_in(window, async move |tab, cx| {
-                        cx.background_executor().timer(after).await;
-                        _ = tab.update_in(cx, |tab, window, cx| {
-                            tab.simulated_due = false;
-                            tab.play(engine, events, total, window, cx)
-                        });
-                    })
-                    .detach();
+            Some(Gated::Ran(events)) => {
+                let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+                for event in events {
+                    self.apply_stream_event(engine, event, row_limit, window, cx);
                 }
-                None => self.play(engine, events, total, window, cx),
-            },
+                self.complete_run(total, window, cx);
+            }
             Some(Gated::Refused(refusal)) => {
                 self.stop_at_refusal(&refusal, total, cx);
                 if kind == super::RunKind::Table {

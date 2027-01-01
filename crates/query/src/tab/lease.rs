@@ -171,7 +171,6 @@ impl QueryTab {
         if self.waiting.take().is_some() {
             // The run an agent's call asked for went with it.
             self.agent_table_run = None;
-            self.give_rows_keyboard_back_if_idle(cx);
             cx.emit(QueryTabEvent::WaitingChanged);
             cx.notify();
         }
@@ -254,7 +253,6 @@ impl QueryTab {
         if !listen && self.running.take().is_some() {
             // A table query dropped here sends no more: edits go on.
             self.results_ui.update(cx, |c, cx| c.read_done(cx));
-            self.give_rows_keyboard_back_if_idle(cx);
             cx.emit(QueryTabEvent::RunningChanged);
             cx.notify();
         }

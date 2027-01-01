@@ -107,10 +107,6 @@ impl QueryTab {
         if kind == RunKind::Table && self.table.is_some() && !self.may_run_table(window, cx) {
             return;
         }
-        // The run replaces the rows the keyboard may be in.
-        if kind == RunKind::Table && self.table.is_some() {
-            self.hold_rows_keyboard(window, cx);
-        }
         // Your own SQL ends edit mode; with open changes the grid asks
         // first, and runs this again once they are ended.
         if kind != RunKind::Table {
@@ -967,7 +963,6 @@ impl QueryTab {
         // The rows are in: a grid's open changes go to theirs.
         if self.run_kind == Some(RunKind::Table) {
             self.results_ui.update(cx, |c, cx| c.read_done(cx));
-            self.give_rows_keyboard_back(cx);
         }
         // Your run of one statement: its rows come forward, else Activity,
         // where the server's words are. Several brought Activity forward as

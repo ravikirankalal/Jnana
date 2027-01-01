@@ -41,7 +41,6 @@
 //! - saved: the rows the server read back put into the grid, and what is said
 //! - agent: an agent's filters, notes and reads in a table tab
 //! - column_menu, views_ui: the column menu and the recent Views list
-//! - held_rows: the rows' keyboard and chosen cell while a run replaces them
 //! - keys: the table's foreign keys on its grid and in the line under it
 //! - follow: following a key: the menu, where it goes and what the landing shows
 //!
@@ -95,7 +94,6 @@ mod edit_stand_in;
 mod edit_view;
 mod filter_panel;
 mod follow;
-mod held_rows;
 mod journal;
 mod keys;
 mod paging;
@@ -235,8 +233,6 @@ pub struct ResultsControls {
     /// A table tab's grid last attached with the table query's rows: an open
     /// panel goes on from it to the grid that replaces it.
     panel_from: Option<Entity<TableState<ResultsGrid>>>,
-    /// The rows' keyboard and chosen cell while a run replaces them.
-    held_rows: Option<held_rows::HeldRows>,
     /// Edit mode is on (it stays on across a re-run of the table query).
     editing: bool,
     /// Where the keyboard was when the user turned edit mode on.
@@ -349,7 +345,6 @@ impl ResultsControls {
             meta: TableMeta::Unknown,
             shown: None,
             panel_from: None,
-            held_rows: None,
             editing: false,
             came_from: None,
             find,
@@ -615,9 +610,23 @@ impl ResultsControls {
             && let Some(old) = self.panel_from.replace(table.clone())
             && old != *table
         {
-            // The keyboard goes with the rows, as noted when the run
-            // started (`held_rows`).
-            self.hand_over(&old, table, window, cx);
+            let keys = match &self.meta {
+                TableMeta::Ready { keys, .. } => keys.clone(),
+                _ => Vec::new(),
+            };
+            // The keyboard goes with the rows: left on the grid that is
+            // gone, it would reach nothing (⌘↵ from an open cell).
+            let from = old.focus_handle(cx);
+            let keys_here = from.is_focused(window);
+            if let Some(handover) = ResultsGrid::whole_handover(old.read(cx), &keys, keys_here) {
+                table.update(cx, |t, cx| {
+                    ResultsGrid::take_over(t, handover, window, cx);
+                    if keys_here {
+                        t.delegate_mut().take_keys_when_drawn(from);
+                        cx.notify();
+                    }
+                });
+            }
         }
         let me = cx.entity().downgrade();
         // Requests come from the grid's own handlers, while its table state

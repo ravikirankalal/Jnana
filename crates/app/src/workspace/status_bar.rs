@@ -21,7 +21,6 @@ impl Workspace {
             h_flex()
                 .id("closed-note")
                 .test_support()
-                .role(gpui_kit::Role::Group)
                 .aria_label(SharedString::from(words.clone()))
                 .flex_none()
                 .items_center()
@@ -68,8 +67,16 @@ impl Workspace {
         let status = self.save_status.as_ref()?;
         let message = status.message();
         if status.failed == 0 {
-            let words = SharedString::from(message);
-            return Some(read_out(div().id("save-status").test_support(), words.clone()).px_2().text_xs().child(words).into_any_element());
+            return Some(
+                div()
+                    .id("save-status")
+                    .test_support()
+                    .aria_label(SharedString::from(message.clone()))
+                    .px_2()
+                    .text_xs()
+                    .child(message)
+                    .into_any_element(),
+            );
         }
         let tab = status.failed_tab;
         let tip: SharedString = status.error.clone().into();
@@ -118,7 +125,6 @@ impl Workspace {
             h_flex()
                 .id("status-scan")
                 .test_support()
-                .role(gpui_kit::Role::Button)
                 .aria_label(SharedString::from(text))
                 .px_2()
                 .cursor_default()
@@ -183,7 +189,10 @@ impl Workspace {
         // of room it ends in "…", the whole line in its tooltip.
         let reconnecting = crate::agents::reconnect::status_line(cx).map(|line| {
             let tip = SharedString::from(line.clone());
-            read_out(div().id("status-agent-reconnect").test_support(), tip.clone())
+            div()
+                .id("status-agent-reconnect")
+                .test_support()
+                .aria_label(tip.clone())
                 .px_2()
                 .text_xs()
                 .text_color(cx.theme().warning)
@@ -199,7 +208,7 @@ impl Workspace {
             bar = bar.lead(segment);
         }
         // 11px meta text, as in the mockup's status bar.
-        let segment = |id: &'static str, text: SharedString| read_out(div().id(id).test_support(), text.clone()).px_2().text_xs().child(text);
+        let segment = |text: SharedString| div().px_2().text_xs().child(text);
         let now = std::time::Instant::now();
         // The state's mark and words lead the bar, as on the tab and in the sidebar.
         let state_segment = |id: Uuid, state: ConnState, named: AnyElement, text: Option<String>, cx: &App| {
@@ -210,8 +219,10 @@ impl Workspace {
                 state.tooltip(crate::session::latency_of(connections, id)).into()
             };
             let key = state.words().to_string();
-            let spoken = SharedString::from(text.clone().unwrap_or_else(|| state.words().to_string()));
-            let segment = read_out(h_flex().id("status-connection-state").test_support(), spoken)
+            let segment = h_flex()
+                .id("status-connection-state")
+                .test_support()
+                .aria_label(SharedString::from(text.clone().unwrap_or_else(|| state.words().to_string())))
                 .px_2()
                 .gap_1p5()
                 .text_xs()
@@ -312,7 +323,10 @@ impl Workspace {
                 bar = bar
                     .when_some(engine_text, |bar, text| {
                         bar.left(
-                            read_out(h_flex().id("server-version").test_support(), full_version.clone())
+                            h_flex()
+                                .id("server-version")
+                                .test_support()
+                                .aria_label(full_version.clone())
                                 .flex_none()
                                 .px_2()
                                 .gap_1()
@@ -326,7 +340,7 @@ impl Workspace {
                         )
                     })
                     // As in the approved mockup: plain gaps, no dividers.
-                    .when_some(known(&info.current_database), |bar, db| bar.left(segment("status-database", db).text_color(muted)))
+                    .when_some(known(&info.current_database), |bar, db| bar.left(segment(db).text_color(muted)))
                     // Run 8: a table or view tab shows its table's schema
                     // (as its tab's name does), not its session's.
                     .when_some(
@@ -336,14 +350,17 @@ impl Workspace {
                             .or_else(|| self.front_edit().map(|t| t.read(cx).schema().clone()))
                             .or_else(|| connections.current_schema(key))
                             .filter(|s| s.as_ref() != info.current_database && !s.trim().is_empty()),
-                        |bar, schema| bar.left(segment("status-schema", schema).text_color(muted)),
+                        |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )
-                    .when_some(known(&info.current_user), |bar, user| bar.left(segment("status-user", user).text_color(muted)))
+                    .when_some(known(&info.current_user), |bar, user| bar.left(segment(user).text_color(muted)))
                     .when_some(held, |bar, (_, pin)| {
                         let title: SharedString = jnana_connections::pool_ui::pid_title(pin.as_ref()).into();
                         let pid = jnana_connections::session_id_label(engine, &info.session_id);
                         bar.left(
-                            segment("status-pid", pid.into())
+                            segment(pid.clone())
+                                .id("status-pid")
+                                .test_support()
+                                .aria_label(pid)
                                 .text_color(muted)
                                 .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx)),
                         )
@@ -385,7 +402,6 @@ impl Workspace {
                         h_flex()
                             .id("status-transaction")
                             .test_support()
-                            .role(gpui_kit::Role::Button)
                             .aria_label(text.clone())
                             // A click brings its tab forward with the Commit
                             // bar in view (query-owner's show_commit_bar).
@@ -412,7 +428,7 @@ impl Workspace {
                 // Known before running: the connection can't stop statements.
                 if matches!(connections.capabilities(id).map(|c| &c.cancel), Some(jnana_db::CancelPath::Unavailable(_))) && !lost {
                     bar = bar.left(
-                        segment("status-cancel-unavailable", "Cancel unavailable".into()).text_color(muted),
+                        div().id("status-cancel-unavailable").test_support().px_2().text_xs().text_color(muted).child("Cancel unavailable"),
                     );
                 }
             }
@@ -442,7 +458,7 @@ impl Workspace {
                     }
                 }
             }
-            None => bar = bar.left(segment("status-no-connection", "No connection".into()).text_color(muted)),
+            None => bar = bar.left(segment("No connection".into()).text_color(muted)),
         }
         let limit = AppPrefs::global(cx).row_limit();
         // An AI agent connected: who, and Disconnect (docs/AGENTS.md).
@@ -466,7 +482,10 @@ impl Workspace {
         // ticking (the panel's 100 ms tick redraws it).
         if let Some(elapsed) = self.front_terminal().and_then(|t| t.read(cx).running_elapsed()).filter(|_| !pill_runs) {
             bar = bar.right(
-                read_out(h_flex().id("status-terminal-running").test_support(), format!("Running · {}", jnana_terminal::prompt::clock(elapsed)).into())
+                h_flex()
+                    .id("status-terminal-running")
+                    .test_support()
+                    .aria_label(format!("Running · {}", jnana_terminal::prompt::clock(elapsed)))
                     .px_2()
                     .gap_1p5()
                     .items_center()
@@ -495,7 +514,7 @@ impl Workspace {
         // A tab with statements lists them on ⌘E.
         if editor_front && self.active_tab().is_some_and(|t| !t.read(cx).sql(cx).trim().is_empty()) {
             bar = bar.right(
-                read_out(h_flex().id("status-statements").test_support(), "Statements".into())
+                h_flex()
                     .px_2()
                     .gap_1()
                     .text_xs()
@@ -506,14 +525,14 @@ impl Workspace {
         }
         // A script whose file holds the tab's text.
         if editor_front && self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved)) {
-            bar = bar.right(segment("status-saved", "Saved".into()).text_color(muted));
+            bar = bar.right(segment("Saved".into()).text_color(muted));
         }
         let editor_front = editor_front && self.active_tab().is_some();
         bar.when(editor_front, |bar| {
             let cursor: SharedString = format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into();
-            bar.right(segment("status-cursor", cursor).text_color(muted))
+            bar.right(segment(cursor.clone()).id("status-cursor").test_support().aria_label(cursor).text_color(muted))
         })
-        .right(segment("status-limit", format!("Limit {}", fmt::counted(limit as u64, "row")).into()).text_color(muted))
+        .right(segment(format!("Limit {}", fmt::counted(limit as u64, "row")).into()).text_color(muted))
         // At the very end, on the side the bar never clips.
         .when_some(self.render_update_item(cx), |bar, item| bar.right(item))
         .into_any_element()
@@ -648,7 +667,10 @@ fn user_txn_shows(open_with_writes: bool, agent_owns: bool, agent_waits: bool) -
 /// colour ("Terminal 1: Session lost · 1 min ago").
 fn cs_segment(id: &'static str, word: &ConnWord, named: Option<AnyElement>, text: String, cx: &App) -> AnyElement {
     let tip = SharedString::from(text.clone());
-    let segment = read_out(h_flex().id(id).test_support(), tip.clone())
+    let segment = h_flex()
+        .id(id)
+        .test_support()
+        .aria_label(tip.clone())
         .px_2()
         .gap_1p5()
         .items_center()
@@ -667,13 +689,6 @@ fn words_name_it(word: &ConnWord) -> bool {
     matches!(word, ConnWord::Connecting | ConnWord::Reconnecting | ConnWord::NotAnswering { .. } | ConnWord::PasswordRefused)
 }
 
-/// `segment` as a screen reader hears it: words with no role are left out of
-/// the accessibility tree altogether. The label and the value both carry
-/// them, as a reader takes a label's words from either.
-fn read_out<E: StatefulInteractiveElement>(segment: E, words: SharedString) -> E {
-    segment.role(gpui_kit::Role::Label).aria_label(words.clone()).aria_value(words)
-}
-
 /// Why connection `name` says "Read-only", in its tooltip.
 pub(super) fn read_only_reason(name: &str) -> SharedString {
     format!("{name} is read-only: statements that write are refused.").into()
@@ -682,7 +697,10 @@ pub(super) fn read_only_reason(name: &str) -> SharedString {
 /// The quiet word for a read-only connection, the reason on hover: seen in
 /// every tab before anything is tried.
 fn read_only_word(reason: SharedString, cx: &App) -> AnyElement {
-    read_out(div().id("status-read-only").test_support(), "Read-only".into())
+    div()
+        .id("status-read-only")
+        .test_support()
+        .aria_label("Read-only")
         .flex_none()
         .text_xs()
         .font_weight(FontWeight::NORMAL)
@@ -705,7 +723,10 @@ fn connection_name(name: &str, env: Option<Environment>, short: bool, read_only:
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .child(
-            read_out(div().id("status-connection-name").test_support(), said)
+            div()
+                .id("status-connection-name")
+                .test_support()
+                .aria_label(said)
                 .min_w_0()
                 .max_w(rems(16.))
                 .truncate()
