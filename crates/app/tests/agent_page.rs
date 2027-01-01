@@ -1625,7 +1625,7 @@ fn a_connection_with_no_steps_says_no_agent_here(cx: &mut TestAppContext) {
     let ui = boot(cx);
     cx.update(jnana::agents::set_ever_connected_for_test);
     cx.run_until_parked();
-    ui.look(cx, |w, _| assert!(shown(w, "rail-agent"), "once an agent connected this run: on every connection"));
+    ui.look(cx, |w, _| assert!(shown(w, "rail-agent"), "the rail's icon, always there"));
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::workspace::ShellCommand::ShowAgentActivity, window, cx)));
     ui.look(cx, |w, _| {
         assert_eq!(w.find("agent-status").label(), Some("No agent here"));

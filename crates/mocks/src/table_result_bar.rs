@@ -35,11 +35,12 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, rems};
 use jnana_ui::actions::{CopyResults, QUERY_CONTEXT, ToggleEditMode, ToggleRawResults};
-use jnana_ui::system::{BottomLine, Chip, ErrorNote, IconButton, LogBlock, MarkKind, Paging, QueryBar, ResultItem, ResultStrip, SectionHeader, Tone};
+use jnana_ui::system::{BottomLine, ErrorNote, IconButton, LogBlock, MarkKind, Paging, QueryBar, ResultItem, ResultStrip, SectionHeader, Tone};
 use jnana_ui::AppIcon;
 
 use crate::edit_flow::{self, State};
 use crate::result_activity::grid;
+use crate::table_query_bar::filter_button;
 use crate::{Board, EntryPoint};
 
 mod query_tab;
@@ -184,29 +185,19 @@ fn query(id: &'static str, sql: &'static str, open: bool, window: &mut Window, c
             });
         })
         .views(IconButton::in_bar(part(id, "views"), AppIcon::History, "Views"))
-        .add(IconButton::labelled(part(id, "add"), AppIcon::Add, "Filter"))
+        .filter(filter_button(id, 0, ""))
         .limit(Some("500".into()), choices, |_, _, _| {})
         .run(false, |_, _, _| {})
 }
 
-fn chip(id: &str, column: &'static str, is: &'static str, value: &'static str) -> Chip {
-    Chip::new(part(id, column), column).detail(is).value(value).on_click(|_, _, _| {}).removable(|_, _, _| {})
-}
-
-/// One condition and the sort.
+/// One condition.
 fn held(id: &'static str, bar: QueryBar) -> QueryBar {
-    bar.condition(chip(id, "status", "=", "'held'"))
-        .condition(Chip::new(part(id, "sort"), "placed_at").icon(AppIcon::SortDown).on_click(|_, _, _| {}).removable(|_, _, _| {}))
-        .on_clear(|_, _, _| {})
+    bar.filter(filter_button(id, 1, "status = 'held'"))
 }
 
 /// The long query's conditions.
 fn many(id: &'static str, bar: QueryBar) -> QueryBar {
-    held(id, bar)
-        .condition(chip(id, "total", ">", "100"))
-        .condition(chip(id, "shipping_region_code", "in", "3 values"))
-        .condition(chip(id, "fulfilment_channel", "=", "'marketplace'"))
-        .condition(chip(id, "customer_reference_note", "contains", "'priority'"))
+    bar.filter(filter_button(id, 5, "5 conditions"))
 }
 
 fn tabs(id: &'static str, selected: usize, statements: usize) -> ResultStrip {

@@ -20,7 +20,7 @@ use crate::terminal_line::head_and_statement;
 use crate::{Board, EntryPoint};
 
 const OPENS: &[EntryPoint] = &[
-    EntryPoint { place: "a Terminal block's result (any statement that returns rows)", opens: "the grid by default; Raw is one click away", new: true },
+    EntryPoint { place: "a Terminal block's result (any statement that returns rows)", opens: "Raw by default; the grid is one click away", new: true },
     EntryPoint { place: "Terminal › Show as (today's bar)", opens: "Table becomes Grid; Raw, CSV, TSV, JSON, Summary stay", new: false },
 ];
 
@@ -28,9 +28,9 @@ pub const GRID: Board = Board {
     id: "terminal-result-grid",
     phase: "25",
     title: "Terminal tab: the result as the query tab's grid",
-    note: "One block with the result drawn by the same grid as the query tab and the table tab, across the full width of the block (no inset and no surface around it; the block's own padding stops at the statement). Between the statement and the grid, a thin bar: the row count at the left, Grid | Raw at the right. Grid is the default; Raw prints the result as the engine's client does, as today. The choice belongs to that one result (its own Grid | Raw switch): switching it changes only that result, never the others in the terminal; every new result starts as Grid. The grid keeps what it has everywhere: column names with their types, sort, filter and pin marks on hover, row numbers, numbers right-aligned in the figures face. \
+    note: "One block with the result drawn by the same grid as the query tab and the table tab, across the full width of the block (no inset and no surface around it; the block's own padding stops at the statement). Between the statement and the grid, a thin bar: the row count at the left, Grid | Raw at the right. Raw is the default (the user's later call): it prints the result as the engine's client does; the board draws a result switched to Grid. The choice belongs to that one result (its own Grid | Raw switch) and is kept with it: switching it changes only that result, never the others in the terminal; every new result starts as Raw. The grid keeps what it has everywhere: column names with their types, sort, filter and pin marks on hover, row numbers, numbers right-aligned in the figures face. \
            NEW (the user's call: no scrolling inside a block, it makes moving through the terminal hard): a result shows at most its first 10 rows, and a last line, \"Show all 14 rows\", ends it; clicking the line opens every row in place and the block simply grows, so the only scrolling is the terminal's own. The board shows both states: the block as it arrives (10 of 14 rows, the line under them) and the same block after the click (all 14, no line). The limit is the same in Raw: the first 10 lines, then the same line. \
-           Decisions for approval: (1) the grid is the default for any statement that returns rows; a statement with no rows (UPDATE without RETURNING, DDL) keeps its one line of text; (2) a result of 10 rows or fewer has no line at all; (3) after \"Show all\" there is no line to fold the rows back (say if you want one, e.g. \"Show first 10\"); (4) in a narrow tab the grid scrolls sideways as it does in the query tab (sideways only, never up and down); (5) the Show as menu keeps CSV, TSV, JSON and Summary behind the bar's ⋯ (not drawn here).",
+           Decisions for approval: (1) Raw is the default for any statement that returns rows; a statement with no rows (UPDATE without RETURNING, DDL) keeps its one line of text; (2) a result of 10 rows or fewer has no line at all; (3) after \"Show all\" there is no line to fold the rows back (say if you want one, e.g. \"Show first 10\"); (4) in a narrow tab the grid scrolls sideways as it does in the query tab (sideways only, never up and down); (5) the Show as menu keeps CSV, TSV, JSON and Summary behind the bar's ⋯ (not drawn here).",
     entry_points: OPENS,
     size: (760., 1000.),
     root: "terminal-result-grid",

@@ -31,8 +31,6 @@ pub enum Intent {
     OpenConnection(Uuid),
     /// Show a table's details in the inspector.
     ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
-    /// Close the inspector.
-    HideDetails,
     /// A table was chosen in Table details itself: it stays shown whatever
     /// tab comes to the front.
     ChooseDetails { connection: Uuid, schema: SharedString, name: SharedString },
@@ -54,7 +52,5 @@ pub enum Intent {
 /// Which tab [`Intent::GoToTab`] brings forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabTarget {
-    /// The table tab used last.
-    LastTableTab,
     Tab(EntityId),
 }

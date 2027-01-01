@@ -276,7 +276,7 @@ impl RenderOnce for ResultStrip {
 
         let count = self.items.len();
         let on_activity = self.on_select.clone();
-        let new = (self.unseen > 0).then(|| CountBadge::new(self.unseen).in_row().owned_by(&part("activity")));
+        let new = (self.unseen > 0).then(|| CountBadge::new(self.unseen).owned_by(&part("activity")));
         let activity = TabBar::new(part("activity"))
             .segmented()
             .small()
@@ -398,7 +398,9 @@ impl RenderOnce for ResultStrip {
             .flex_wrap()
             .gap_2()
             .px_2()
-            .py_1()
+            .py_0p5()
+            // A bar like its neighbours, to the pixel.
+            .min_h(crate::BAR_HEIGHT)
             .items_center()
             .border_b_1()
             .border_color(theme.border)
@@ -432,6 +434,22 @@ mod tests {
             .item(ResultItem::new(3, "Statement 3").rows(1).edits().as_of("18:42"))
             .hidden(0, 6)
             .into_any_element()
+    }
+
+    /// The row is as high as every bar, with results and without.
+    #[gpui_kit::test]
+    fn the_row_is_a_bars_height(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 600., 100., |_, _| {
+            gpui_kit::component::v_flex()
+                .child(ResultStrip::named("none", 0, |_, _, _| {}))
+                .child(ResultStrip::named("one", 1, |_, _, _| {}).item(ResultItem::new(1, "Rows").rows(500)))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for id in ["none-value", "one-value"] {
+                assert_eq!(window.find(id).bounds().size.height, crate::BAR_HEIGHT, "{id}");
+            }
+        });
     }
 
     /// Where the row can't hold the tabs and the commands, the commands go to

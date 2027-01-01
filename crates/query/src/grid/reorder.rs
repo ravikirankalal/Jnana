@@ -208,7 +208,7 @@ impl ResultsGrid {
         });
         if searched_anew && let Some((row, col)) = table.delegate().find_current() {
             table.scroll_to_row(row, cx);
-            table.scroll_to_col(col, cx);
+            Self::show_column(table, col, cx);
         }
     }
 }

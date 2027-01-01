@@ -397,16 +397,15 @@ impl TerminalTab {
         let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n).with_look(Look::RanAs)).collect();
         let empty = formatted.iter().all(|l| l.text.is_empty());
         if !empty {
-            // Substitution's "Ran as: …" (`:var`, `&var`) is muted italic,
-            // as the LIMIT note is; the result follows, each part as the
-            // console says it is.
-            let texts: Vec<&str> = formatted.iter().map(|l| l.text.as_str()).collect();
-            let shown = ran_as_lines(&texts);
-            let mut prev = None;
-            for (i, l) in formatted.into_iter().enumerate() {
-                let role = l.role;
-                lines.push(if i < shown { Line::new(LineKind::Muted, l.text).with_look(Look::RanAs) } else { messages::result_line(l, failed, prev) });
-                prev = Some(role);
+            let first = lines.len();
+            lines.extend(block_lines(formatted, failed));
+            // A value too long to draw: the client prints the result once
+            // more with it cut, for the block to draw in place of these.
+            if let Some((short, first_cut)) = self.console.format_drawn(r, expanded) {
+                let whole = lines.len() - first;
+                if let Some(line) = lines.get_mut(first) {
+                    line.drawn = Some(Box::new(block::Drawn { whole, lines: block_lines(short, failed), first_cut }));
+                }
             }
             if failed {
                 messages::mark_error(&mut lines);
@@ -481,4 +480,26 @@ impl TerminalTab {
         self.last_confirm = None;
         lines
     }
+}
+
+/// What the client printed for a statement, as a block's lines: substitution's
+/// "Ran as: …" (`:var`, `&var`) muted italic, as the LIMIT note is; the result
+/// follows, each part as the console says it is. None for an empty print.
+fn block_lines(formatted: Vec<jnana_db::console::FormattedLine>, failed: bool) -> Vec<Line> {
+    if formatted.iter().all(|l| l.text.is_empty()) {
+        return Vec::new();
+    }
+    let texts: Vec<&str> = formatted.iter().map(|l| l.text.as_str()).collect();
+    let shown = ran_as_lines(&texts);
+    let mut prev = None;
+    formatted
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let role = l.role;
+            let line = if i < shown { Line::new(LineKind::Muted, l.text).with_look(Look::RanAs) } else { messages::result_line(l, failed, prev) };
+            prev = Some(role);
+            line
+        })
+        .collect()
 }

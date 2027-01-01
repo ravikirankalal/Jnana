@@ -9,6 +9,13 @@ use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, Focusable as _, TestAppContext};
 
+/// Rows as the table tab's own query brings them: only these give Filter's
+/// popover its columns (`replay` plays a run that is not the table's).
+fn replay_table(ui: &Ui, cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>, events: Vec<jnana_db::StreamEvent>) {
+    let tab = tab.clone();
+    ui.act(cx, move |window, cx| tab.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, events, window, cx)));
+}
+
 fn header(c: usize) -> ElementId {
     ElementId::from(("sort-header", c))
 }
@@ -71,16 +78,83 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total LIMIT 1000;"));
     sort_mark(&ui, cx, 2, "total");
     assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 1000;"));
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "sort-chip"), "the sort is a pill");
-        assert!(shown(w, "table-query-bar-clear"));
-    });
+    // The sort is a chip in Filter's popover, with Clear all for it.
+    ui.look(cx, |w, _| assert!(!shown(w, "sort-chip"), "one line: nothing set stands on it"));
+    ui.click(cx, "table-query-bar-filter");
+    ui.look(cx, |w, _| assert!(shown(w, "sort-chip") && shown(w, "table-set-clear")));
 
-    // Clear all goes back to the plain table query.
-    ui.click(cx, "table-query-bar-clear");
+    // Clear all goes back to the plain table query and closes the popover,
+    // the keyboard on Filter.
+    ui.click(cx, "table-set-clear");
     cx.run_until_parked();
     let runs = ui.run_requests(cx, &tab);
     assert_eq!(runs.last().map(String::as_str), Some("SELECT * FROM public.orders LIMIT 1000;"));
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "table-set-clear"));
+        assert_eq!(w.find("table-query-bar-filter").focused(), Some(true));
+    });
+}
+
+/// A condition typed while grouped stays on its column when the grouping
+/// stops and the result's columns change under the open popover.
+#[gpui_kit::test]
+fn a_typed_condition_keeps_its_column_when_grouping_stops(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    replay_table(&ui, cx, &tab, orders(0));
+    ui.act(cx, |w, cx| w.within("results-grid").right_click(header(1), cx));
+    ui.click_label(cx, "Group by status");
+    ui.settle_connection(cx);
+    let grouped = rows(0, "SELECT status, count(*) FROM public.orders GROUP BY status", &[("status", "text"), ("count", "int8")], &[&[Some("paid"), Some("1")]], false);
+    replay_table(&ui, cx, &tab, grouped);
+
+    ui.click(cx, "table-query-bar-filter");
+    ui.type_text(cx, "paid");
+    ui.click(cx, "group-chip-remove");
+    ui.settle_connection(cx);
+    replay_table(&ui, cx, &tab, orders(0));
+
+    ui.click(cx, ("filter-value", 1usize));
+    ui.press(cx, "enter");
+    cx.run_until_parked();
+    let last = ui.run_requests(cx, &tab).last().cloned().unwrap_or_default();
+    assert!(last.contains("status") && last.contains("paid") && !last.contains("id ="), "on status still: {last}");
+}
+
+/// Filter's popover by keys: a condition applied with ↵ leaves the keyboard
+/// on Filter, which says how many there are; the × of an applied condition
+/// takes it out and runs at once, as its chip did.
+#[gpui_kit::test]
+fn a_table_tabs_condition_is_counted_and_removed_in_filters_popover(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    replay_table(&ui, cx, &tab, orders(0));
+    let last = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let last = ui.run_requests(cx, &tab).last().cloned().unwrap_or_default();
+        ui.settle_connection(cx);
+        replay_table(&ui, cx, &tab, orders(0));
+        last
+    };
+
+    // The click puts the keyboard in the new condition's value: what is
+    // typed at once is what is applied.
+    ui.click(cx, "table-query-bar-filter");
+    ui.type_text(cx, "1");
+    ui.press(cx, "enter");
+    assert!(last(cx).contains("WHERE"), "applied");
+    ui.look(cx, |w, _| assert_eq!(w.find("table-query-bar-filter").focused(), Some(true), "back on the button"));
+
+    ui.click(cx, "table-query-bar-filter");
+    ui.click(cx, "remove-condition-2");
+    assert!(!last(cx).contains("WHERE"), "gone and run at once");
+    ui.press(cx, "escape");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "add-condition"), "Esc still closes the popover");
+        assert_eq!(w.find("table-query-bar-filter").focused(), Some(true));
+    });
 }
 
 #[gpui_kit::test]
@@ -209,7 +283,8 @@ fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
             w.find_all_by_role(gpui_kit::Role::MenuItem).iter().filter_map(|e| e.label().map(str::to_string)).collect();
         assert_eq!(items.first().map(String::as_str), Some("Filter by this value"), "{items:?}");
         assert_eq!(items.get(1).map(String::as_str), Some("Exclude this value"), "{items:?}");
-        assert_eq!(items.get(2).map(String::as_str), Some("Copy value"), "{items:?}");
+        assert_eq!(items.get(2).map(String::as_str), Some("Show whole value"), "{items:?}");
+        assert_eq!(items.get(3).map(String::as_str), Some("Copy value"), "{items:?}");
     });
     ui.click_label(cx, "Filter by this value");
     cx.run_until_parked();

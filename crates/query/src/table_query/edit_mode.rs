@@ -251,7 +251,10 @@ impl ResultsControls {
         // Edit mode is on: the grid takes the rule too.
         if let Some(grid) = self.grid() {
             let rules = self.column_rules(grid.read(cx).delegate());
-            grid.update(cx, |t, _| t.delegate_mut().set_rules(rules));
+            grid.update(cx, |t, cx| {
+                t.delegate_mut().set_rules(rules);
+                cx.notify();
+            });
         }
     }
 
@@ -303,7 +306,15 @@ impl ResultsControls {
             return;
         }
         grid.update(cx, |t, cx| {
-            t.delegate_mut().begin_edit(row, col, window, cx);
+            let long = t.delegate_mut().begin_edit_with(row, col, false, window, cx);
+            if long {
+                // The panel reads the chosen cell.
+                t.set_selected_cell(row, col, cx);
+            } else if t.delegate().is_typing() {
+                // A column half out of view comes in whole, so the open cell
+                // and what is typed into it are inside the grid.
+                ResultsGrid::show_column(t, col, cx);
+            }
             cx.notify();
         });
     }

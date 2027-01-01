@@ -30,13 +30,14 @@ use crate::restore::SavedPanels;
 /// A connection with nothing kept of it: Database, shown; Table details as
 /// the saved layout has it.
 fn fresh(details: bool) -> SavedPanels {
-    SavedPanels { view: SidebarView::Database, sidebar: true, details }
+    SavedPanels { view: SidebarView::Database, sidebar: true, details, chosen: false }
 }
 
-/// What a connection left as `saved` comes back as: the Agent page only
-/// where an agent works now, else Database.
+/// What a connection left as `saved` comes back as: the Agent page where the
+/// user chose it or an agent works now; one that only followed an agent, else
+/// Database.
 fn comes_back(saved: SavedPanels, agent_there: bool) -> SavedPanels {
-    let view = if saved.view == SidebarView::Agent && !agent_there { SidebarView::Database } else { saved.view };
+    let view = if saved.view == SidebarView::Agent && !saved.chosen && !agent_there { SidebarView::Database } else { saved.view };
     SavedPanels { view, ..saved }
 }
 
@@ -147,7 +148,8 @@ impl Workspace {
     /// as it was left.
     pub(super) fn start_panels(&mut self, cx: &mut Context<Self>) {
         if self.conns.tabs().is_empty() {
-            self.sidebar_view = SidebarView::Connections;
+            let agent = PaneLayout::global(cx).is_agent_page();
+            self.sidebar_view = if agent { SidebarView::Agent } else { SidebarView::Connections };
             self.show_sidebar = true;
             self.connections_page.update(cx, |page, cx| page.refresh(cx));
             return;
@@ -187,8 +189,9 @@ impl Workspace {
         if self.sidebar_view != SidebarView::Connections || self.conns.active_id() != Some(id) {
             return;
         }
-        let view = kept_view(SidebarView::Connections, self.panel_states.get(&id).map(|s| s.view));
-        let saved = SavedPanels { view, sidebar: self.show_sidebar, details: self.show_inspector };
+        let kept = self.panel_states.get(&id);
+        let view = kept_view(SidebarView::Connections, kept.map(|s| s.view));
+        let saved = SavedPanels { view, sidebar: self.show_sidebar, details: self.show_inspector, chosen: kept.is_some_and(|s| s.chosen) };
         self.show_saved_panels(id, saved, cx);
         self.settle_arrival(cx);
     }
@@ -206,14 +209,20 @@ impl Workspace {
     /// (an older file) gets Database and the saved layout.
     pub(super) fn panels_come_back(&mut self, id: Uuid, cx: &gpui_kit::App) {
         let layout = PaneLayout::global(cx);
-        let without = SavedPanels { view: SidebarView::Database, sidebar: layout.is_sidebar_visible(), details: layout.is_inspector_visible() };
+        let without = SavedPanels { view: SidebarView::Database, sidebar: layout.is_sidebar_visible(), details: layout.is_inspector_visible(), chosen: false };
         self.panel_states.entry(id).or_insert(without);
     }
 
     /// `connection`'s panels as shown now.
     pub(super) fn panels_now(&self, connection: Uuid, cx: &gpui_kit::App) -> SavedPanels {
-        let view = kept_view(self.shown_view_for(Some(connection), cx), self.panel_states.get(&connection).map(|s| s.view));
-        SavedPanels { view, sidebar: self.show_sidebar, details: self.show_inspector }
+        let shown = self.shown_view_for(Some(connection), cx);
+        let kept = self.panel_states.get(&connection);
+        let view = kept_view(shown, kept.map(|s| s.view));
+        let chosen = match shown {
+            SidebarView::Connections => kept.is_some_and(|s| s.chosen),
+            view => view == SidebarView::Agent && self.agent_chosen.contains(&connection),
+        };
+        SavedPanels { view, sidebar: self.show_sidebar, details: self.show_inspector, chosen }
     }
 
     /// The panels of `connection` to keep: as shown when it is the one they
@@ -264,8 +273,11 @@ impl Workspace {
         self.sidebar_view = saved.view;
         if saved.view == SidebarView::Agent {
             self.agent_page_closed.remove(&connection);
+            if saved.chosen {
+                self.agent_chosen.insert(connection);
+            }
         } else {
-            self.agent_forced = false;
+            self.agent_chosen.remove(&connection);
             if agent_ui::agent_worked_here(connection, cx) {
                 self.agent_page_closed.insert(connection);
             }
@@ -364,7 +376,7 @@ impl Workspace {
             if view == SidebarView::Agent {
                 self.agent_page_closed.remove(&connection);
             } else {
-                self.agent_forced = false;
+                self.agent_chosen.remove(&connection);
                 if agent_ui::agent_worked_here(connection, cx) {
                     self.agent_page_closed.insert(connection);
                 }
@@ -422,12 +434,14 @@ mod tests {
 
     #[test]
     fn a_connection_comes_back_as_left_and_the_agent_page_only_with_an_agent() {
-        assert_eq!(fresh(false), SavedPanels { view: SidebarView::Database, sidebar: true, details: false });
-        let left = SavedPanels { view: SidebarView::Scripts, sidebar: false, details: true };
+        assert_eq!(fresh(false), SavedPanels { view: SidebarView::Database, sidebar: true, details: false, chosen: false });
+        let left = SavedPanels { view: SidebarView::Scripts, sidebar: false, details: true, chosen: false };
         assert_eq!(comes_back(left, false), left);
         let agent = SavedPanels { view: SidebarView::Agent, ..left };
         assert_eq!(comes_back(agent, true), agent);
-        assert_eq!(comes_back(agent, false).view, SidebarView::Database);
+        assert_eq!(comes_back(agent, false).view, SidebarView::Database, "it only followed an agent");
+        let chosen = SavedPanels { chosen: true, ..agent };
+        assert_eq!(comes_back(chosen, false), chosen, "the user's own choice stays");
     }
 
     #[test]

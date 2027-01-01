@@ -148,6 +148,7 @@ pub struct PanelBar {
     name: SharedString,
     filter: Entity<PanelFilter>,
     disabled: bool,
+    filters: Option<SharedString>,
     actions: Vec<AnyElement>,
 }
 
@@ -155,7 +156,14 @@ impl PanelBar {
     /// `id` is unique per panel ("scripts-bar"); its parts derive theirs
     /// from it (`{id}-name`, `{id}-filter`, `{id}-field`).
     pub fn new(id: impl Into<SharedString>, name: impl Into<SharedString>, filter: &Entity<PanelFilter>) -> Self {
-        Self { id: id.into(), name: name.into(), filter: filter.clone(), disabled: false, actions: Vec::new() }
+        Self { id: id.into(), name: name.into(), filter: filter.clone(), disabled: false, filters: None, actions: Vec::new() }
+    }
+
+    /// What the panel's filter narrows ("tables"): the button is named
+    /// "Filter tables", so that no two in sight are called the same.
+    pub fn filters(mut self, what: impl Into<SharedString>) -> Self {
+        self.filters = Some(what.into());
+        self
     }
 
     /// Nothing to filter (not connected): the Filter button rests disabled.
@@ -233,7 +241,8 @@ impl RenderOnce for PanelBar {
                     )
                     .child({
                         let filter = self.filter.clone();
-                        crate::system::IconButton::in_bar(format!("{}-filter", self.id), AppIcon::Filter, "Filter")
+                        let said: SharedString = self.filters.as_ref().map_or_else(|| "Filter".into(), |what| format!("Filter {what}").into());
+                        crate::system::IconButton::in_bar(format!("{}-filter", self.id), AppIcon::Filter, said)
                             .shortcut(Box::new(FocusPanelFilter), None)
                             .when(self.disabled, |b| b.disabled_because("nothing to filter"))
                             .on_click(move |_, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
@@ -247,16 +256,17 @@ impl RenderOnce for PanelBar {
 /// The Filter button: shows the field. `Size::XSmall` for the Agent
 /// panel's hold line (a 20 px ghost button, 14 px glyph); otherwise the
 /// bar's (16 px glyph, as every bar button).
-pub fn panel_filter_button(id: impl Into<SharedString>, filter: &Entity<PanelFilter>, size: Size) -> Button {
+pub fn panel_filter_button(id: impl Into<SharedString>, filter: &Entity<PanelFilter>, what: &str, size: Size) -> Button {
     let filter = filter.clone();
+    let said = SharedString::from(format!("Filter {what}"));
     let id: SharedString = id.into();
     let button = match size {
         Size::XSmall => Button::new(id).ghost().xsmall().child(Icon::new(AppIcon::Filter).size(rems(14. / 15.))).p_0().size(rems(20. / 15.)),
         _ => crate::bar_icon_button(id, AppIcon::Filter),
     };
     button
-        .accessibility_label("Filter")
-        .tooltip_with_action("Filter", &FocusPanelFilter, None)
+        .accessibility_label(said.clone())
+        .tooltip_with_action(said, &FocusPanelFilter, None)
         .on_click(move |_, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
 }
 

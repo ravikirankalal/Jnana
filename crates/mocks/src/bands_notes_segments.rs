@@ -38,7 +38,7 @@ use crate::{Board, EntryPoint};
 /// Where each piece is shown. All exist today: the board changes what they
 /// look like, never how they are reached.
 const OPENS: &[EntryPoint] = &[
-    EntryPoint { place: "the Database tree's inspector: its header, its \"From tab\" strip, its columns head and its DDL and index footers", opens: "the bands: a header, a filled sub-header, a footer", new: false },
+    EntryPoint { place: "the Database tree's inspector: its header, its \"Stays on\" strip, its columns head and its DDL and index footers", opens: "the bands: a header, a filled sub-header, a footer", new: false },
     EntryPoint { place: "a query tab: the connection, transaction and result notices under the tab bar", opens: "the tinted sub-headers (primary, warning, danger)", new: false },
     EntryPoint { place: "a terminal tab: the agent line, a block's header, its note and the settings page's footer", opens: "the header, sub-header and footer bands", new: false },
     EntryPoint { place: "the terminal's Show as bar (a table block's Show as menu)", opens: "the segmented choice in a filled sub-header, with Copy at its end", new: false },
@@ -60,7 +60,7 @@ pub const BANDS_NOTES_SEGMENTS: Board = Board {
            Stays a screen concern, on purpose: (1) the found-strip on the connection form (a rounded card with its own mark and a link: a card, not a band across a panel); (2) the DBeaver import table's head row and the places table's header (a head row inside a rounded bordered table: it clips to the table's corners, and SectionHeader's band already covers a heading across a table); (3) the palette's scope row (a row with a keycap tile and a description, not a strip); (4) the terminal's rule under a table's headings (a character-grid rule, drawn in the transcript); (5) the terminal block and agent-line rules between blocks (a divider between content, inside a transcript); (6) the settings page's per-setting row rule (a list row, SettingRow's job); (7) the inspector's per-column and per-index block rules (rows of a list). \
            What shifts visibly (old to new): \
            Header: inspector header 0.75 rem start inset and 0.375 rem end inset, to 0.75 rem both ends (its Close and menu buttons keep their own size; height stays 32 px); dialog header 56 px tall with a 20 px start inset, to the bar's 32 px at least with a 12 px inset; terminal block header (32 px) on the title-bar fill, to the same height on the plain surface and a 12 px inset in place of 16 px; palette search row 36 px, to 32 px. \
-           Sub-header: inspector \"From tab\" strip, sidebar-accent fill with 12 px words, to the muted fill; query tab notices 34 or 40 px fixed height on a primary, warning or danger tint, to the tint at the words' height plus 6 px above and below, border from the border colour to the tone's line, a 12 px inset as before (a two-line notice grows with its words); terminal Show as bar 6 px inset and 4 px padding on the muted fill, to 12 px and 6 px on the muted fill. \
+           Sub-header: inspector \"Stays on\" strip, sidebar-accent fill with 12 px words, to the muted fill; query tab notices 34 or 40 px fixed height on a primary, warning or danger tint, to the tint at the words' height plus 6 px above and below, border from the border colour to the tone's line, a 12 px inset as before (a two-line notice grows with its words); terminal Show as bar 6 px inset and 4 px padding on the muted fill, to 12 px and 6 px on the muted fill. \
            Footer: dialog footer 60 px minimum with a 20 px inset and 10 px vertical padding, to the buttons' height plus 12 px with a 12 px inset (the buttons keep their size); the terminal settings footer 48 px tall, to the content plus 12 px; palette footer on the sidebar fill, to plain; inspector DDL and index footers 10 px vertical padding, to 6 px. \
            Caption: dialog note \"Enter to connect · Esc to close\" 14 px, to 12 px; dialog hints (style.rs) 12 px muted, unchanged. \
            Segmented choice: the table bar's Pills | SQL and the filter popover's All of | Any of, two ghost buttons on a muted track at 24 px, to the kit's segmented track at 28 px (icons keep their tooltips as names; All of | Any of keeps its words); the Show as bar, outline and ghost buttons side by side with a Copy button, to the same track with the words as options; the dialog's two (Connect by, Environment) keep the kit's track, the same code now one component with fill() for the full-width one.",
@@ -114,7 +114,7 @@ fn bands(cx: &App) -> Vec<AnyElement> {
             "band-filled",
             22.,
             "Sub-header, filled: a caption strip",
-            v_flex().child(Band::sub_header("band-filled").filled().child(w("band-filled-t", "From tab shop_orders, the last table tab you used"))).child(body("band-filled-b", "Content")),
+            v_flex().child(Band::sub_header("band-filled").filled().child(w("band-filled-t", "Stays on shop_orders, whatever tab is in front."))).child(body("band-filled-b", "Content")),
             cx,
         ),
         cell(
@@ -205,15 +205,15 @@ fn used(cx: &App) -> Vec<AnyElement> {
         cell(
             "used-inspector",
             24.,
-            "Inspector: header, then the From tab strip",
+            "Inspector: header, then the Stays on strip",
             v_flex()
                 .child(Band::header("used-inspector-head").child(title("used-inspector-name", "shop_orders")).child(div().flex_1()).child(w("used-inspector-meta", "table · 12 columns")))
                 .child(
                     Band::sub_header("used-inspector-strip")
                         .filled()
-                        .child(w("used-inspector-from", "From tab shop_orders"))
+                        .child(w("used-inspector-stays", "Stays on shop_orders"))
                         .child(div().flex_1())
-                        .child(Button::new("used-inspector-go").link().xsmall().label("Go to tab")),
+                        .child(Button::new("used-inspector-follow").link().xsmall().label("Follow tabs")),
                 )
                 .child(body("used-inspector-body", "Columns")),
             cx,

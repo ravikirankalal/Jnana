@@ -279,13 +279,36 @@ impl Formatter {
             PgFormat::Unaligned => return self.pg_unaligned(t, title),
             PgFormat::Aligned => {}
         }
-        let expanded = force_expanded
-            || s.expanded == Expanded::On
-            || (s.expanded == Expanded::Auto && s.width.is_some_and(|w| pg_total_width(&self.widths(t), s.border) > w));
-        if expanded {
+        if self.pg_is_expanded(t, force_expanded) {
             return self.pg_expanded(t, title);
         }
         self.pg_aligned(t, title)
+    }
+
+    /// psql's choice for an aligned table: `\x`, or `\x auto` and too wide.
+    fn pg_is_expanded(&self, t: &Table, force_expanded: bool) -> bool {
+        let s = &self.settings;
+        force_expanded
+            || s.expanded == Expanded::On
+            || (s.expanded == Expanded::Auto && s.width.is_some_and(|w| pg_total_width(&self.widths(t), s.border) > w))
+    }
+
+    /// Whether `rs` prints one value to a line (`\x`, `\G`): chosen from the
+    /// widths of its values, so a print of them cut is told it beforehand
+    /// ([`super::Console::format_drawn`]).
+    pub(super) fn prints_vertical(&self, rs: &ResultSet, expanded: bool) -> bool {
+        let s = &self.settings;
+        let t = Table::of(rs);
+        match self.engine {
+            Engine::Postgres => self.pg_is_expanded(&t, expanded),
+            Engine::MySql => expanded || s.vertical || (s.auto_vertical && self.too_wide(&self.my_table_lines(&t))),
+            Engine::Oracle => expanded,
+        }
+    }
+
+    /// Whether a line of the mysql client's table passes the terminal's width.
+    fn too_wide(&self, table: &[FormattedLine]) -> bool {
+        self.settings.width.is_some_and(|w| table.iter().any(|l| l.text.split('\n').any(|l| scan::width(l) > w)))
     }
 
     fn cell<'s>(&'s self, v: Option<&'s str>) -> &'s str {
@@ -395,7 +418,7 @@ impl Formatter {
             out.push(line(LineRole::Header, &head));
             out.push(FormattedLine::rule(LineRole::HeaderRule, &rule(1)));
         }
-        for row in &t.rows {
+        for (i, row) in t.rows.iter().enumerate() {
             let lines: Vec<Vec<&str>> = row.iter().map(|v| self.cell(*v).split('\n').collect()).collect();
             let height = lines.iter().map(Vec::len).max().unwrap_or(1);
             for k in 0..height {
@@ -408,7 +431,7 @@ impl Formatter {
                         Seg { text, left, kind: Some(t.kind(j, row[j])), more: k + 1 < ls.len() }
                     })
                     .collect();
-                out.push(line(LineRole::Row, &cells));
+                out.push(line(LineRole::Row, &cells).of_row(i));
             }
         }
         if border == 2 {
@@ -461,7 +484,7 @@ impl Formatter {
                     if k + 1 < lines.len() {
                         l.span(nl, CellKind::Rule);
                     }
-                    out.push(l);
+                    out.push(l.of_row(i));
                 }
             }
         }
@@ -489,8 +512,8 @@ impl Formatter {
         if !s.tuples_only {
             out.push(joined(LineRole::Header, t.headers.iter().map(|h| (h.as_str(), CellKind::Header)).collect()));
         }
-        for row in &t.rows {
-            out.push(joined(LineRole::Row, row.iter().enumerate().map(|(j, v)| (self.cell(*v), t.kind(j, *v))).collect()));
+        for (i, row) in t.rows.iter().enumerate() {
+            out.push(joined(LineRole::Row, row.iter().enumerate().map(|(j, v)| (self.cell(*v), t.kind(j, *v))).collect()).of_row(i));
         }
         if s.footer && !s.tuples_only {
             out.push(FormattedLine::plain(LineRole::Footer, format!("({})", plural(t.rows.len(), "row", "rows"))));
@@ -531,9 +554,7 @@ impl Formatter {
                         self.my_vertical(&t)
                     } else {
                         let table = self.my_table_lines(&t);
-                        let too_wide = s.auto_vertical
-                            && s.width.is_some_and(|w| table.iter().any(|l| l.text.split('\n').any(|l| scan::width(l) > w)));
-                        if too_wide { self.my_vertical(&t) } else { table }
+                        if s.auto_vertical && self.too_wide(&table) { self.my_vertical(&t) } else { table }
                     };
                     body.push(FormattedLine::plain(
                         LineRole::Footer,
@@ -587,8 +608,8 @@ impl Formatter {
         let mut out = vec![FormattedLine::rule(LineRole::Border, &rule)];
         out.push(line(LineRole::Header, t.headers.iter().map(|h| (h.clone(), false, CellKind::Header)).collect()));
         out.push(FormattedLine::rule(LineRole::Border, &rule));
-        for row in &t.rows {
-            out.push(line(LineRole::Row, row.iter().enumerate().map(|(j, v)| (cell(*v), t.right[j], t.kind(j, *v))).collect()));
+        for (i, row) in t.rows.iter().enumerate() {
+            out.push(line(LineRole::Row, row.iter().enumerate().map(|(j, v)| (cell(*v), t.right[j], t.kind(j, *v))).collect()).of_row(i));
         }
         out.push(FormattedLine::rule(LineRole::Border, &rule));
         out
@@ -608,7 +629,7 @@ impl Formatter {
                 l.span(":", CellKind::Rule);
                 l.push(" ");
                 l.span(v.unwrap_or("NULL"), t.kind(j, *v));
-                out.push(l);
+                out.push(l.of_row(i));
             }
         }
         out
@@ -810,6 +831,8 @@ impl Formatter {
         };
         let per_page = if s.pagesize == 0 { usize::MAX } else { (s.pagesize.saturating_sub(2 * groups.len() + 1) / groups.len()).max(1) };
         let mut out: Vec<FormattedLine> = Vec::new();
+        // Rows printed so far: each line says which it is of.
+        let mut printed = 0;
         for (p, page) in t.rows.chunks(per_page.min(t.rows.len().max(1))).enumerate() {
             if p > 0 {
                 out.push(FormattedLine::plain(LineRole::Other, ""));
@@ -836,9 +859,10 @@ impl Formatter {
                                 None => l.cell("", c.width, false, None),
                             }
                         }
-                        out.push(l);
+                        out.push(l.of_row(printed));
                     }
                 }
+                printed += 1;
             }
         }
         out

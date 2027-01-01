@@ -136,7 +136,7 @@ impl ResultsControls {
             return table.selected_cell().map(|_| ("↵ edit · type to replace · arrows move".to_string(), "↵ edit · arrows".to_string()));
         };
         let null = if cfg!(target_os = "macos") { "⌘⇧N" } else { "Ctrl+Shift+N" };
-        let was: String = cell.was.as_deref().map_or("NULL", jnana_db::stand_in_words).chars().take(40).collect();
+        let was: String = cell.was.clone().unwrap_or_else(|| "NULL".into());
         const KEYS: &str = "Tab right · ↵ below · Esc undo";
         const SHORT: &str = "Tab → · ↵ ↓ · Esc";
         // In several lines Enter still moves on; a break is typed with Alt.
@@ -149,7 +149,7 @@ impl ResultsControls {
             (Some(why), _) => (format!("{why} · was {was} · Esc undo"), format!("{why} · Esc")),
             // A value an agent set: whose it is, and that Esc leaves it.
             (None, Some(agent)) => {
-                let old = if !cell.new && cell.was != cell.holds { format!("was {was}, ") } else { String::new() };
+                let old = if !cell.new && cell.moved { format!("was {was}, ") } else { String::new() };
                 (format!("{old}set by {agent} · Tab right · ↵ below · Esc keeps its value"), format!("{old}set by {agent} · {SHORT}"))
             }
             (None, None) if cell.new && !cell.given && cell.empty => (format!("default: the database fills it · {KEYS}"), format!("default · {SHORT}")),
@@ -182,8 +182,18 @@ impl ResultsControls {
     fn render_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.table.as_ref()?.target.display();
         let me = cx.entity().downgrade();
-        let counts = self.edits.journal.counts();
-        let act = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+        // A first change still being typed in the panel, which can last: the
+        // bar has Commit and Roll back already (both take what is typed).
+        let typing_first = self.edits.journal.is_empty()
+            && self.grid().is_some_and(|g| {
+                let grid = g.read(cx).delegate();
+                grid.typing_in_panel() && grid.typing(cx).is_some_and(|cell| cell.changed)
+            });
+        let mut counts = self.edits.journal.counts();
+        if typing_first {
+            counts.edits = 1;
+        }
+        let act = |act:fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let me = me.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| _ = me.update(cx, |this, cx| act(this, window, cx))
         };
@@ -210,7 +220,7 @@ impl ResultsControls {
             if self.edits.txn.is_some() {
                 strip = strip.on_rollback(act(|this, _, cx| this.roll_back_edits(cx)));
             }
-        } else if !self.edits.journal.is_empty() {
+        } else if typing_first || !self.edits.journal.is_empty() {
             strip = strip
                 .changes(counts.edits, counts.inserts, counts.deletes)
                 .on_commit(act(|this, _, cx| this.commit_edits(cx)))

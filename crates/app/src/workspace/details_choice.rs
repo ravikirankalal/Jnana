@@ -25,9 +25,8 @@ impl Workspace {
     }
 
     /// Tells the panel where things stand: the connection in front, what is
-    /// followed (`from_tab` names the table tab it comes from when that tab
-    /// is not the one in front) and what was chosen.
-    pub(super) fn sync_details(&mut self, followed: Option<TableName>, from_tab: Option<SharedString>, cx: &mut Context<Self>) {
+    /// followed and what was chosen.
+    pub(super) fn sync_details(&mut self, followed: Option<TableName>, cx: &mut Context<Self>) {
         let context = self.conns.active_id().map(|connection| {
             let mut open: Vec<TableName> = self
                 .conns
@@ -44,7 +43,6 @@ impl Workspace {
                 connection,
                 chosen: self.chosen_details.get(&connection).cloned(),
                 followed,
-                from_tab,
                 front_table: self.front_table_name(cx),
                 open,
             }

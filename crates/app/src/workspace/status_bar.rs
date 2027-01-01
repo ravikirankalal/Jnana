@@ -8,6 +8,9 @@
 
 use super::*;
 use super::header_ui::told_while;
+use gpui_kit::FontWeight;
+use jnana_db::Environment;
+use jnana_ui::environment_word;
 
 impl Workspace {
     /// "Closed Shop" and Reopen, after Close connection, until the user
@@ -135,7 +138,11 @@ impl Workspace {
     /// that fits the room the left side had after the `ix` segments before
     /// it, as laid out last frame. Checked again after this frame's layout
     /// (a resize lays out after render): a different answer draws again.
-    fn fit_engine(&self, ix: usize, full: &str, name: &str, me: gpui_kit::WeakEntity<Self>, window: &Window) -> EngineFit {
+    ///
+    /// The version and then the engine's name give way before anything after
+    /// them does. `env` is the environment's word beside the connection's
+    /// name, which is short while the engine is: `short` says it is now.
+    fn fit_engine(&self, ix: usize, full: &str, name: &str, env: Option<Environment>, short: bool, me: gpui_kit::WeakEntity<Self>, window: &Window) -> EngineFit {
         let rem = window.rem_size();
         let size = rems(0.75).to_pixels(rem);
         let run = window.text_style().to_run(0);
@@ -149,19 +156,24 @@ impl Workspace {
         let (full_w, name_w) = (measure(full), measure(name));
         let gap = rems(0.5).to_pixels(rem);
         let handle = self.status_left.clone();
+        // Counted with the environment's whole word, or the two would swap
+        // back and forth.
+        let shortened = env.filter(|_| short).map_or(px(0.), |e| measure(environment_word(e, false)) - measure(environment_word(e, true)));
         let room = move || {
             // Not laid out yet (the first frame): room for all of it.
             if handle.bounds().size.width <= px(0.) {
                 return Pixels::MAX;
             }
             let before: Pixels = (0..ix).filter_map(|i| handle.bounds_for_item(i)).map(|b| b.size.width + gap).fold(px(0.), |a, b| a + b);
-            handle.bounds().size.width - before
+            let after = (ix + 1..).map_while(|i| handle.bounds_for_item(i)).map(|b| b.size.width + gap).fold(px(0.), |a, b| a + b);
+            handle.bounds().size.width - before - after - shortened
         };
         let fit = EngineFit::choose(room(), chrome, full_w, name_w);
         self.status_engine_fit.set(fit);
         window.on_next_frame(move |_, cx| {
             _ = me.update(cx, |this, cx| {
-                if EngineFit::choose(room(), chrome, full_w, name_w) != this.status_engine_fit.get() {
+                let now = this.status_engine_fit.get();
+                if EngineFit::choose(room(), chrome, full_w, name_w) != now || (env.is_some() && short != (now != EngineFit::Full)) {
                     cx.notify();
                 }
             });
@@ -199,7 +211,7 @@ impl Workspace {
         let segment = |text: SharedString| div().px_2().text_xs().child(text);
         let now = std::time::Instant::now();
         // The state's mark and words lead the bar, as on the tab and in the sidebar.
-        let state_segment = |id: Uuid, state: ConnState, text: Option<String>, cx: &App| {
+        let state_segment = |id: Uuid, state: ConnState, named: AnyElement, text: Option<String>, cx: &App| {
             let color = state.text_color(cx);
             let tip: SharedString = if connections.waits_for_keychain(id) {
                 jnana_connections::KEYCHAIN_WAIT.into()
@@ -215,7 +227,10 @@ impl Workspace {
                 .gap_1p5()
                 .text_xs()
                 .text_color(color)
+                .min_w_0()
                 .child(StatusMark::new(state))
+                // The connection's name, right after its mark.
+                .child(named)
                 .children(text);
             told_while(&key, tip, segment)
         };
@@ -251,6 +266,9 @@ impl Workspace {
                     .or_else(|| connections.own_link(id).filter(|l| *l == jnana_db::Link::Lost));
                 let state = crate::session::derive(&connections.status(id), link);
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
+                let env = connections.profile(id).and_then(|p| p.environment).filter(|e| e.is_marked());
+                // Short beside a shortened engine (no version yet: whole).
+                let short = !info.version.trim().is_empty() && self.status_engine_fit.get() != EngineFit::Full;
                 let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
                 // Board CS: the status bar follows the front tab, terminals
                 // included ("Terminal 1: Session lost" + Reconnect).
@@ -261,21 +279,22 @@ impl Workspace {
                 let told = conn_line::status_line(&front_state, self.sessions.since(id, now), &name, front.as_ref().map(|(t, w)| (t.as_str(), w.clone())));
                 let lost = state == ConnState::Lost || told.is_some();
                 if connections.waits_for_keychain(id) {
-                    bar = bar.left(state_segment(id, state, Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
+                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, short, cx), Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
                 } else if let Some((word, text, actions)) = told {
                     // Run 12e: after the user's Esc on an open, Retry.
                     let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
                     let actions = self.without_box_retry(id, actions, cx);
-                    bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
+                    let named = (!words_name_it(&word)).then(|| connection_name(&name, env, short, cx));
+                    bar = bar.lead(cs_segment("status-connection-state", &word, named, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);
                     }
                 } else {
-                    bar = bar.left(state_segment(id, state, None, cx));
+                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, short, cx), None, cx));
                     // CS row 3: another tab's lost session, named at the
                     // right end.
                     if let Some(title) = self.lost_tab_title(id, cx) {
-                        bar = bar.right(cs_segment("status-lost-tab", &ConnWord::SessionLost { ago: None }, format!("{title}: Session lost"), cx));
+                        bar = bar.right(cs_segment("status-lost-tab", &ConnWord::SessionLost { ago: None }, None, format!("{title}: Session lost"), cx));
                     }
                 }
                 let full_version: SharedString = info.version.clone().into();
@@ -287,11 +306,11 @@ impl Workspace {
                 // full version in its tooltip, as always).
                 let engine_text = (!info.version.trim().is_empty()).then(|| {
                     let full = short_version(&info.version);
-                    let name = product_name(&full, engine);
-                    let fit = self.fit_engine(bar.left.len(), &full, &name, me.clone(), window);
+                    let product = product_name(&full, engine);
+                    let fit = self.fit_engine(bar.left.len(), &full, &product, env, short, me.clone(), window);
                     match fit {
                         EngineFit::Full => Some(full),
-                        EngineFit::Name => Some(name),
+                        EngineFit::Name => Some(product),
                         EngineFit::Mark => None,
                     }
                 });
@@ -410,9 +429,10 @@ impl Workspace {
             Some((id, _, _)) => {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let state = crate::session::state_of(connections, id);
+                let env = connections.profile(id).and_then(|p| p.environment).filter(|e| e.is_marked());
                 if connections.waits_for_keychain(id) {
                     // Why it doesn't connect: macOS's keychain prompt waits.
-                    bar = bar.left(state_segment(id, state, Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
+                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, false, cx), Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
                 } else if let Some((word, text, actions)) = conn_line::status_line(&state, self.sessions.since(id, now), &name, None) {
                     // Board CS: the same words, mark and buttons as the
                     // switcher (idle offers Connect, row 9; Password
@@ -421,7 +441,8 @@ impl Workspace {
                     let text = if word == ConnWord::WaitingForConnect { word.label().to_string() } else { text };
                     let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
                     let actions = self.without_box_retry(id, actions, cx);
-                    bar = bar.left(cs_segment("status-connection-state", &word, text, cx));
+                    let named = (!words_name_it(&word)).then(|| connection_name(&name, env, false, cx));
+                    bar = bar.lead(cs_segment("status-connection-state", &word, named, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);
                     }
@@ -634,7 +655,7 @@ fn user_txn_shows(open_with_writes: bool, agent_owns: bool, agent_waits: bool) -
 
 /// Board CS: a state in the status bar, in ConnWord's mark, words and
 /// colour ("Terminal 1: Session lost · 1 min ago").
-fn cs_segment(id: &'static str, word: &ConnWord, text: String, cx: &App) -> AnyElement {
+fn cs_segment(id: &'static str, word: &ConnWord, named: Option<AnyElement>, text: String, cx: &App) -> AnyElement {
     let tip = SharedString::from(text.clone());
     let segment = h_flex()
         .id(id)
@@ -645,9 +666,53 @@ fn cs_segment(id: &'static str, word: &ConnWord, text: String, cx: &App) -> AnyE
         .items_center()
         .text_xs()
         .text_color(word.color(cx))
+        .min_w_0()
         .child(word.mark())
+        .children(named)
         .child(div().min_w_0().truncate().child(text));
     told_while(&tip, tip.clone(), segment).into_any_element()
+}
+
+/// Whether the state's words say the connection's name themselves ("shop
+/// isn’t answering", not "Session lost · 1 min ago").
+fn words_name_it(word: &ConnWord) -> bool {
+    matches!(word, ConnWord::Connecting | ConnWord::Reconnecting | ConnWord::NotAnswering { .. } | ConnWord::PasswordRefused)
+}
+
+/// The connection's name, the bar's strong text, cut when long and whole in
+/// its tooltip; Production and Staging say so beside it, never cut.
+fn connection_name(name: &str, env: Option<Environment>, short: bool, cx: &App) -> AnyElement {
+    let whole = SharedString::from(name.to_string());
+    let tip = whole.clone();
+    let said = env.map_or_else(|| whole.clone(), |e| format!("{name}, {}", e.label()).into());
+    h_flex()
+        .min_w_0()
+        .gap_1p5()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .child(
+            div()
+                .id("status-connection-name")
+                .test_support()
+                .aria_label(said)
+                .min_w_0()
+                .max_w(rems(16.))
+                .truncate()
+                .text_color(cx.theme().foreground)
+                .child(whole)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+        )
+        .when_some(env, |line, e| {
+            line.child(
+                div()
+                    .id("status-connection-env")
+                    .test_support()
+                    .flex_none()
+                    .text_color(jnana_ui::environment_color(e, cx.theme()))
+                    .child(jnana_ui::environment_word(e, short)),
+            )
+        })
+        .into_any_element()
 }
 
 /// Board CS15: the state's buttons at the status bar's right end, the same

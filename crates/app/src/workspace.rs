@@ -70,11 +70,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     h_flex,
-    input::{Input, InputEvent, InputState, Search},
+    input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{ResizableState, h_resizable, resizable_panel},
     status_bar::StatusBar,
@@ -92,10 +92,10 @@ use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileEvent, ProfileSto
 use jnana_ui::status::{ConnAction, ConnState, ConnWord, StatusMark};
 use jnana_db::fmt;
 use jnana_ui::actions::{
-    CancelRun, CloseTab, ExplainAnalyze, ExplainStatement, FormatSql,
+    CancelRun, CloseTab, ExplainAnalyze, ExplainStatement,
     NavigateBack, NavigateForward, NewConnection, NewTab, OpenPalette, OpenPreferences,
     QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleDetails, ToggleSidebar,
-    ShowConnectionsView, ShowDatabaseView, ShowScriptsView, NewTableTab,
+    ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, NewTableTab,
 };
 use jnana_ui::{AppIcon, AppPrefs, IconButton, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -177,9 +177,8 @@ pub enum ShellCommand {
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
     ShowDatabaseView,
     ShowScriptsView,
-    /// Shows the Agent page of the connection in front, while an agent is
-    /// connected or worked there (the palette's "Show agent activity");
-    /// nothing otherwise.
+    /// Shows the Agent page (⌘⇧A, the palette's "Show agent activity"); with
+    /// no agent yet, and with no connection, its empty state.
     ShowAgentActivity,
     /// Reloads the sidebar view in front (⌘R, F5).
     RefreshSidebar,
@@ -325,10 +324,9 @@ pub struct Workspace {
     /// Connections an agent worked on where the user chose another sidebar view
     /// than the Agent page (which is shown there by default).
     agent_page_closed: std::collections::HashSet<Uuid>,
-    /// Board AG (AGL5): ⌘⇧A, the palette or a toast opened the Agent panel
-    /// before any agent connected this run: its empty state shows, with
-    /// the rail's icon (grey) while it is open.
-    agent_forced: bool,
+    /// Connections whose Agent page the user chose (not one that followed an
+    /// agent's work): it comes back with no agent too, after a restart also.
+    agent_chosen: std::collections::HashSet<Uuid>,
     /// Who was last followed by the side panels, and where
     /// (`panels_follow.rs`).
     panels: panels_follow::Following<EntityId>,
@@ -432,8 +430,6 @@ pub struct Workspace {
     /// Where each of `closed_tabs` stood in its bar (0-based): ⌘⇧T puts it
     /// back there (board TB).
     closed_at: Vec<usize>,
-    /// The header open as a popover from the rail (panel hidden, decision 15).
-    rail_header_open: bool,
     /// Each connection's state and how long it has lasted, for the tabs,
     /// the sidebar header and the status bar.
     sessions: crate::session::SessionWatch,
@@ -568,7 +564,6 @@ impl Workspace {
                 self.inspector.update(cx, |inspector, cx| inspector.show(connection, schema, name, cx));
                 self.set_inspector_visible(true, cx);
             }
-            Intent::HideDetails => self.set_inspector_visible(false, cx),
             Intent::ChooseDetails { .. } if self.details_unavailable() => {}
             Intent::ChooseDetails { connection, schema, name } => {
                 self.choose_details(*connection, schema.clone(), name.clone(), cx);
@@ -585,7 +580,6 @@ impl Workspace {
                 PaneLayout::update(cx, |layout| layout.set_all_columns_folded(folded));
                 self.inspector.update(cx, |inspector, cx| inspector.set_all_folded(folded, cx));
             }
-            Intent::GoToTab(TabTarget::LastTableTab) => self.go_to_last_table_tab(window, cx),
             Intent::GoToTab(TabTarget::Tab(id)) => self.show_tab(*id, window, cx),
             Intent::InsertText(text) => {
                 // Never into a table tab: it has no editor to take it.
@@ -876,7 +870,7 @@ impl Workspace {
             scripts_view,
             sidebar_view: SidebarView::default(),
             agent_page_closed: Default::default(),
-            agent_forced: false,
+            agent_chosen: Default::default(),
             panels: Default::default(),
             panels_held: false,
             panel_states: HashMap::new(),
@@ -919,7 +913,6 @@ impl Workspace {
             switcher_trigger: cx.focus_handle(),
             closed_tabs: Vec::new(),
             closed_at: Vec::new(),
-            rail_header_open: false,
             sessions: Default::default(),
             applied: HashMap::new(),
             apply_pending: HashSet::new(),
@@ -1106,7 +1099,6 @@ impl Workspace {
         let worked = front.filter(|c| agent_ui::agent_worked_here(*c, cx));
         match worked {
             Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
-            _ if self.sidebar_view == SidebarView::Agent && !self.agent_forced && !front.is_some_and(|c| agent_ui::agent_page_here(c, cx)) => SidebarView::Database,
             _ => self.sidebar_view,
         }
     }
@@ -1217,6 +1209,7 @@ impl Workspace {
         self.sync_active(window, cx);
         // The last one: the start view, with the Connections panel beside it.
         if in_panel || self.conns.tabs().is_empty() {
+            PaneLayout::update(cx, |layout| layout.set_agent_page(false));
             self.sidebar_view = SidebarView::Connections;
             self.show_sidebar = true;
             self.connections_page.update(cx, |page, cx| page.refresh(cx));
@@ -1372,16 +1365,6 @@ impl Workspace {
         self.add_tab(connection, tab, window, cx);
     }
 
-    /// Brings the table tab the inspector's details come from to the front.
-    fn go_to_last_table_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.conns.active_id().and_then(|id| self.last_table_tab_of(id)) else { return };
-        if self.conns.show_query(&tab) {
-            self.leave_start_page(cx);
-            self.focus_front(window, cx);
-            cx.notify();
-        }
-    }
-
     /// The table tab last in front on `connection`, while it is still open there.
     fn last_table_tab_of(&self, connection: Uuid) -> Option<Entity<QueryTab>> {
         let id = *self.last_table_tab.get(&connection)?;
@@ -1390,7 +1373,7 @@ impl Workspace {
 
     /// Points the inspector and the sidebar at the table of the tab in
     /// front: a table tab's own table, else (a regular tab) the table of the
-    /// last table tab used on the connection, which the inspector names.
+    /// last table tab used on the connection.
     fn sync_table_context(&mut self, cx: &mut Context<Self>) {
         // A schema or Edit schema tab in front is about its table, as a table
         // tab is.
@@ -1406,26 +1389,20 @@ impl Workspace {
         self.sync_page_panel(cx);
         self.save_split(cx);
         let Some(connection) = self.conns.active_id() else {
-            self.sync_details(None, None, cx);
+            self.sync_details(None, cx);
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
             self.sync_scripts(cx);
             return;
         };
         let front = self.active_tab().cloned();
         let own = front.as_ref().and_then(|tab| tab.read(cx).table_target().cloned().map(|t| (tab.entity_id(), t)));
-        let (target, from_tab) = match own {
-            _ if schema_front.is_some() => (schema_front, None),
+        let target = match own {
+            _ if schema_front.is_some() => schema_front,
             Some((id, target)) => {
                 self.last_table_tab.insert(connection, id);
-                (Some(target), None)
+                Some(target)
             }
-            None => match self.last_table_tab_of(connection) {
-                Some(tab) => {
-                    let tab = tab.read(cx);
-                    (tab.table_target().cloned(), Some(tab.title()))
-                }
-                None => (None, None),
-            },
+            None => self.last_table_tab_of(connection).and_then(|tab| tab.read(cx).table_target().cloned()),
         };
         let object = target.map(|t| (connection, t.schema().clone(), t.name().clone()));
         // With no tab to follow, what this connection's tree has selected.
@@ -1434,7 +1411,7 @@ impl Workspace {
             None => self.explorer.read(cx).selected_object(cx).filter(|o| o.0 == connection).map(|(_, schema, name)| (schema, name)),
         };
         let followed = followed.map(|(schema, name)| jnana_explorer::TableName { schema, name });
-        self.sync_details(followed, from_tab, cx);
+        self.sync_details(followed, cx);
         self.explorer.update(cx, |explorer, cx| explorer.reveal_table(object, cx));
         self.sync_scripts(cx);
     }
@@ -1481,8 +1458,18 @@ impl Workspace {
             self.keep_view(front, cx);
         }
         self.sidebar_view = view;
-        if view != SidebarView::Agent {
-            self.agent_forced = false;
+        // With no connection open the layout keeps the choice, else the
+        // connection's own state does.
+        let alone = self.conns.active_id().is_none();
+        PaneLayout::update(cx, |layout| layout.set_agent_page(alone && view == SidebarView::Agent));
+        // The user's own choice; the Connections panel is no connection's.
+        if view != SidebarView::Connections {
+            if let Some(c) = self.conns.active_id() {
+                match view {
+                    SidebarView::Agent => self.agent_chosen.insert(c),
+                    _ => self.agent_chosen.remove(&c),
+                };
+            }
         }
         if let Some(c) = self.conns.active_id().filter(|c| agent_ui::agent_page_here(*c, cx)) {
             if view == SidebarView::Agent {

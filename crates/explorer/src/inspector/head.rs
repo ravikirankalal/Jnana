@@ -13,85 +13,75 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div, rems,
 };
-use jnana_db::{ObjectKind, fmt};
+use jnana_db::fmt;
 use jnana_ui::AppIcon;
-use jnana_ui::intent::{Intent, TabTarget};
-use jnana_ui::system::{Band, IconButton, MetaLine, ObjectHead};
+use jnana_ui::intent::Intent;
+use jnana_ui::system::{Band, IconButton, MetaLine, ObjectHead, Tone};
 
 use super::{Inspector, TableName};
 
 impl Inspector {
-    fn close_button(cx: &mut Context<Self>) -> IconButton {
-        IconButton::new("inspector-close", AppIcon::Close, "Close details").on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::HideDetails)))
-    }
-
     pub(super) fn render_head(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some((connection, schema, name)) = self.object.clone() else {
+        let Some((_, schema, name)) = self.object.clone() else {
             return Band::header("inspector-header")
                 .child(Label::new("Details").id("inspector-title").flex_1().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD))
-                .child(Self::close_button(cx))
                 .into_any_element();
         };
         let choose = cx.listener(|this, _, window, cx| match this.chooser.open {
             true => this.close_chooser(window, cx),
             false => this.open_chooser(window, cx),
         });
-        let mut head = ObjectHead::new("inspector-header", self.kind, name.clone(), choose)
-            .meta([schema.clone()])
+        // Its rows and Edit schema are in the Database tree's menu, the
+        // palette and the tab's menu.
+        let head = ObjectHead::new("inspector-header", self.kind, name, choose)
+            .within(schema)
             .choosing(self.chooser.open)
             .shortcut(Box::new(jnana_ui::actions::ChooseDetailsTable));
-        // The rows of a table that isn't the tab in front.
-        if self.front_table != Some(TableName { schema: schema.clone(), name: name.clone() }) {
-            let (schema, name) = (schema.clone(), name.clone());
-            head = head.command(
-                IconButton::new("inspector-open-rows", AppIcon::Table, "Show rows").on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(Intent::OpenTable { connection, schema: schema.clone(), name: name.clone() })
-                })),
-            );
-        }
-        // Tables only: a view is a query.
-        if self.kind == ObjectKind::Table {
-            head = head.command(
-                IconButton::new("inspector-edit-schema", AppIcon::Write, "Edit schema")
-                    .on_click(cx.listener(|this, _, _, cx| this.edit_schema(None, cx))),
-            );
-        }
+        // Every column's name, once they are read.
+        let head = match self.details().is_some_and(|d| !d.columns.is_empty()) {
+            true => {
+                let copied = self.copied_all();
+                head.command(
+                    IconButton::in_bar("inspector-copy-names", if copied { AppIcon::Copied } else { AppIcon::Copy }, if copied { "Copied all names" } else { "Copy all column names" })
+                        .tone(if copied { Tone::Success } else { Tone::Normal })
+                        .on_click(cx.listener(|this, _, _, cx| this.copy(None, cx))),
+                )
+            }
+            false => head,
+        };
         head.command(
-            IconButton::new("inspector-refresh", AppIcon::Refresh, "Read the details again from the server")
-                .loading(self.reading())
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-        )
-        .command(Self::close_button(cx))
-        .into_any_element()
+                IconButton::in_bar("inspector-refresh", AppIcon::Refresh, "Read the details again from the server")
+                    .loading(self.reading())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .into_any_element()
     }
 
     /// Why this table is shown, while it isn't simply the front tab's.
     pub(super) fn render_why(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (connection, schema, name) = self.object.clone()?;
+        if !self.chosen {
+            return None;
+        }
         let shown = TableName { schema, name: name.clone() };
-        let words: SharedString = if self.chosen {
-            match &self.front_table {
-                Some(front) if *front == shown => return None,
-                Some(front) => format!("Stays on {name}. The tab in front is {}.", front.name).into(),
-                None => format!("Stays on {name}, whatever tab is in front.").into(),
-            }
-        } else {
-            format!("From tab {}, the last table tab you used", self.from_tab.as_ref()?).into()
+        let words: SharedString = match &self.front_table {
+            Some(front) if *front == shown => return None,
+            Some(front) => format!("Stays on {name}. The tab in front is {}.", front.name).into(),
+            None => format!("Stays on {name}, whatever tab is in front.").into(),
         };
         let link = cx.theme().link;
-        let button = match self.chosen {
-            true => Button::new("inspector-follow")
-                .label("Follow tabs")
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Intent::FollowTabs { connection }))),
-            false => Button::new("inspector-go-to-tab")
-                .label("Go to tab")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::GoToTab(TabTarget::LastTableTab)))),
-        };
-        let pin = self.chosen.then(|| div().flex_none().child(Icon::new(AppIcon::Pin).xsmall()));
+        let button = Button::new("inspector-follow").label("Follow tabs").on_click(cx.listener(move |_, _, _, cx| cx.emit(Intent::FollowTabs { connection })));
         Some(
-            Band::sub_header("inspector-from-tab")
+            Band::sub_header("inspector-kept")
                 .filled()
-                .child(h_flex().flex_1().min_w_0().gap_1p5().children(pin).child(Label::new(words).id("inspector-why").min_w_0().truncate().text_xs()))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(div().flex_none().child(Icon::new(AppIcon::Pin).xsmall()))
+                        .child(Label::new(words).id("inspector-why").min_w_0().truncate().text_xs()),
+                )
                 .child(button.ghost().xsmall().text_color(link))
                 .into_any_element(),
         )

@@ -1,12 +1,12 @@
 //! What sits around a query tab's results grid, and what it asks of it:
 //!
-//! - the query block of a table tab, above its output tabs: the table query
-//!   read-only, then its filters as pills, "+ Filter" and its popover, Limit,
-//!   Clear all and run (⌘0); dimmed with "Showing statement N · Show table"
-//!   while the grid shows your own results. Every change re-runs the table
-//!   query;
-//! - in a regular tab the same pills sort and filter the fetched rows only
-//!   ("on N fetched rows"), shown once there is something to show;
+//! - the query block of a table tab, above its output tabs, on one line: the
+//!   table query read-only, then Filter (its popover holds what is set and
+//!   the conditions), Limit and run (⌘0); dimmed with "Showing statement N ·
+//!   Show table" while the grid shows your own results. Every change re-runs
+//!   the table query;
+//! - in a regular tab, pills sort and filter the fetched rows only ("on N
+//!   fetched rows"), shown once there is something to show;
 //! - find in results, paging (Load more, Load all), and edit mode: each
 //!   edit runs as it is made, then Commit or Roll back.
 //!
@@ -23,7 +23,7 @@
 //! responsibility.
 //!
 //! - query_bar: what sort, filter, group, Limit, find and Run do to the query
-//! - filter_panel: the "+ Filter" popover's conditions
+//! - filter_panel: the filter popover's conditions
 //! - render: drawing the Edit toggle, query block, pills bar and paging line
 //! - paging: Load more / Load all, the row-limit note
 //! - edit_check: whether the table can be edited ([`EditAvailability`])
@@ -68,7 +68,7 @@ use jnana_db::sql::{DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHO
 use jnana_db::{Column, Engine, Gated, LiteralStyle, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::QUERY_CONTEXT;
-use jnana_ui::system::{BottomLine, Chip, Paging, Tone};
+use jnana_ui::system::{BottomLine, Chip, Paging, SetLine, Tone};
 use uuid::Uuid;
 
 use crate::find::{FindBar, FindEvent};
@@ -230,6 +230,9 @@ pub struct ResultsControls {
     edits: edit_driver::Driver,
     meta: TableMeta,
     shown: Option<Shown>,
+    /// A table tab's grid last attached with the table query's rows: an open
+    /// panel goes on from it to the grid that replaces it.
+    panel_from: Option<Entity<TableState<ResultsGrid>>>,
     /// Edit mode is on (it stays on across a re-run of the table query).
     editing: bool,
     /// Where the keyboard was when the user turned edit mode on.
@@ -237,6 +240,9 @@ pub struct ResultsControls {
     find: Entity<FindBar>,
     filters: Entity<FilterPanel>,
     filters_open: bool,
+    /// A table tab's Filter button: the keyboard goes back to it when its
+    /// popover closes.
+    filter_focus: gpui_kit::FocusHandle,
     /// "Load more" or "Load all" fetching.
     paging: Option<Task<()>>,
     /// Whether the page on its way is "Load all"'s.
@@ -256,7 +262,7 @@ pub struct ResultsControls {
     /// An agent's note under the grid (phase 9c): its name and the note.
     agent_note: Option<(String, String)>,
     /// The table query as an agent last set it (17l): while the bar still
-    /// shows it, its pills carry the agent's tint.
+    /// shows it, its Filter button and chips carry the agent's tint.
     agent_set: Option<TableQuery>,
     /// Why the rows in the grid are not to be read as current (phase 23).
     /// The tab sets it per frame.
@@ -302,9 +308,23 @@ impl ResultsControls {
             cx.subscribe_in(&filters, window, |this, _, event: &FilterPanelEvent, window, cx| match event {
                 FilterPanelEvent::Apply { filters, any } => {
                     this.filters_open = false;
+                    // Back to the button, before the popover would give the
+                    // keyboard to where it was.
+                    if this.table.is_some() {
+                        this.filter_focus.focus(window, cx);
+                    }
                     this.query.filters = filters.clone();
                     this.query.any = *any;
                     this.query_changed(window, cx);
+                }
+                // A table tab's applied condition goes at once, as its chip
+                // did; a query tab's waits for Apply.
+                FilterPanelEvent::Removed(filter) => {
+                    if this.table.is_some()
+                        && let Some(ix) = this.query.filters.iter().position(|f| f == filter)
+                    {
+                        this.remove_filter(ix, window, cx);
+                    }
                 }
             }),
             cx.observe_in(&jnana_connections::ForeignKeys::global(cx), window, |this, _, window, cx| this.keys_arrived(window, cx)),
@@ -324,11 +344,13 @@ impl ResultsControls {
             edits: Default::default(),
             meta: TableMeta::Unknown,
             shown: None,
+            panel_from: None,
             editing: false,
             came_from: None,
             find,
             filters,
             filters_open: false,
+            filter_focus: cx.focus_handle(),
             paging: None,
             paging_all: false,
             page_stopped: None,
@@ -582,6 +604,20 @@ impl ResultsControls {
             }
             return;
         }
+        // The panel with a cell's whole value stays open over a re-run.
+        if from_table
+            && self.table.is_some()
+            && let Some(old) = self.panel_from.replace(table.clone())
+            && old != *table
+        {
+            let keys = match &self.meta {
+                TableMeta::Ready { keys, .. } => keys.clone(),
+                _ => Vec::new(),
+            };
+            if let Some(handover) = ResultsGrid::whole_handover(old.read(cx), &keys) {
+                table.update(cx, |t, cx| ResultsGrid::take_over(t, handover, window, cx));
+            }
+        }
         let me = cx.entity().downgrade();
         // Requests come from the grid's own handlers, while its table state
         // is being updated: handle them after that update ends.
@@ -648,10 +684,8 @@ impl ResultsControls {
         if from_table || self.table.is_none() {
             let columns = table.read(cx).delegate().columns().to_vec();
             let engine = self.table.as_ref().map(|t| t.engine);
-            self.filters.update(cx, |f, _| {
-                f.columns = columns;
-                f.engine = engine;
-            });
+            let open = self.filters_open;
+            self.filters.update(cx, |f, cx| f.arrive(columns, engine, open, window, cx));
         }
         self.shown = Some(Shown {
             table: table.downgrade(),
@@ -737,7 +771,7 @@ fn marks_for(query: &TableQuery, grid: &ResultsGrid) -> crate::grid::HeaderMarks
 pub(crate) fn reveal(grid: &Entity<TableState<ResultsGrid>>, (row, col): (usize, usize), cx: &mut App) {
     grid.update(cx, |t, cx| {
         t.scroll_to_row(row, cx);
-        t.scroll_to_col(col, cx);
+        ResultsGrid::show_column(t, col, cx);
     });
 }
 

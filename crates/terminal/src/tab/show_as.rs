@@ -1,6 +1,6 @@
 //! How a block's result shows (phase 9b, board "Results in the form that
-//! fits"; phase 25, board `terminal-result-grid`): the grid (the default),
-//! the client's printed table (the bar's "Raw"), or the rows as CSV, TSV,
+//! fits"; phase 25, board `terminal-result-grid`): the client's printed table
+//! (the bar's "Raw", how a new block shows), the grid, or the rows as CSV, TSV,
 //! unaligned, JSON or a summary. The user switches it with Show as and the
 //! result bar; the agent's `show_as` tool sets it. Forms other than the grid
 //! and the table come from the block's rows.
@@ -115,7 +115,7 @@ impl TerminalTab {
                     .child({
                         let tab = tab.clone();
                         Button::new(SharedString::from(format!("show-rows-{id}"))).outline().xsmall().label("Show rows").on_click(move |_, _, cx| {
-                            _ = tab.update(cx, |t, cx| t.set_show_as(id, ShowAs::Grid, cx));
+                            _ = tab.update(cx, |t, cx| t.set_show_as(id, ShowAs::Table, cx));
                         })
                     });
                 v_flex()

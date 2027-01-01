@@ -800,10 +800,12 @@ impl TerminalTab {
     }
 
     /// The agent highlights rows of a block's result and/or adds a note.
-    pub fn annotate(&mut self, block: u64, rows: Option<Vec<usize>>, note: Option<String>, by: &str, cx: &mut Context<Self>) -> Result<(), String> {
+    /// Returns the highlighted rows the user can't see lit now, and why.
+    pub fn annotate(&mut self, block: u64, rows: Option<Vec<usize>>, note: Option<String>, by: &str, cx: &mut Context<Self>) -> Result<Option<(Vec<usize>, &'static str)>, String> {
+        let highlights = rows.is_some();
         let b = self.block_by_id_mut(block).ok_or_else(|| format!("no block {block} in this terminal"))?;
         if let Some(rows) = rows {
-            let n = b.data_rows().len();
+            let n = crate::block::Block::row_lines_in(&b.lines).len();
             if let Some(bad) = rows.iter().find(|r| **r >= n) {
                 return Err(format!("block {block} shows {n} result rows; row {bad} is past them (rows are 0-based)"));
             }
@@ -816,7 +818,7 @@ impl TerminalTab {
         }
         self.save(cx);
         cx.notify();
-        Ok(())
+        Ok(self.block_by_id(block).filter(|_| highlights).and_then(|b| self.unlit_rows(b, cx)))
     }
 
     /// Who ran each input of this terminal (newest wins), for ⌃R's kinds.

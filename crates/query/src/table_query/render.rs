@@ -25,7 +25,18 @@ impl ResultsControls {
             .tooltip(if self.editing { "Leave edit mode" } else { "Edit rows" })
             .shortcut(Box::new(jnana_ui::actions::ToggleEditMode), Some(QUERY_CONTEXT))
             .on_click(cx.listener(|this, _, window, cx| this.user_toggle_edit(window, cx)));
-        let button = match self.edit_blocked(cx) {
+        let blocked = self.edit_blocked(cx);
+        // A value read in the panel under the rows says the same.
+        if let Some(grid) = self.grid() {
+            let note = blocked.clone().map(gpui_kit::SharedString::from);
+            if grid.read(cx).delegate().value_note() != note {
+                grid.update(cx, |t, cx| {
+                    t.delegate_mut().set_value_note(note);
+                    cx.notify();
+                });
+            }
+        }
+        let button = match blocked {
             Some(why) => button.disabled_because(why),
             None => button,
         };
@@ -56,12 +67,14 @@ impl ResultsControls {
     }
 
     /// A table tab's query block, above its output tabs: `None` in a query
-    /// tab. `load_failed`: what the query says was not loaded (Run keeps its
-    /// dot); `last_run`: how the last run ended, when it did not come back
+    /// tab. `failed`: why the table did not load, when it didn't (Run keeps
+    /// its dot, Filter says it); `last_run`: how the last run ended, when it did not come back
     /// whole, which the dot then says for the query it ran.
-    pub fn render_query_block(&mut self, load_failed: bool, last_run: Option<&'static str>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_query_block(&mut self, failed: Option<SharedString>, last_run: Option<&'static str>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sql = self.shown_sql(cx)?;
-        let pending = load_failed || self.is_query_pending();
+        let pending = failed.is_some() || self.is_query_pending();
+        // Filter's popover says why it has no columns.
+        self.filters.update(cx, |panel, cx| panel.set_failed(failed, cx));
         let current = self.query.limit;
         let me = cx.entity().downgrade();
         let pick = me.clone();
@@ -90,13 +103,7 @@ impl ResultsControls {
         if let Some(views) = self.render_views(cx) {
             bar = bar.views(views);
         }
-        for chip in self.chips(cx) {
-            bar = bar.condition(chip);
-        }
-        bar = bar.add(self.filter_popover(cx));
-        if self.query.is_refined() {
-            bar = bar.on_clear(cx.listener(|this, _, window, cx| this.clear_all(window, cx)));
-        }
+        bar = bar.filter(self.table_filter(cx));
         if let Some(statement) = self.shown.as_ref().filter(|s| !s.from_table).map(|s| s.statement) {
             let said = match statement {
                 Some(n) => format!("Showing statement {}", n + 1),
@@ -133,12 +140,85 @@ impl ResultsControls {
         )
     }
 
-    /// The filters, sort, grouping and (in a table tab) hidden columns, as
-    /// pills.
+    /// A table tab's Filter button, with the number of conditions, and its
+    /// popover: what else is set, over the conditions (board
+    /// `table-query-bar`). Given to the bar, which says whether the button
+    /// has room for its word.
+    fn table_filter(&mut self, cx: &mut Context<Self>) -> impl FnOnce(bool) -> AnyElement + 'static + use<> {
+        let me = cx.entity().downgrade();
+        let panel = self.filters.clone();
+        let open = self.filters_open;
+        let count = self.query.filters.len();
+        let by_agent = self.agent_pills();
+        let focus = self.filter_focus.clone();
+        let set = self.set_line(cx);
+        move |short| {
+            let button = if short {
+                jnana_ui::IconButton::in_bar("table-query-bar-filter", AppIcon::Filter, "Filter rows")
+            } else {
+                jnana_ui::IconButton::labelled("table-query-bar-filter", AppIcon::Filter, "Filter")
+            };
+            let button = button.count(count).pressed(open).track_focus(&focus);
+            // "Filter rows", apart from the panels' filters.
+            let button = match count {
+                0 => button.named("Filter rows"),
+                1 => button.named("Filter rows, 1 condition"),
+                n => button.named(format!("Filter rows, {n} conditions")),
+            };
+            let button = if by_agent { button.tone(Tone::Agent) } else { button };
+            Popover::new("table-filter-popover")
+                .anchor(Anchor::TopRight)
+                .open(open)
+                .on_open_change(move |open, window, cx| {
+                    _ = me.update(cx, |this, cx| {
+                        if *open {
+                            this.open_filters(None, window, cx);
+                        } else {
+                            this.close_filters(cx);
+                            this.filter_focus.focus(window, cx);
+                        }
+                    });
+                })
+                .trigger(button)
+                // Built once a frame: as children, which the popover takes
+                // once (`content` may be run again, and `set` can't be).
+                .child(v_flex().gap_2().children(set).child(panel))
+                .into_any_element()
+        }
+    }
+
+    /// What is set besides the conditions, with Clear all for all of it;
+    /// `None` while nothing is.
+    fn set_line(&mut self, cx: &mut Context<Self>) -> Option<SetLine> {
+        let chips = self.set_chips(cx);
+        if chips.is_empty() && !self.query.is_refined() {
+            return None;
+        }
+        let clear = cx.listener(|this, _, window, cx| {
+            if let Some(grid) = this.grid()
+                && grid.read(cx).delegate().hidden_count() > 0
+            {
+                grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, ResultsGrid::show_all_columns));
+            }
+            this.close_filters(cx);
+            this.filter_focus.focus(window, cx);
+            this.clear_all(window, cx);
+        });
+        Some(chips.into_iter().fold(SetLine::new("table-set", clear), SetLine::chip))
+    }
+
+    /// A chip over the conditions went: a table tab's popover keeps the
+    /// keyboard.
+    fn chip_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table.is_some() && self.filters_open {
+            self.filters.update(cx, |panel, cx| panel.hold_keyboard(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// A query tab's chips: its filters, then what else is set.
     fn chips(&mut self, cx: &mut Context<Self>) -> Vec<Chip> {
-        // Pills an agent set (17l) carry its tint while the bar still shows
-        // its query; the user's own change makes them plain again.
-        let pill_tone = if self.agent_pills() { Tone::Agent } else { Tone::Muted };
+        let pill_tone = self.pill_tone();
         let mut chips = Vec::new();
         for (ix, f) in self.query.filters.iter().enumerate() {
             let kind = f.kind();
@@ -153,6 +233,20 @@ impl ResultsControls {
                 .remove_label(format!("Remove filter on {column}"));
             chips.push(if f.op.takes_value() { chip.value(f.value_label()) } else { chip });
         }
+        chips.extend(self.set_chips(cx));
+        chips
+    }
+
+    /// Chips an agent set (17l) carry its tint while the bar still shows its
+    /// query; the user's own change makes them plain again.
+    fn pill_tone(&self) -> Tone {
+        if self.agent_pills() { Tone::Agent } else { Tone::Muted }
+    }
+
+    /// The sort, the grouping and (in a table tab) the hidden columns.
+    fn set_chips(&mut self, cx: &mut Context<Self>) -> Vec<Chip> {
+        let pill_tone = self.pill_tone();
+        let mut chips = Vec::new();
         if let Some((column, desc)) = self.query.sorts.first().cloned() {
             let sort_column = column.clone();
             chips.push(
@@ -167,6 +261,7 @@ impl ResultsControls {
                     }))
                     .removable(cx.listener(move |this, _, window, cx| {
                         this.query.set_sort(&column, None);
+                        this.chip_gone(window, cx);
                         this.query_changed(window, cx);
                     }))
                     .remove_label("Remove sort"),
@@ -180,6 +275,7 @@ impl ResultsControls {
                     .tone(pill_tone)
                     .removable(cx.listener(|this, _, window, cx| {
                         this.query.group = None;
+                        this.chip_gone(window, cx);
                         this.query_changed(window, cx);
                     }))
                     .remove_label("Stop grouping"),
@@ -191,10 +287,11 @@ impl ResultsControls {
             chips.push(
                 Chip::new("hidden-chip", format!("{hidden} hidden"))
                     .tone(pill_tone)
-                    .removable(cx.listener(|this, _, _, cx| {
+                    .removable(cx.listener(|this, _, window, cx| {
                         if let Some(grid) = this.grid() {
                             grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, ResultsGrid::show_all_columns));
                         }
+                        this.chip_gone(window, cx);
                     }))
                     .remove_label("Show hidden columns"),
             );
@@ -202,7 +299,7 @@ impl ResultsControls {
         chips
     }
 
-    /// "+ Filter" and its popover.
+    /// A query tab's "+ Filter" and its popover.
     fn filter_popover(&self, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity().downgrade();
         let panel = self.filters.clone();
@@ -219,7 +316,7 @@ impl ResultsControls {
                     }
                 });
             })
-            .trigger(jnana_ui::IconButton::labelled("add-filter", AppIcon::Add, "Filter").pressed(open))
+            .trigger(jnana_ui::IconButton::labelled("add-filter", AppIcon::Add, "Filter").named("Filter rows").pressed(open))
             .content(move |_, _, _| panel.clone())
             .into_any_element()
     }
@@ -336,6 +433,15 @@ impl ResultsControls {
             let hint = join(hint, self.committed_words().map(SharedString::from));
             let hint = join(hint, self.saved_words(cx).map(SharedString::from));
             let hint = join(hint, took);
+            // A table tab says what it hides: Filter's popover and a header's
+            // menu show them again.
+            let hidden = self.grid().filter(|_| self.table.is_some()).map_or(0, |g| g.read(cx).delegate().hidden_count());
+            let hidden = match hidden {
+                0 => None,
+                1 => Some(SharedString::from("1 column hidden")),
+                n => Some(SharedString::from(format!("{n} columns hidden"))),
+            };
+            let hint = join(hint, hidden);
             // Edit mode's words come first: they are about the keys in hand.
             // Where the selected cell leads says them with its own.
             let in_hand = self.follow_hint(cx).or_else(|| self.edit_hint(cx));

@@ -560,6 +560,24 @@ fn a_value_of_several_lines_keeps_its_breaks(cx: &mut TestAppContext) {
     assert!(db.statements()[2].contains("'x\ny'"), "{:?}", db.statements());
 }
 
+/// A short value opens all selected: lines pasted or typed over it are one
+/// step, and ⌘Z brings the old text back.
+#[gpui_kit::test]
+fn undo_after_a_break_over_the_selection_brings_the_value_back(cx: &mut TestAppContext) {
+    let (_tab, controls, db, mut vcx) = editing(cx);
+    let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+    let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+    for keys in [paste, "alt-enter"] {
+        open_cell(&controls, &mut vcx, 0, 1);
+        vcx.update(|_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("a\nb".into())));
+        press(&mut vcx, keys);
+        press(&mut vcx, undo);
+        press(&mut vcx, "enter");
+        assert_eq!(open_changes(&controls, &mut vcx), Vec::<String>::new(), "{keys}");
+        assert!(db.statements().is_empty(), "{keys}: {:?}", db.statements());
+    }
+}
+
 #[gpui_kit::test]
 fn the_diff_table_lists_only_what_changed_and_leads_back(cx: &mut TestAppContext) {
     let (tab, controls, _db, mut vcx) = editing(cx);

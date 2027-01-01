@@ -1217,7 +1217,7 @@ impl Render for Explorer {
         let notice = active.filter(|id| self.lost.contains(id)).map(|id| self.render_lost_notice(id, cx));
         let connected = self.filterable(cx);
         // Ids: explorer-name, explorer-filter (the button), explorer-field.
-        let mut bar = PanelBar::new("explorer", "Database", &self.panel_filter).filter_disabled(!connected);
+        let mut bar = PanelBar::new("explorer", "Database", &self.panel_filter).filters("tables").filter_disabled(!connected);
         if active.is_some() {
             bar = bar.action(self.render_group_menu(!connected, cx));
         }

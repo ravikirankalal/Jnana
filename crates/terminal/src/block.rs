@@ -68,11 +68,20 @@ pub struct Line {
     /// Drawn only: not in the block's text (Copy, tee / SPOOL files).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shown_only: bool,
+    /// On the first line of a result with a value too long to draw: what is
+    /// drawn in place of that result's lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Box<Drawn>>,
+    /// The result row this line prints (0-based, in result order), as the
+    /// client printed it; `None` for other lines, and in blocks saved before
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
 }
 
 impl Line {
     pub fn new(kind: LineKind, text: impl Into<String>) -> Self {
-        Self { kind, text: text.into(), link: None, look: Look::Plain, spans: Vec::new(), shown_only: false }
+        Self { kind, text: text.into(), link: None, look: Look::Plain, spans: Vec::new(), shown_only: false, drawn: None, row: None }
     }
 
     pub fn out(text: impl Into<String>) -> Self {
@@ -159,6 +168,8 @@ pub enum SpanKind {
     Other,
 }
 
+mod drawn;
+pub use drawn::{Drawn, Shown, Widest};
 mod shared;
 pub use shared::Shared;
 mod table;
@@ -177,6 +188,13 @@ pub struct Block {
     pub input: String,
     pub mark: Mark,
     pub lines: Shared<Vec<Line>>,
+    /// Every result in `lines` with a value too long to draw carries its cut
+    /// form ([`Line::drawn`]). False in blocks saved before it, and once
+    /// lines of a result were let go: their long lines are cut as text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawn_forms: bool,
+    #[serde(skip)]
+    pub widest_seen: Widest,
     /// The last result, for its grid and Copy result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<Table>,
@@ -476,9 +494,11 @@ impl Block {
     }
 }
 
-/// How a block's result shows. `Grid` (the default, phase 25) and `Table`
-/// are drawn for any block; every other form is drawn from the result's rows
-/// ([`Table`]), so it needs a block that returned rows.
+/// How a block's result shows. `Grid` and `Table` are drawn for any block;
+/// every other form is drawn from the result's rows ([`Table`]), so it needs
+/// a block that returned rows. A new block shows as `Table` ([`Block::new`]);
+/// `Default` is only what a saved block that names no form means: the grid,
+/// which was the default when it was saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowAs {
@@ -486,8 +506,8 @@ pub enum ShowAs {
     /// one without rows keeps its text.
     #[default]
     Grid,
-    /// As the engine's client prints it (the bar's "Raw"). Saved sessions
-    /// from before the grid, where this was the default, read `table`.
+    /// As the engine's client prints it (the bar's "Raw"): how a new block
+    /// shows.
     Table,
     Csv,
     Tsv,
@@ -502,7 +522,7 @@ impl ShowAs {
     /// The order of the Show as bar.
     pub const ALL: [ShowAs; 7] = [ShowAs::Grid, ShowAs::Table, ShowAs::Csv, ShowAs::Tsv, ShowAs::Raw, ShowAs::Json, ShowAs::Summary];
 
-    /// The default, which a saved block leaves out.
+    /// `Grid`, which a saved block leaves out.
     pub fn is_grid(&self) -> bool {
         *self == ShowAs::Grid
     }
@@ -831,6 +851,11 @@ impl Block {
             let text = l.text.trim();
             l.kind != LineKind::Out || l.look == Look::ServerOutput || is_footer(text) || ["INSERT ", "UPDATE ", "DELETE "].iter().any(|tag| text.starts_with(tag))
         });
+        // The rows are gone from a result's cut form too: it goes.
+        for l in self.lines.iter_mut() {
+            l.drawn = None;
+        }
+        self.drawn_forms = false;
         self.lines.insert(0, Line::muted(ROWS_GONE));
     }
 
@@ -843,6 +868,9 @@ impl Block {
             return;
         }
         let cut = self.lines.len() - keep;
+        if self.lines[..cut].iter().any(|l| l.drawn.is_some()) {
+            self.drawn_forms = false;
+        }
         let lines: &mut Vec<Line> = &mut self.lines;
         lines.drain(..cut);
         lines.insert(0, Line::muted(WATCH_CUT));
@@ -855,6 +883,8 @@ impl Block {
             input,
             mark: Mark::Running,
             lines: Default::default(),
+            drawn_forms: true,
+            widest_seen: Default::default(),
             table: None,
             statements: Vec::new(),
             elapsed: Duration::ZERO,
@@ -871,7 +901,7 @@ impl Block {
             highlight: Vec::new(),
             note: None,
             note_by: None,
-            show_as: ShowAs::Grid,
+            show_as: ShowAs::Table,
             affected: Vec::new(),
             name: None,
             db_error: None,
@@ -1070,8 +1100,41 @@ impl Block {
     /// second border), up to the footer or a blank line. Empty when the
     /// block shows no result table.
     pub fn data_rows(&self) -> Vec<usize> {
+        Self::data_rows_in(&self.lines)
+    }
+
+    /// The lines of each of the first result's rows among `lines` (the
+    /// block's or those it shows), in row order: a value of several lines is
+    /// still one row. One row's lines stand next to each other; the tail of a
+    /// result whose first lines were let go (`\watch`) is passed over. Lines
+    /// that name no row at all (a block saved before they did) count a row
+    /// each, as [`Self::data_rows`] finds them.
+    pub fn row_lines_in<L: std::borrow::Borrow<Line>>(lines: &[L]) -> Vec<Vec<usize>> {
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        let mut named = false;
+        for (ix, l) in lines.iter().map(std::borrow::Borrow::borrow).enumerate() {
+            named |= l.row.is_some();
+            match l.row {
+                Some(r) if r == rows.len() => rows.push(vec![ix]),
+                Some(r) if r + 1 == rows.len() && rows[r].last() == Some(&(ix - 1)) => rows[r].push(ix),
+                // No first row yet.
+                Some(_) if rows.is_empty() => {}
+                // The next result's rows.
+                Some(_) => break,
+                None if !rows.is_empty() && l.kind == LineKind::Muted => break,
+                None => {}
+            }
+        }
+        if !named {
+            return Self::data_rows_in(lines).into_iter().map(|ix| vec![ix]).collect();
+        }
+        rows
+    }
+
+    /// [`Self::data_rows`] of `lines`, the block's or those it shows.
+    pub fn data_rows_in<L: std::borrow::Borrow<Line>>(lines: &[L]) -> Vec<usize> {
         let mut borders = 0;
-        let start = self.lines.iter().position(|l| match l.look {
+        let start = lines.iter().position(|l| match l.borrow().look {
             Look::HeaderRule => true,
             Look::Border => {
                 borders += 1;
@@ -1080,8 +1143,9 @@ impl Block {
             _ => false,
         });
         let Some(start) = start else { return Vec::new() };
-        self.lines
+        lines
             .iter()
+            .map(std::borrow::Borrow::borrow)
             .enumerate()
             .skip(start + 1)
             .take_while(|(_, l)| l.kind == LineKind::Out && !l.text.trim().is_empty() && !is_footer(&l.text))

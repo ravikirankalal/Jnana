@@ -148,7 +148,7 @@ fn a_transaction_s_blocks_keep_how_it_ended() {
 #[test]
 fn data_rows_skip_headings_rules_and_footer() {
     let mut b = Block::new(1, "shop=>".into(), "SELECT".into());
-    let out = |t: &str| Line { kind: LineKind::Out, text: t.into(), link: None, look: Look::Plain, spans: vec![], shown_only: false };
+    let out = |t: &str| Line { kind: LineKind::Out, text: t.into(), link: None, look: Look::Plain, spans: vec![], shown_only: false, drawn: None, row: None };
     b.lines = vec![out(" a | b"), Line { look: Look::HeaderRule, ..out("---+---") }, out(" 1 | x"), out(" 2 | y"), out("(2 rows)")].into();
     assert_eq!(b.data_rows(), vec![2, 3]);
     let border = |t: &str| Line { look: Look::Border, ..out(t) };
@@ -503,6 +503,34 @@ fn forms_of_a_result() {
     assert_eq!((s[0].distinct, s[0].nulls), (2, 0));
     assert_eq!((s[1].distinct, s[1].nulls), (1, 2));
     assert_eq!(ShowAs::parse("json"), Some(ShowAs::Json));
+}
+
+/// A new block is Raw and is saved saying so; a saved block that names no
+/// form is from when the grid was the default, and stays a grid.
+#[test]
+fn a_new_block_is_raw_and_a_saved_one_without_a_form_stays_a_grid() {
+    let block = Block::new(1, "shop=#".into(), "select 1;".into());
+    assert_eq!(block.show_as, ShowAs::Table);
+    let mut saved = serde_json::to_value(&block).unwrap();
+    assert_eq!(saved["show_as"], "table");
+    saved.as_object_mut().unwrap().remove("show_as");
+    let old: Block = serde_json::from_value(saved).unwrap();
+    assert_eq!(old.show_as, ShowAs::Grid);
+}
+
+/// A block saved as text alone has its long lines cut where they are, and
+/// no line left out.
+#[test]
+fn a_saved_text_only_block_cuts_long_lines_and_drops_none() {
+    let mut block = Block::new(1, "shop=#".into(), "select 1;".into());
+    block.drawn_forms = false;
+    let mut lines = vec![Line::out("| a note")];
+    lines.extend((0..9).map(|_| Line::out("x".repeat(1 << 16))));
+    block.lines = lines.into();
+    let shown = block.shown_lines(PAGE_LINES);
+    assert_eq!((shown.lines.len(), shown.total, shown.cut), (10, 10, true));
+    assert!(shown.lines.iter().all(|l| l.text.chars().count() <= 4_001));
+    assert!(block.output_text().len() > 9 << 16, "every character kept");
 }
 
 fn ms(n: u64) -> Duration {

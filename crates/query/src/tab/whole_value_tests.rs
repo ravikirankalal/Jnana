@@ -1,0 +1,417 @@
+//! Headless tests of the panel with a cell's whole value (board
+//! `whole-value`): opening and closing it, following the cell, reading, and
+//! typing a long value there.
+//!
+//! Not here: typing into a cell itself (`long_cell_tests`, `edit_tests`), the
+//! panel's and the value's look (`jnana_ui::system`).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui_kit::component::table::TableState;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use jnana_db::Engine;
+
+use super::{QueryTab, TableTarget};
+use crate::table_query::{ResultsControls, StandInEdits};
+use super::long_cell_tests::{changes, draw, editing, key, open, type_in};
+use super::test_support::rows;
+use super::ui_tests::setup;
+use crate::grid::ResultsGrid;
+
+const DETAILS: &str = r#"{"gift":true,"notes":["ring twice"],"weight":12.50}"#;
+
+/// A result with a long note, JSON and a NULL, its first cell chosen and the
+/// keyboard in the rows. Columns after the row numbers: id, note, details.
+fn reading(cx: &mut TestAppContext) -> (Entity<QueryTab>, Entity<TableState<ResultsGrid>>, &mut VisualTestContext) {
+    setup(cx);
+    let sql = "SELECT id, note, details FROM t";
+    let (tab, cx) = cx.add_window_view(|window, cx| QueryTab::new(None, sql.into(), false, window, cx));
+    let long = "leave it at the side door ".repeat(20);
+    let events = rows(
+        0,
+        sql,
+        &[("id", "int4"), ("note", "text"), ("details", "json")],
+        &[&[Some("1"), Some(long.trim_end()), Some(DETAILS)], &[Some("2"), None, Some("{}")]],
+        false,
+    );
+    tab.update_in(cx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+    cx.run_until_parked();
+    let table = tab.read_with(cx, |t, _| t.selected_table().expect("the grid"));
+    choose(&table, cx, 0, 2);
+    (tab, table, cx)
+}
+
+fn choose(table: &Entity<TableState<ResultsGrid>>, vcx: &mut VisualTestContext, row: usize, col: usize) {
+    table.update_in(vcx, |t, window, cx| {
+        t.set_selected_cell(row, col, cx);
+        t.focus_handle(cx).focus(window, cx);
+    });
+    draw(vcx);
+}
+
+/// The words beside the column's name, or `None` with no panel.
+fn context(vcx: &mut VisualTestContext) -> Option<String> {
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find("whole-value-context").and_then(|e| e.label().or_else(|| e.value()).map(str::to_string))
+    })
+}
+
+/// The text the panel's reading field holds.
+fn read(table: &Entity<TableState<ResultsGrid>>, vcx: &mut VisualTestContext) -> String {
+    table.update_in(vcx, |t, window, cx| {
+        ResultsGrid::whole_view(t, window, cx).map(|view| view.area.read(cx).value().to_string()).unwrap_or_default()
+    })
+}
+
+fn click(vcx: &mut VisualTestContext, id: &'static str) {
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    });
+    draw(vcx);
+}
+
+#[gpui_kit::test]
+fn shift_enter_opens_the_panel_which_follows_the_cell_and_closes_it(cx: &mut TestAppContext) {
+    let (_tab, table, vcx) = reading(cx);
+    assert_eq!(context(vcx), None);
+    key(vcx, "shift-enter");
+    assert_eq!(context(vcx).as_deref(), Some("text · 519 characters"));
+    key(vcx, "down");
+    assert_eq!(context(vcx).as_deref(), Some("text · NULL"));
+    choose(&table, vcx, 1, 3);
+    assert_eq!(context(vcx).as_deref(), Some("json · 2 characters"));
+    key(vcx, "shift-enter");
+    assert_eq!(context(vcx), None);
+}
+
+#[gpui_kit::test]
+fn laid_out_json_only_adds_whitespace_and_copy_gives_the_value(cx: &mut TestAppContext) {
+    let (_tab, table, vcx) = reading(cx);
+    choose(&table, vcx, 0, 3);
+    key(vcx, "shift-enter");
+    assert_eq!(read(&table, vcx), DETAILS);
+    click(vcx, "whole-value-lay-out");
+    let laid = read(&table, vcx);
+    assert!(laid.contains("\n  \"gift\": true,\n"), "{laid}");
+    assert!(laid.contains("\"ring twice\"") && laid.contains("12.50"), "{laid}");
+    assert_eq!(laid.replace(char::is_whitespace, ""), DETAILS.replace(char::is_whitespace, ""));
+    click(vcx, "whole-value-copy");
+    let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(DETAILS));
+}
+
+/// The cut cell chosen offers the rest by a button at its end, and the ×
+/// closes the panel.
+#[gpui_kit::test]
+fn a_cut_cell_offers_the_whole_value(cx: &mut TestAppContext) {
+    let (_tab, table, vcx) = reading(cx);
+    // Data row 0, data column 1.
+    click(vcx, "whole-0-1");
+    assert_eq!(context(vcx).as_deref(), Some("text · 519 characters"));
+    click(vcx, "whole-value-close");
+    assert_eq!(context(vcx), None);
+    let in_rows = vcx.update(|window, cx| table.read(cx).focus_handle(cx).is_focused(window));
+    assert!(in_rows, "the keyboard is back in the rows");
+}
+
+#[gpui_kit::test]
+fn a_long_value_is_typed_in_the_panel_and_closing_keeps_it(cx: &mut TestAppContext) {
+    let (table, controls, mut vcx) = editing(cx);
+    open(&controls, &mut vcx, 0, 3);
+    assert!(context(&mut vcx).is_some_and(|c| c.ends_with("300 characters")), "the panel, not the cell");
+    type_in(&mut vcx, "z");
+    assert!(context(&mut vcx).is_some_and(|c| c.ends_with("301 characters")));
+    click(&mut vcx, "whole-value-close");
+    assert_eq!(context(&mut vcx), None);
+    assert!(!table.read_with(&vcx, |t, _| t.delegate().is_typing()));
+    assert_eq!(changes(&controls, &mut vcx), [format!("0 name={}z", "a".repeat(300))]);
+}
+
+#[gpui_kit::test]
+fn escape_in_the_panel_takes_the_typing_back_and_another_cell_keeps_it(cx: &mut TestAppContext) {
+    let (table, controls, mut vcx) = editing(cx);
+    // Chosen, as a double click would: the panel reads it after Esc.
+    choose(&table, &mut vcx, 0, 3);
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "z");
+    key(&mut vcx, "escape");
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+    assert!(context(&mut vcx).is_some(), "still open, now read");
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "y");
+    table.update(&mut vcx, |t, cx| t.set_selected_cell(2, 3, cx));
+    draw(&mut vcx);
+    assert_eq!(changes(&controls, &mut vcx), [format!("0 name={}y", "a".repeat(300))]);
+}
+
+/// A table tab in edit mode (`read_only`: a read-only connection, not
+/// edited), its rows "1, `note`" and "2, two". Table columns after the row
+/// numbers (and the ticks): id, note.
+fn table_tab(cx: &mut TestAppContext, note: String, read_only: bool) -> (Entity<QueryTab>, Entity<ResultsControls>, VisualTestContext) {
+    table_tab_moving(cx, Rc::new(RefCell::new(note)), read_only, Default::default())
+}
+
+/// [`table_tab`] over a server whose rows the test changes: `note` is read
+/// at each run of the table query, and once `moved` is set "2, two" is found
+/// under the key 7.
+fn table_tab_moving(
+    cx: &mut TestAppContext,
+    note: Rc<RefCell<String>>,
+    read_only: bool,
+    moved: Rc<Cell<bool>>,
+) -> (Entity<QueryTab>, Entity<ResultsControls>, VisualTestContext) {
+    setup(cx);
+    let mut profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    profile.read_only = read_only;
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
+                    tab.simulate(std::rc::Rc::new(move |script: &str, _, _| {
+                        let second = if moved.get() { "7" } else { "2" };
+                        let note = note.borrow();
+                        let data: &[&[Option<&str>]] = &[&[Some("1"), Some(note.as_str())], &[Some(second), Some("two")]];
+                        Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("note", "text")], data, false)))
+                    }));
+                    tab
+                })
+            })
+        })
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_resize(size(px(900.), px(600.)));
+    vcx.run_until_parked();
+    let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+    if !read_only {
+        controls.update_in(&mut vcx, |c, window, cx| {
+            c.set_edit_stand_in_for_test(&StandInEdits::default());
+            c.edit_for_test(vec!["id".into()], window, cx);
+        });
+    }
+    draw(&mut vcx);
+    (tab, controls, vcx)
+}
+
+fn grid(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> Entity<TableState<ResultsGrid>> {
+    tab.read_with(vcx, |t, _| t.selected_table().expect("the grid"))
+}
+
+fn run_again(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) {
+    tab.update_in(vcx, |t, window, cx| t.run_table_query(window, cx));
+    draw(vcx);
+}
+
+#[gpui_kit::test]
+fn copy_while_typing_gives_what_is_typed(cx: &mut TestAppContext) {
+    let (_table, controls, mut vcx) = editing(cx);
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "z");
+    click(&mut vcx, "whole-value-copy");
+    let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied, Some(format!("{}z", "a".repeat(300))));
+}
+
+/// A value over 262,144 characters opens for typing only when asked, so no
+/// typed letter replaces it; typed into then, its end is kept.
+#[gpui_kit::test]
+fn a_very_long_value_is_typed_into_only_when_asked_and_keeps_its_end(cx: &mut TestAppContext) {
+    let long = format!("{}END", "a".repeat(262_144));
+    let (tab, controls, mut vcx) = table_tab(cx, long.clone(), false);
+    let table = grid(&tab, &mut vcx);
+    open(&controls, &mut vcx, 0, 3);
+    assert!(!table.read_with(&vcx, |t, _| t.delegate().is_typing()));
+    assert!(context(&mut vcx).is_some_and(|c| c.ends_with("bytes")), "the panel reads it");
+    choose(&table, &mut vcx, 0, 3);
+    key(&mut vcx, "q");
+    assert!(!table.read_with(&vcx, |t, _| t.delegate().is_typing()), "a letter opens nothing");
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+    click(&mut vcx, "whole-value-value-offer-1");
+    assert!(table.read_with(&vcx, |t, _| t.delegate().is_typing()), "Edit all of it");
+    type_in(&mut vcx, "z");
+    click(&mut vcx, "whole-value-close");
+    assert_eq!(changes(&controls, &mut vcx), [format!("0 note={long}z")]);
+}
+
+#[gpui_kit::test]
+fn breaks_tabs_and_trailing_blanks_left_alone_make_no_change(cx: &mut TestAppContext) {
+    let (_tab, controls, mut vcx) = table_tab(cx, "a\r\nb\tc  \n  ".into(), false);
+    open(&controls, &mut vcx, 0, 3);
+    click(&mut vcx, "whole-value-close");
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn a_rerun_while_typing_keeps_the_text_and_the_panel_on_its_row(cx: &mut TestAppContext) {
+    let note = "n".repeat(100);
+    let server = Rc::new(RefCell::new(note.clone()));
+    let (tab, controls, mut vcx) = table_tab_moving(cx, server.clone(), false, Default::default());
+    choose(&grid(&tab, &mut vcx), &mut vcx, 0, 3);
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "z");
+    // The change runs when the typing is kept: the rows read again, in its
+    // transaction, hold it.
+    *server.borrow_mut() = format!("{note}z");
+    run_again(&tab, &mut vcx);
+    assert_eq!(changes(&controls, &mut vcx), [format!("0 note={note}z")]);
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 101 characters"));
+}
+
+#[gpui_kit::test]
+fn commit_while_typing_keeps_the_text_and_the_panel(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    choose(&grid(&tab, &mut vcx), &mut vcx, 0, 3);
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "z");
+    click(&mut vcx, "edit-commit");
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new(), "committed");
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 101 characters"));
+}
+
+/// ⌘Z in the panel: while typing it undoes the typing; once the value is
+/// kept it is the cell's own, from the rows or from the value read.
+#[gpui_kit::test]
+fn undo_in_the_panel_undoes_typing_and_then_the_change(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+    choose(&table, &mut vcx, 0, 3);
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "z");
+    key(&mut vcx, undo);
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 100 characters"), "the typing");
+    // With nothing typed left, ⌘Z never takes the value itself away.
+    key(&mut vcx, undo);
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 100 characters"));
+    assert!(table.read_with(&vcx, |t, _| t.delegate().is_typing()), "still typed into");
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+    for from_the_value in [false, true] {
+        open(&controls, &mut vcx, 0, 3);
+        type_in(&mut vcx, "y");
+        // Another cell keeps it; back on the first, in the rows.
+        choose(&table, &mut vcx, 1, 3);
+        choose(&table, &mut vcx, 0, 3);
+        assert_eq!(changes(&controls, &mut vcx).len(), 1, "kept");
+        if from_the_value {
+            table.update_in(&mut vcx, |t, window, cx| {
+                let area = ResultsGrid::whole_view(t, window, cx).expect("open").area;
+                area.update(cx, |area, cx| area.focus(window, cx));
+            });
+            draw(&mut vcx);
+        }
+        key(&mut vcx, undo);
+        assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new(), "from the value: {from_the_value}");
+    }
+}
+
+/// A table tab answers the key too, edited or not.
+#[gpui_kit::test]
+fn shift_enter_opens_and_closes_the_panel_in_a_table_tab(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), true);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 2);
+    key(&mut vcx, "shift-enter");
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 100 characters"));
+    key(&mut vcx, "shift-enter");
+    assert_eq!(context(&mut vcx), None);
+}
+
+#[gpui_kit::test]
+fn the_panel_stays_over_a_rerun_on_the_same_row(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    key(&mut vcx, "shift-enter");
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 3 characters"));
+    run_again(&tab, &mut vcx);
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 3 characters"));
+    let table = grid(&tab, &mut vcx);
+    assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), Some((1, 3)));
+}
+
+#[gpui_kit::test]
+fn a_read_only_table_says_so_under_the_value(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), true);
+    let table = grid(&tab, &mut vcx);
+    // No ticks without edit mode: note is table column 2.
+    choose(&table, &mut vcx, 0, 2);
+    key(&mut vcx, "shift-enter");
+    let note = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let said = window.find("whole-value-value-note");
+        said.label().or_else(|| said.value()).unwrap_or_default().to_string()
+    });
+    assert!(note.contains("read-only"), "{note}");
+}
+
+/// The row chosen is gone from the new result (its key is another now): the
+/// panel stays and no other row is taken for it.
+#[gpui_kit::test]
+fn a_rerun_without_the_row_chooses_nothing(cx: &mut TestAppContext) {
+    let moved = Rc::new(Cell::new(false));
+    let (tab, _controls, mut vcx) = table_tab_moving(cx, Rc::new(RefCell::new("n".repeat(100))), false, moved.clone());
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    key(&mut vcx, "shift-enter");
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 3 characters"));
+    moved.set(true);
+    run_again(&tab, &mut vcx);
+    let table = grid(&tab, &mut vcx);
+    assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), None);
+    assert!(table.read_with(&vcx, |t, _| t.delegate().whole_open()), "still open");
+    assert_eq!(read(&table, &mut vcx), "");
+}
+
+#[gpui_kit::test]
+fn all_of_a_cut_value_selected_and_copied_is_the_whole_value(cx: &mut TestAppContext) {
+    let long = format!("{}END", "a".repeat(262_144));
+    let (tab, _controls, mut vcx) = table_tab(cx, long.clone(), true);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 2);
+    key(&mut vcx, "shift-enter");
+    assert!(!read(&table, &mut vcx).ends_with("END"), "only its start is shown");
+    // ↵ puts the keyboard into the value.
+    key(&mut vcx, "enter");
+    let secondary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    key(&mut vcx, &format!("{secondary}-a"));
+    key(&mut vcx, &format!("{secondary}-c"));
+    let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied, Some(long));
+}
+
+/// A double click on a pinned column leaves the others scrolled where they
+/// are.
+#[gpui_kit::test]
+fn a_double_click_on_a_pinned_column_keeps_the_others_in_place(cx: &mut TestAppContext) {
+    let (table, controls, mut vcx) = editing(cx);
+    draw(&mut vcx);
+    // `qty`, the third column of the result.
+    table.update(&mut vcx, |t, cx| ResultsGrid::change_pins(t, cx, |g| g.toggle_pin(2)));
+    draw(&mut vcx);
+    table.update(&mut vcx, |t, cx| t.scroll_to_col(5, cx));
+    draw(&mut vcx);
+    let offset = |vcx: &mut VisualTestContext| table.read_with(vcx, |t, _| t.horizontal_scroll_handle.offset().x);
+    let before = offset(&mut vcx);
+    assert!(before < px(0.), "scrolled: {before:?}");
+    // Pinned, it is the first after the row numbers and ticks.
+    open(&controls, &mut vcx, 2, 2);
+    assert!(table.read_with(&vcx, |t, _| t.delegate().is_typing()));
+    assert_eq!(offset(&mut vcx), before);
+}
+
+/// A value typed in the panel doesn't close when its row scrolls away.
+#[gpui_kit::test]
+fn scrolling_leaves_the_panel_typing(cx: &mut TestAppContext) {
+    let (table, controls, mut vcx) = editing(cx);
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "z");
+    table.update(&mut vcx, |t, cx| t.scroll_to_row(50, cx));
+    draw(&mut vcx);
+    assert!(table.read_with(&vcx, |t, _| t.delegate().is_typing()));
+}

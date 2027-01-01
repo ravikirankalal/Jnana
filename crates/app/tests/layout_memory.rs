@@ -35,6 +35,32 @@ fn the_fold_of_all_columns_is_restored(first: &mut TestAppContext, second: &mut 
     assert!(second.update(|cx| PaneLayout::global(cx).is_all_columns_folded()));
 }
 
+/// The Agent icon is in the rail with no agent and no connection: it opens the
+/// empty state, which says how to connect one, a second click closes the
+/// panel, and the choice comes back after a restart.
+#[gpui_kit::test]
+fn the_agent_page_opens_with_no_agent_and_no_connection(first: &mut TestAppContext, second: &mut TestAppContext) {
+    use jnana::workspace::SidebarView;
+    let _layout = own_layout();
+    let ui = boot_bare(first, true);
+    let on = |ui: &Ui, cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible()));
+    ui.look(first, |w, _| assert!(shown(w, "rail-agent"), "there with no agent"));
+    ui.click(first, "rail-agent");
+    assert_eq!(on(&ui, first), (SidebarView::Agent, true));
+    ui.look(first, |w, _| {
+        assert!(w.try_find("agent-page").is_some() && w.try_find("agent-connect").is_some(), "the empty state, and the way to Preferences");
+    });
+    ui.click(first, "rail-agent");
+    assert!(!on(&ui, first).1, "a second click closes the panel");
+    ui.click(first, "rail-agent");
+
+    let next = boot_bare(second, false);
+    assert_eq!(on(&next, second), (SidebarView::Agent, true), "the choice comes back");
+    next.look(second, |w, _| assert!(w.try_find("agent-empty").is_some() || w.try_find("agent-connect").is_some()));
+    next.click(second, "rail-connections");
+    second.update(|cx| assert!(!jnana_ui::PaneLayout::global(cx).is_agent_page(), "Connections was the last choice"));
+}
+
 /// Left with no connection open, Jnana starts on Connections even when the
 /// sidebar was hidden.
 #[gpui_kit::test]
@@ -70,7 +96,7 @@ fn dock_side_and_inspector_are_restored_by_a_new_workspace(first: &mut TestAppCo
     assert_eq!(second.update(|cx| PaneLayout::global(cx).output_dock()), OutputDock::Right);
     assert!(next.workspace.read_with(second, |ws, _| ws.is_inspector_visible()));
     next.look(second, |w, _| {
-        assert!(shown(w, "inspector-close"), "the inspector is open again");
+        assert!(shown(w, "inspector"), "the inspector is open again");
         let right = w.find("panel-options").bounds();
         assert!(right.top() < bottom.top(), "the output panel is beside the editor again: {right:?} vs {bottom:?}");
     });
@@ -78,7 +104,7 @@ fn dock_side_and_inspector_are_restored_by_a_new_workspace(first: &mut TestAppCo
     // Negative: putting it back is saved too.
     next.click(second, "panel-options");
     next.click_label(second, "Bottom");
-    next.click(second, "inspector-close");
+    next.press(second, "secondary-i");
     let saved = std::fs::read_to_string(config_dir().join("layout.json")).expect("the layout is saved");
     assert!(saved.contains("\"output_dock\": \"bottom\"") && saved.contains("\"inspector_visible\": false"), "{saved}");
 }

@@ -39,7 +39,7 @@ use gpui_kit::{
 };
 use jnana_terminal::block::TxnSeg;
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::{Accent, AgentLine, AppIcon, EmptyState, EntryKind, LineWho, MarkKind, RailPart, RailTone, StateMark, divider};
+use jnana_ui::{Accent, AgentLine, AppIcon, AppPrefs, EmptyState, EntryKind, LineWho, MarkKind, RailPart, RailTone, StateMark, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -52,6 +52,19 @@ use crate::agent_steps::{AgentSteps, Entry};
 pub(crate) fn agent_page_here(connection: Uuid, cx: &App) -> bool {
     // Board AG: once an agent has connected this run, on every connection.
     crate::agents::ever_connected(cx) || crate::agents::any_connected(cx) || agent_worked_here(connection, cx)
+}
+
+/// Before any agent connected: how to connect one (Preferences › Agents, off
+/// until the user turns it on), and what will show here.
+fn no_agent_yet(on: &str, cx: &App) -> EmptyState {
+    let connect = if AppPrefs::global(cx).prefs().agents.enabled {
+        "To connect one, run the command under Add to Claude Code in Preferences › Agents."
+    } else {
+        "To connect one, turn on Let agents connect in Preferences › Agents, then run the command under Add to Claude Code there."
+    };
+    EmptyState::new("agent-empty", AppIcon::Agent, "No agent has connected yet")
+        .description(format!("{connect} What an agent does on {on} shows here, one line per step."))
+        .action("agent-connect", "Agent preferences", |_, window, cx| crate::preferences::open_agent_preferences(window, cx))
 }
 
 /// An agent worked on `connection` this run: the Agent page is shown there
@@ -327,32 +340,34 @@ impl Workspace {
         self.show_agent_step(connection, step, window, cx);
     }
 
-    /// Whether "Show agent activity" has a page to show: an agent is
-    /// connected, or worked on the connection in front this run (the
-    /// palette offers the command only then).
+    /// Whether "Show agent activity" has a page to show: always, its empty
+    /// state when no agent has connected or no connection is open.
     pub fn agent_activity_available(&self, _cx: &App) -> bool {
-        // Board AG (AGL10): it always opens the panel, its empty state when
-        // no agent has connected yet.
-        self.conns.active_id().is_some()
+        true
     }
 
-    /// Whether the Agent panel (and the rail's icon) is there on the
-    /// connection in front: an agent connected this run or worked here, or
-    /// ⌘⇧A opened its empty state (AGL5).
-    pub(super) fn agent_panel_here(&self, cx: &App) -> bool {
-        self.conns.active_id().is_some_and(|c| agent_page_here(c, cx) || (self.agent_forced && self.sidebar_view == SidebarView::Agent))
+    /// The Agent page with no connection open: how to connect an agent, or
+    /// where its steps will show.
+    pub(super) fn render_agent_page_unconnected(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (bg, fg) = (theme.sidebar, theme.sidebar_foreground);
+        let empty = if crate::agents::ever_connected(cx) || crate::agents::any_connected(cx) {
+            EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description("Open a connection to see what an agent does on it.")
+        } else {
+            no_agent_yet("a connection", cx)
+        };
+        v_flex().id("agent-page").size_full().min_w_0().bg(bg).text_color(fg).child(empty).test_support().into_any_element()
     }
 
     /// ⌘⇧A, the palette's Show agent activity (EP1): the panel, its list
     /// focused for ↑↓ ↵ Esc; the step waiting for the user selected when
     /// one waits.
     pub(super) fn open_agent_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.conns.active_id() else { return };
-        // AGL5: before any agent connected, its empty state, never nothing.
-        let forced = !agent_page_here(connection, cx);
+        // AGL5: before any agent connected, and with no connection, its
+        // empty state, never nothing.
+        let Some(connection) = self.conns.active_id() else { return self.show_sidebar_view(SidebarView::Agent, cx) };
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
-        self.agent_forced = forced;
         if let Some(ix) = self.agent_waiting_entry(connection, cx) {
             self.show_every_agent_step(window, cx);
             self.select_agent_entry(connection, ix, cx);
@@ -886,9 +901,7 @@ impl Workspace {
             // Board AG: before any agent connected (AGL5); with an agent
             // connected elsewhere, where its steps are (AGL8).
             Some(match crate::agents::connected_elsewhere(connection, cx) {
-                _ if !crate::agents::ever_connected(cx) && !crate::agents::any_connected(cx) => {
-                    EmptyState::new("agent-empty", AppIcon::Agent, "No agent has connected yet").description(format!("What an agent does on {name} shows here, one line per step."))
-                }
+                _ if !crate::agents::ever_connected(cx) && !crate::agents::any_connected(cx) => no_agent_yet(&name, cx),
                 Some((agent, on)) if lines.is_empty() && !on.is_empty() => {
                     let on = super::agent_status_ui::connections_words(&on, cx).0;
                     EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("An agent’s steps on {name} show here. {agent}’s steps are on {on}."))

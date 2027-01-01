@@ -84,7 +84,7 @@ Wherever a `query` argument is optional, the query tab in front is used; it take
 |---|---|---|---|
 | `explorer_read` | connection?, schema?, limit? (per schema, default 200) | Reads the catalog and the tree | Catalog state, refreshing, selected and revealed table, each schema with its object count and objects (name, kind, rows, bytes), the tree's drawn rows (label, expanded, selected) and the filter text |
 | `explorer_open` | connection?, table (`schema.name` or a name), schema? | Opens or brings forward the table's tab, as a double click in the tree does | Tab id, title, whether it is new |
-| `inspector_read` | — | Reads the inspector | Visible, object, from_tab, the tab open, why details can't be read, and the details read so far (parts_read, columns, indexes, constraints, ddl, estimates) |
+| `inspector_read` | — | Reads the inspector | Visible, object, the tab open, why details can't be read, and the details read so far (parts_read, columns, indexes, constraints, ddl, estimates) |
 | `edit_schema` | action, column?, columns?, name?, type?, nullable?, kind?, condition? | Acts on the Edit schema tab in front as its sheets do: `read`, `add_column` (name, type), `change_column` (column; name, type, nullable), `drop_column`, `add_key` (kind primary/unique/index/check), `add_index`, `drop_key` (name), `discard`, `apply` (the ⌘↵ key: the first shows "What runs", the next sends; a question it asks stays for the user) | Title, changes, statements, script, question, blocked, applying, said, reviewed |
 
 ### Palette

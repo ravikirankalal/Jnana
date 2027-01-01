@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Engine, Outcome, StatementResult};
+use crate::{Engine, Outcome, ResultSet, StatementResult};
 
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
 pub use run::{AfterLoad, Copied, after_failed_load, copy_in, copy_out, describe, server_output};
@@ -50,7 +50,7 @@ pub use ora::sqlplus_command;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
-pub use lines::{CellKind, CellSpan, FormattedLine, LineRole};
+pub use lines::{CellKind, CellSpan, DRAWN_CHARS, DRAWN_LINES, FormattedLine, LineRole, drawn_value};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -706,11 +706,16 @@ impl Console {
     /// (headings, rules, NULLs, values by their column's kind), for the
     /// terminal's colours.
     pub fn format_lines(&self, result: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
+        self.lines_by(self.formatter(), result, expanded)
+    }
+
+    /// [`Self::format_lines`] printed by `formatter`.
+    fn lines_by(&self, formatter: Formatter, result: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
         let failed = matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_));
         let out = if self.exit_notice && !failed && scan::squash_upper(&result.sql) == "ROLLBACK" {
             lines::text_lines(EXIT_ROLLED_BACK, LineRole::Other)
         } else {
-            self.formatter().format_lines(result, expanded)
+            formatter.format_lines(result, expanded)
         };
         // Decision 14: substitution's "Ran as" line instead of VERIFY.
         match &self.shown_ran_as {
@@ -724,6 +729,52 @@ impl Console {
             }
             _ => out,
         }
+    }
+
+    /// [`Self::format_lines`] as a block draws it, when a value of the rows
+    /// is not drawn as it is: the client's own print of the values through
+    /// [`drawn_value`], so widths, headings and rules are those of what is
+    /// drawn, and every row is there.
+    /// With it, the first line that holds a cut value. The shape (`\x`, `\G`)
+    /// is the one the whole values get. `None` too when no value is cut, tabs
+    /// or not: a tab is swapped where its line is drawn.
+    pub fn format_drawn(&self, result: &StatementResult, expanded: bool) -> Option<(Vec<FormattedLine>, usize)> {
+        /// Marks a cut end until the lines are made, as wide as the "…" it
+        /// stands for and as many bytes, so no "…" of the value is taken
+        /// for one.
+        const CUT: char = '\u{E000}';
+        let Outcome::Rows(rows) = &result.outcome else { return None };
+        if !rows.cells.iter().flatten().any(|v| lines::cut_value(v, CUT).1) {
+            return None;
+        }
+        let vertical = self.formatter().prints_vertical(rows, expanded);
+        let cells = rows.cells.iter().map(|v| v.as_deref().map(|v| Box::from(lines::cut_value(v, CUT).0.replace('\t', "→").as_str()))).collect();
+        let short = StatementResult {
+            sql: result.sql.clone(),
+            outcome: Outcome::Rows(ResultSet { columns: rows.columns.clone(), cells, truncated: rows.truncated }),
+            elapsed: result.elapsed,
+            error_kind: result.error_kind,
+            note: result.note.clone(),
+            kind: result.kind,
+            warnings: result.warnings,
+            sent: result.sent.clone(),
+        };
+        let mut first = None;
+        // The shape is settled above: nothing chooses it again from the cut
+        // widths, which a "…" can make one column wider.
+        let mut formatter = self.formatter();
+        if formatter.settings.expanded == Expanded::Auto {
+            formatter.settings.expanded = Expanded::Off;
+        }
+        formatter.settings.auto_vertical = false;
+        let mut printed = self.lines_by(formatter, &short, vertical);
+        for (ix, line) in printed.iter_mut().enumerate() {
+            if line.text.contains(CUT) {
+                line.text = line.text.replace(CUT, "…");
+                first.get_or_insert(ix);
+            }
+        }
+        Some((printed, first.unwrap_or(0)))
     }
 
     /// The line a finished data load prints: psql `COPY 3`, mysql `Query

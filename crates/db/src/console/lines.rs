@@ -2,9 +2,34 @@
 //! the terminal can colour values by type ([`super::Console::format_lines`]).
 //! The lines' text joined with `\n` is exactly [`super::Console::format`].
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::ValueKind;
+
+/// The most of one value a block draws, in characters and in lines.
+pub const DRAWN_CHARS: usize = 500;
+pub const DRAWN_LINES: usize = 5;
+
+/// `value` as a Terminal block and a tab's Activity draw it: cut to
+/// [`DRAWN_CHARS`] and [`DRAWN_LINES`] with "…", and a tab as "→", one column
+/// wide, as the client counted it; whether it was cut. The value itself is
+/// what is kept and exported, and what CSV copies (TSV blanks its breaks).
+pub fn drawn_value(value: &str) -> (Cow<'_, str>, bool) {
+    let (shown, cut) = cut_value(value, '…');
+    let shown = if shown.contains('\t') { Cow::Owned(shown.replace('\t', "→")) } else { shown };
+    (shown, cut)
+}
+
+/// `value` cut as [`drawn_value`] cuts it, ending in `mark`; whether it was.
+pub(super) fn cut_value(value: &str, mark: char) -> (Cow<'_, str>, bool) {
+    let long = value.char_indices().nth(DRAWN_CHARS).map(|(at, _)| at);
+    let tall = value.match_indices('\n').nth(DRAWN_LINES - 1).map(|(at, _)| at);
+    match long.into_iter().chain(tall).min() {
+        Some(at) => (Cow::Owned(format!("{}{mark}", &value[..at])), true),
+        None => (Cow::Borrowed(value), false),
+    }
+}
 
 /// One line of a formatted result, with what each part of it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +39,9 @@ pub struct FormattedLine {
     /// Byte ranges into `text`, sorted, not overlapping. Text not covered
     /// is plain (spaces, padding).
     pub spans: Vec<CellSpan>,
+    /// The result row (0-based, in result order) this line prints, whole or
+    /// in part; `None` for headings, rules, footers and CSV.
+    pub row: Option<usize>,
 }
 
 /// A part of a [`FormattedLine`].
@@ -60,12 +88,18 @@ pub enum CellKind {
 
 impl FormattedLine {
     pub(crate) fn new(role: LineRole) -> Self {
-        Self { text: String::new(), role, spans: Vec::new() }
+        Self { text: String::new(), role, spans: Vec::new(), row: None }
     }
 
     /// A line with no spans.
     pub(crate) fn plain(role: LineRole, text: impl Into<String>) -> Self {
-        Self { text: text.into(), role, spans: Vec::new() }
+        Self { text: text.into(), role, spans: Vec::new(), row: None }
+    }
+
+    /// Of row `row` of the result.
+    pub(crate) fn of_row(mut self, row: usize) -> Self {
+        self.row = Some(row);
+        self
     }
 
     /// A rule line: every run of non-space characters is a [`CellKind::Rule`].
@@ -143,7 +177,7 @@ impl FormattedLine {
                     (a < b).then(|| CellSpan { range: a - start..b - start, kind: s.kind })
                 })
                 .collect();
-            out.push(FormattedLine { text: piece.to_string(), role: self.role, spans });
+            out.push(FormattedLine { text: piece.to_string(), role: self.role, spans, row: self.row });
             start = end + 1;
         }
         out

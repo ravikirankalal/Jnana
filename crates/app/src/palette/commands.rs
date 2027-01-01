@@ -9,7 +9,7 @@ use jnana_ui::actions::{
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenAsQuery, OpenPreferences,
     OpenScriptFile, OpenStatements, PrevConnectionTab, PrevQueryTab, RefreshSidebar, RenameTab, RunScript,
     RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowHistory,
-    ShowScriptsView,
+    ShowScriptsView, ShowWholeValue,
     ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults, ToggleSidebar,
 };
 use jnana_db::ThemeMode;
@@ -250,6 +250,7 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("copy-results", "Copy results", AppIcon::Copy, Route::Tab, Some(Box::new(CopyResults))),
         command("raw-results", "Show raw results", AppIcon::RawText, Route::Tab, Some(Box::new(ToggleRawResults))),
         command("find-results", "Find in results", AppIcon::Find, Route::Tab, Some(Box::new(FindInResults))),
+        command("whole-value", "Show whole value", AppIcon::Maximize, Route::Tab, Some(Box::new(ShowWholeValue))),
         command("edit-rows", "Edit rows", AppIcon::Query, Route::Tab, Some(Box::new(ToggleEditMode))),
         // "Wrap lines" is what its button says.
         PaletteCommand { keywords: "wrap lines", ..command("word-wrap", "Toggle word wrap", AppIcon::WordWrap, Route::Shell(C::ToggleWordWrap), None) },

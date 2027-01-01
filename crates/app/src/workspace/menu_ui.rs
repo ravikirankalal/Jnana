@@ -56,7 +56,8 @@ impl Workspace {
         // rail's buttons dispatch them).
         let root = command!(root, true, ShowDatabaseView, ShowDatabaseView);
         let root = command!(root, true, ShowScriptsView, ShowScriptsView);
-        let root = command!(root, connected, ShowAgentActivity, ShowAgentActivity);
+        // With no connection it says how to connect an agent.
+        let root = command!(root, true, ShowAgentActivity, ShowAgentActivity);
         // ⌘T on the connection in front; with none, it has a note to show.
         let root = command!(root, connected, ReopenClosedTab, ReopenClosedTab);
         let root = command!(root, query, SaveScript, SaveScript);

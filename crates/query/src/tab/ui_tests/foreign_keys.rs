@@ -55,6 +55,11 @@ struct Orders {
 
 /// A table tab on public.orders whose metadata answers `keys` once released.
 fn orders(cx: &mut TestAppContext, keys: Vec<ForeignKey>, answer: SimulatedRuns) -> Orders {
+    orders_on(cx, keys, answer, true)
+}
+
+/// [`orders`], with no connection to ask for the keys unless `connected`.
+fn orders_on(cx: &mut TestAppContext, keys: Vec<ForeignKey>, answer: SimulatedRuns, connected: bool) -> Orders {
     setup(cx);
     cx.executor().allow_parking();
     let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
@@ -63,7 +68,9 @@ fn orders(cx: &mut TestAppContext, keys: Vec<ForeignKey>, answer: SimulatedRuns)
     let fake = cx.update(|cx| {
         jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| {
             r.simulate_session(id, cx);
-            r.simulate_metadata(id)
+            // Without a metadata lane there is nothing to ask, as when the
+            // connection is gone; the fake then is one nothing holds.
+            if connected { r.simulate_metadata(id) } else { Arc::new(FakeMeta::new()) }
         })
     });
     fake.set_foreign_keys(keys);
@@ -98,7 +105,10 @@ fn there(vcx: &mut VisualTestContext, id: &str) -> bool {
 
 fn said(vcx: &mut VisualTestContext, id: &str) -> String {
     let id = ElementId::Name(id.to_string().into());
-    vcx.update(|window, _| window.find(id).label().unwrap_or_default().to_string())
+    vcx.update(|window, _| {
+        let found = window.find(id);
+        found.label().or_else(|| found.value()).unwrap_or_default().to_string()
+    })
 }
 
 fn middle(vcx: &mut VisualTestContext, id: &str) -> Point<Pixels> {
@@ -410,6 +420,18 @@ fn a_follow_pressed_before_the_keys_are_read_is_done_when_they_are(cx: &mut Test
     });
     frames(&mut t.vcx);
     assert_eq!(t.title(), "orders");
+}
+
+/// With no connection the keys were never read: a press says so, never that
+/// the cell leads nowhere.
+#[gpui_kit::test]
+fn a_press_with_no_connection_says_the_keys_were_not_read(cx: &mut TestAppContext) {
+    let mut t = orders_on(cx, shop(), shop_rows(), false);
+    t.click("table-cell-0:4");
+    t.keys("alt-enter");
+    assert!(there(&mut t.vcx, "follow-failed-error-body"), "the menu at the cell says why");
+    assert_eq!(said(&mut t.vcx, "follow-failed-error-body"), "Not connected: the keys weren’t read.");
+    assert_eq!(t.notes(), 0, "not \"Nothing to follow from this cell\"");
 }
 
 #[gpui_kit::test]

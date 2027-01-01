@@ -53,7 +53,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
-use jnana_ui::system::{BlockFrame,BlockLine, IconButton, OutputSurface, StatementLines, StatementRow, offscreen_spacers, spacer};
+use jnana_ui::system::{BlockFrame,BlockLine, CappedLine, IconButton, OutputSurface, StatementLines, StatementRow, offscreen_spacers, spacer};
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
@@ -587,19 +587,12 @@ impl TerminalTab {
             };
             BlockLine::new(("terminal-still-running", block.id as usize), words)
         });
-        let (visible, hidden) = block.visible();
         // A limited result under the bar (phase 25): Raw shows its first ten
         // lines, then the "Show all" line stands for the rest.
         let more_hidden = self.rows_hidden(block);
-        let (visible, hidden) = if more_hidden.is_some() {
-            (&visible[..visible.len().min(result_grid::RESULT_ROWS)], 0)
-        } else if self.rows_cut(block).is_some() {
-            // Expanded past the grid's limit: the printed stand-in stops at
-            // the same row, under the same "not shown" line.
-            (&visible[..visible.len().min(result_grid::SHOW_ALL_LIMIT)], 0)
-        } else {
-            (visible, hidden)
-        };
+        // Behind "Show all", or expanded past the grid's limit: the result's
+        // own line says the rest, not "Show more".
+        let limited = more_hidden.is_some() || self.rows_cut(block).is_some();
         let tab = cx.weak_entity();
         // NULLs and the table's rules in the line-number grey (6).
         let faint = |_: Faint| HighlightStyle { color: Some(rule_color(theme)), ..Default::default() };
@@ -608,23 +601,27 @@ impl TerminalTab {
         // an ochre wash with ink, semibold text (6).
         // Run 9: the rows are found only when some are highlighted (they
         // were scanned over every line, every frame).
-        let marked: std::collections::HashSet<usize> = if block.highlight.is_empty() {
-            Default::default()
-        } else {
-            let rows = block.data_rows();
-            block.highlight.iter().filter_map(|r| rows.get(*r).copied()).collect()
-        };
         // A result drawn as the grid never shows its printed lines: they are
         // not built (they were built every frame and thrown away).
         let has_bar = self.result_bar_shown(block, cx);
-        let mounted = self.grids.get(&block.id).filter(|_| has_bar && self.result_view(block) == block::ShowAs::Grid);
-        let printed: &[Line] = if mounted.is_some() { &[] } else { visible };
+        let mounted = self.grids.get(&block.id).filter(|_| has_bar && block.show_as == block::ShowAs::Grid);
+        // The lines as drawn (a long value cut), and only those in sight.
+        let printed = block.shown_lines(if mounted.is_some() { 0 } else { self.printed_limit(block) });
+        // Behind "Show more".
+        let hidden = if limited { 0 } else { printed.total.saturating_sub(printed.lines.len()) };
+        let marked: std::collections::HashSet<usize> = if block.highlight.is_empty() {
+            Default::default()
+        } else {
+            let rows = block::Block::row_lines_in(&printed.lines);
+            block.highlight.iter().filter_map(|r| rows.get(*r)).flatten().copied().collect()
+        };
         let lap_began = lap_start();
-        let widest = printed.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+        let widest = block.widest(&printed.lines);
         let lines: Vec<AnyElement> = printed
+            .lines
             .iter()
             .enumerate()
-            .map(|(li, l)| (marked.contains(&li), l))
+            .map(|(li, l)| (marked.contains(&li), &**l))
             .map(|(hl, l)| {
                 let drawn = self.render_line(block, l, result_h, &tab, &faint, cx);
                 if hl {
@@ -649,6 +646,7 @@ impl TerminalTab {
         // Shown as CSV, JSON, a summary… (phase 9b) in place of the lines.
         let shaped = self.render_show_as(block, result_h, cx);
         let hidden = if shaped.is_some() { 0 } else { hidden };
+        let shaped_none = shaped.is_none();
         lap(LAP_LINES, lap_began);
         // Annotate's note (10): a faint agent-tint box with the mark and
         // the name, no rail.
@@ -735,7 +733,7 @@ impl TerminalTab {
             let x = self.result_scroll(block_id);
             // Prose wraps at the surface's edge, so its content is as wide as
             // the surface, not as its longest line.
-            let prose = shaped.is_none() && prose_only(visible);
+            let prose = shaped.is_none() && prose_only(block.visible().0);
             let group: SharedString = format!("terminal-result-{block_id}").into();
             let copy = self.result_copy(ix, block, selected, group.clone(), cx);
             // QA P20-10: one axis per gesture. A sideways gesture over a wide
@@ -775,6 +773,18 @@ impl TerminalTab {
             grid_empty,
             surface.map(IntoElement::into_any_element),
             self.result_capped(block),
+            // Printed lines that are not drawn whole say so, and where all is.
+            (printed.cut && shaped_none).then(|| {
+                // Only forms that keep a value's line breaks and tabs are
+                // named: CSV of the one result's rows, else the text as
+                // printed (no rows, or several results).
+                let words = if block.table.is_some() && block.statements.len() == 1 {
+                    "Long values end in “…” here. Copy as CSV keeps them whole."
+                } else {
+                    "Long lines end in “…” here. Copy as Plain text keeps them whole."
+                };
+                CappedLine::new(("terminal-block-cut", block.id), words).into_any_element()
+            }),
             foot,
             open,
             note.map(IntoElement::into_any_element),

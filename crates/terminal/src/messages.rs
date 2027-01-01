@@ -27,7 +27,7 @@ pub fn result_line(l: FormattedLine, failed: bool, prev: Option<LineRole>) -> Li
         _ => Look::Plain,
     };
     let spans = l.spans.into_iter().map(|s| Span { range: s.range, kind: span_kind(s.kind) }).collect();
-    Line { look, spans, ..Line::new(kind, l.text) }
+    Line { look, spans, row: l.row, ..Line::new(kind, l.text) }
 }
 
 fn span_kind(k: CellKind) -> SpanKind {

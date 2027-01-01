@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
 use jnana_connections::ConnectionRegistry;
 use uuid::Uuid;
@@ -869,6 +869,244 @@ fn result_shown(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: 
     .expect("the test window is open")
 }
 
+/// Presses `label` ("Grid" or "Raw") on the topmost switch on screen.
+fn press_view(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, label: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let at = window.find_all_by_label(label).into_iter().find(|e| e.visible()).expect("the option").bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+    })
+    .expect("the test window is open");
+    cx.run_until_parked();
+}
+
+/// A new result is the client's print ("Raw"); the switch gives the grid for
+/// that result alone; a restored terminal keeps the view each block was left
+/// with.
+#[gpui_kit::test]
+fn a_new_result_is_raw_and_a_restored_one_keeps_its_view(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    install_grid(cx);
+    let (first, second) = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        push_result(t, 3, cx);
+        push_result(t, 3, cx);
+        cx.notify();
+        (t.blocks[0].id, t.blocks[1].id)
+    });
+    for id in [first, second] {
+        let shown = result_shown(cx, window, id);
+        assert_eq!(shown.bar.as_deref(), Some("Result bar: 3 rows, shown as Raw"), "a new result");
+        assert!(shown.grid.is_none() && shown.printed, "printed, no grid");
+    }
+    press_view(cx, window, "Grid");
+    assert!(result_shown(cx, window, first).grid.is_some(), "the grid, for that result");
+    assert!(result_shown(cx, window, second).grid.is_none(), "the other stays Raw");
+
+    let saved = tab.update(cx, |t, cx| {
+        t.write_saved(true, cx);
+        t.id
+    });
+    let restored = cx.update(|cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(1440.), px(900.))))),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| TerminalTab::new(saved, Uuid::new_v4(), true, window, cx))).expect("open the second window")
+    });
+    let window: gpui_kit::AnyWindowHandle = restored.0.into();
+    cx.run_until_parked();
+    assert_eq!(result_shown(cx, window, first).bar.as_deref(), Some("Result bar: 3 rows, shown as Grid"));
+    assert_eq!(result_shown(cx, window, second).bar.as_deref(), Some("Result bar: 3 rows, shown as Raw"));
+}
+
+/// A value of 1 MB in Raw: what is drawn is short (its row, and the others
+/// padded to it), the block says so, and Copy as CSV has every character.
+#[gpui_kit::test]
+fn a_huge_value_is_drawn_short_and_copied_whole(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let value = format!("{{\t{}}}", "x".repeat(1 << 20));
+    let mut result = cart_lines(0);
+    result.sql = "select id, doc from docs;".into();
+    result.outcome = jnana_db::Outcome::Rows(jnana_db::ResultSet {
+        columns: vec![jnana_db::Column::new("id", "int8"), jnana_db::Column::new("doc", "jsonb")],
+        cells: vec![Some("1".into()), Some(value.as_str().into()), Some("2".into()), Some("{}".into())],
+        truncated: false,
+    });
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        let id = push_answer(t, &result, cx);
+        cx.notify();
+        id
+    });
+    let wide = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let said = window.find(ElementId::NamedInteger("terminal-block-cut".into(), id)).label().map(str::to_string).unwrap_or_default();
+            assert_eq!(said, "Long values end in “…” here. Copy as CSV keeps them whole.");
+            tab.read(cx).result_scroll(id).max_offset().x
+        })
+        .expect("the test window is open");
+    assert!(wide < px(20_000.), "500 characters and their padding are drawn, not a megabyte: {wide:?}");
+    // TSV, the format a copy starts with, blanks a value's tabs and breaks.
+    tab.update(cx, |t, cx| t.set_copy_format(crate::block::CopyFormat::Csv, cx));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::from(gpui_kit::SharedString::from(format!("terminal-result-copy-{id}"))), cx);
+    })
+    .expect("the test window is open");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
+    assert!(copied.contains(&value), "every character, the tab too: {} bytes copied", copied.len());
+}
+
+/// The block of `rows` (two columns) as `engine`'s client prints it.
+fn push_table(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>, engine: jnana_db::Engine, columns: [&str; 2], rows: &[[String; 2]]) -> u64 {
+    let mut result = cart_lines(0);
+    result.sql = "select * from notes;".into();
+    result.outcome = jnana_db::Outcome::Rows(jnana_db::ResultSet {
+        columns: columns.map(|c| jnana_db::Column::new(c, "text")).to_vec(),
+        cells: rows.iter().flatten().map(|v| Some(v.as_str().into())).collect(),
+        truncated: false,
+    });
+    tab.update(cx, |t, cx| {
+        t.engine = engine;
+        t.console = jnana_db::console::Console::new(engine);
+        t.blocks.clear();
+        let id = push_answer(t, &result, cx);
+        cx.notify();
+        id
+    })
+}
+
+/// What block 0 draws, as text.
+fn drawn_text(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>) -> Vec<String> {
+    tab.read_with(cx, |t, _| t.blocks[0].shown_lines(usize::MAX).lines.iter().map(|l| l.text.clone()).collect())
+}
+
+/// The mysql client makes a column as wide as a value, its line breaks
+/// included: a 1 MB log is drawn from its cut form, borders and rows too.
+#[gpui_kit::test]
+fn a_huge_log_in_a_mysql_table_is_drawn_short(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let log = "a line of the log\n".repeat(60_000);
+    push_table(cx, &tab, jnana_db::Engine::MySql, ["id", "log"], &[["1".into(), log.clone()], ["2".into(), "short".into()]]);
+    let lines = drawn_text(cx, &tab);
+    assert!(lines.iter().all(|l| l.chars().count() < 1_200), "borders and rows as wide as what is drawn");
+    assert!(lines.iter().any(|l| l.contains('…')) && lines.iter().any(|l| l.contains("short")), "cut, and no row lost: {}", lines.len());
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).expect("the test window is open");
+    assert!(tab.read_with(cx, |t, _| t.blocks[0].output_text().len() > log.len()), "the block keeps every character");
+}
+
+/// A SQL*Plus row may start "| ": it is a value, and every row is drawn.
+#[gpui_kit::test]
+fn a_sqlplus_value_that_starts_with_a_bar_hides_no_row(cx: &mut TestAppContext) {
+    let (_, tab) = open_tab(cx);
+    let rows: Vec<[String; 2]> = (0..10).map(|i| [format!("| a note {i}"), "x".into()]).collect();
+    push_table(cx, &tab, jnana_db::Engine::Oracle, ["NOTE", "B"], &rows);
+    let lines = drawn_text(cx, &tab);
+    for i in 0..10 {
+        assert!(lines.iter().any(|l| l.contains(&format!("| a note {i}"))), "row {i}: {lines:?}");
+    }
+}
+
+/// An agent's row numbers are the result's rows, whatever lines they print
+/// on, and a row nothing on screen lights is told as not shown.
+#[gpui_kit::test]
+fn an_agents_rows_are_the_results_rows_and_unseen_ones_are_told(cx: &mut TestAppContext) {
+    let (_, tab) = open_tab(cx);
+    let mut rows: Vec<[String; 2]> = vec![["0".into(), "one\ntwo\nthree".into()]];
+    rows.extend((1..=20).map(|i| [i.to_string(), format!("v{i}")]));
+    let id = push_table(cx, &tab, jnana_db::Engine::Postgres, ["id", "v"], &rows);
+    let lit = |cx: &mut TestAppContext, row: usize| -> Vec<String> {
+        tab.read_with(cx, |t, _| {
+            let shown = t.blocks[0].shown_lines(usize::MAX);
+            let rows = Block::row_lines_in(&shown.lines);
+            rows[row].iter().map(|&l| shown.lines[l].text.clone()).collect()
+        })
+    };
+    assert_eq!(lit(cx, 0).len(), 3, "a value of three lines is one row");
+    assert!(lit(cx, 1)[0].contains("v1"), "{:?}", lit(cx, 1));
+    let unlit = |cx: &mut TestAppContext, rows: Vec<usize>| tab.update(cx, |t, cx| t.annotate(id, Some(rows), None, "Bot", cx)).expect("rows of the result");
+    assert_eq!(unlit(cx, vec![1]), None, "on screen");
+    assert_eq!(unlit(cx, vec![1, 15]).map(|(rows, _)| rows), Some(vec![15]), "behind Show all");
+    assert!(tab.update(cx, |t, cx| t.annotate(id, Some(vec![21]), None, "Bot", cx)).is_err(), "21 rows: 0 to 20");
+}
+
+/// With nothing but a blank line between two results, the second one's rows
+/// are not the first one's.
+#[gpui_kit::test]
+fn the_next_results_rows_never_join_a_one_row_result(cx: &mut TestAppContext) {
+    let (_, tab) = open_tab(cx);
+    let table = |rows: usize| {
+        jnana_db::Outcome::Rows(jnana_db::ResultSet {
+            columns: vec![jnana_db::Column::new("v", "text")],
+            cells: (0..rows).map(|i| Some(format!("v{i}").into())).collect(),
+            truncated: false,
+        })
+    };
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        // No footer to end the first result: only the blank line does.
+        t.console.parse("\\pset footer off");
+        let mut result = cart_lines(0);
+        result.outcome = table(1);
+        let id = push_answer(t, &result, cx);
+        result.outcome = table(3);
+        let (lines, mark, _) = t.take_result(id, &result, false, false, cx);
+        t.push_lines(id, std::iter::once(crate::block::Line::out("")).chain(lines).collect(), mark, cx);
+        id
+    });
+    tab.read_with(cx, |t, _| {
+        let rows = Block::row_lines_in(&t.blocks[0].lines);
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), [1], "one row of one line");
+    });
+    let refused = tab.update(cx, |t, cx| t.annotate(id, Some(vec![1]), None, "Bot", cx));
+    assert!(refused.is_err_and(|why| why.contains("shows 1 result rows; row 1 is past them")), "refused, truthfully");
+}
+
+/// Wide letters beside a long value are drawn once, in their place.
+#[gpui_kit::test]
+fn wide_letters_beside_a_long_value_are_drawn_once(cx: &mut TestAppContext) {
+    let (_, tab) = open_tab(cx);
+    push_table(cx, &tab, jnana_db::Engine::Postgres, ["doc", "name"], &[["y".repeat(1 << 20), "東京都".into()], ["z".into(), "東京都".into()]]);
+    let lines = drawn_text(cx, &tab);
+    let named: Vec<&String> = lines.iter().filter(|l| l.contains('東')).collect();
+    assert_eq!(named.len(), 2, "{lines:?}");
+    for l in named {
+        assert_eq!(l.matches("東京都").count(), 1, "{l}");
+        assert!(l.chars().count() < 600, "{l}");
+    }
+}
+
+/// "Show more" counts the lines that are drawn: after a value of 10,000
+/// lines one press shows what is left.
+#[gpui_kit::test]
+fn show_more_after_a_value_of_many_lines_shows_the_rest(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let mut rows: Vec<[String; 2]> = vec![["0".into(), "a\n".repeat(10_000)]];
+    rows.extend((1..=300).map(|i| [i.to_string(), "b".into()]));
+    let id = push_table(cx, &tab, jnana_db::Engine::Postgres, ["id", "v"], &rows);
+    tab.update(cx, |t, cx| {
+        t.expanded_blocks.insert(id);
+        cx.notify();
+    });
+    let total = drawn_text(cx, &tab).len();
+    assert!(total > crate::block::PAGE_LINES && total < 2 * crate::block::PAGE_LINES, "five lines of the value, not 10,000: {total}");
+    let more = ElementId::NamedInteger("terminal-more".into(), id);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let said = window.find(more.clone()).label().map(str::to_string).unwrap_or_default();
+        assert_eq!(said, format!("Show more · {} more lines", total - crate::block::PAGE_LINES));
+        window.click(more.clone(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(more.clone()).is_none(), "all drawn");
+    })
+    .expect("the test window is open");
+}
+
 /// Boards `terminal-zero-row` and `statement-unit`: a SELECT that matched
 /// nothing keeps its grid's header, one row under it that says "No results
 /// found" in the middle of the block's width, and the last line with Grid |
@@ -883,6 +1121,7 @@ fn a_result_with_no_rows_says_so_under_its_header(cx: &mut TestAppContext) {
         push_answer(t, &cart_lines(0), cx)
     });
     let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| (a - b).abs() <= px(1.);
+    press_view(cx, window, "Grid");
     let shown = result_shown(cx, window, id);
     assert_eq!(shown.bar.as_deref(), Some("Result bar: 0 rows, shown as Grid"));
     let (label, grid) = shown.grid.expect("the grid is mounted for its header");
@@ -895,20 +1134,14 @@ fn a_result_with_no_rows_says_so_under_its_header(cx: &mut TestAppContext) {
     assert!(above >= px(0.) && above < px(8.) && below > px(22.), "in the row under the header, over the last line: {above:?} above, {below:?} below");
     assert!(!shown.printed, "the printed result is Raw's");
     // Raw: the printed result alone, which ends as the client ends it.
-    tab.update(cx, |t, cx| {
-        t.raw_blocks.insert(id);
-        cx.notify();
-    });
+    press_view(cx, window, "Raw");
     let raw = result_shown(cx, window, id);
     assert_eq!(raw.bar.as_deref(), Some("Result bar: 0 rows, shown as Raw"));
     assert!(raw.grid.is_none() && raw.empty.is_none(), "no header and no line in Raw");
     assert!(raw.printed, "the printed result is drawn");
     tab.read_with(cx, |t, _| assert!(t.blocks[0].output_text().trim_end().ends_with("(0 rows)"), "{}", t.blocks[0].output_text()));
     // And back.
-    tab.update(cx, |t, cx| {
-        t.raw_blocks.remove(&id);
-        cx.notify();
-    });
+    press_view(cx, window, "Grid");
     assert!(result_shown(cx, window, id).empty.is_some(), "Grid again: the line is back");
 }
 
@@ -933,6 +1166,9 @@ fn rows_and_writes_never_say_no_results_found(cx: &mut TestAppContext) {
         t.blocks.clear();
         (push_answer(t, &cart_lines(3), cx), push_answer(t, &write, cx))
     });
+    // The write has no switch, so this is the rows' one.
+    assert_eq!(result_shown(cx, window, rows).bar.as_deref(), Some("Result bar: 3 rows, shown as Raw"));
+    press_view(cx, window, "Grid");
     let shown = result_shown(cx, window, rows);
     assert_eq!(shown.bar.as_deref(), Some("Result bar: 3 rows, shown as Grid"));
     assert!(shown.grid.is_some_and(|(label, _)| label.starts_with("Result grid, 3 rows")), "its grid");
@@ -943,8 +1179,8 @@ fn rows_and_writes_never_say_no_results_found(cx: &mut TestAppContext) {
     tab.read_with(cx, |t, _| assert_eq!(t.blocks[1].output_text().trim(), "UPDATE 0"));
 }
 
-/// Board `terminal-result-grid`: a finished result of more than ten rows
-/// (Grid is the default view) keeps only its first ten behind the "Show all"
+/// Board `terminal-result-grid`: a finished result of more than ten rows,
+/// Raw (the default) or Grid, keeps only its first ten behind the "Show all"
 /// button, whether or not a grid is mounted (this harness has no grid
 /// factory, so the printed lines stand in); expanding drops the button.
 /// A result of ten rows or fewer never has the button. Written, not run.
@@ -966,18 +1202,18 @@ fn a_result_of_over_ten_rows_always_has_its_show_all_button(cx: &mut TestAppCont
         })
         .expect("the test window is open")
     };
-    assert!(button(cx, long), "25 rows in Grid: the button is drawn");
+    assert!(button(cx, long), "25 rows in Raw: the button is drawn");
     assert!(!button(cx, short), "10 rows: no button");
     tab.read_with(cx, |t, _| {
         assert_eq!(t.rows_hidden(&t.blocks[0]), Some(15));
         assert_eq!(t.rows_hidden(&t.blocks[1]), None);
-        assert_eq!(t.rows_drawn(long), super::result_grid::RESULT_ROWS, "the grid is mounted with the first ten");
+        assert_eq!(t.rows_drawn(long), super::result_grid::RESULT_ROWS, "a grid is mounted with the first ten");
     });
-    // Raw is limited the same way.
-    tab.update(cx, |t, _| {
-        t.raw_blocks.insert(long);
+    // The grid is limited the same way.
+    tab.update(cx, |t, cx| {
+        t.set_show_as(long, crate::block::ShowAs::Grid, cx).expect("it has rows");
     });
-    assert!(button(cx, long), "25 rows in Raw: the button is drawn");
+    assert!(button(cx, long), "25 rows in Grid: the button is drawn");
     // Expanded: every row, no button, and no way to lose the rows.
     tab.update(cx, |t, cx| {
         t.expanded_blocks.insert(long);
@@ -1027,12 +1263,13 @@ fn a_results_last_line_keeps_its_places(cx: &mut TestAppContext) {
             assert!(near(all.left(), bar.left()) && near(all.center().y, switch.center().y), "{id}: Show all at the left of the same row");
         }
     };
+    // Raw, as they start.
     placed(cx, long, true);
     placed(cx, short, false);
     tab.update(cx, |t, cx| {
-        t.raw_blocks.insert(long);
-        t.raw_blocks.insert(short);
-        cx.notify();
+        for id in [long, short] {
+            t.set_show_as(id, crate::block::ShowAs::Grid, cx).expect("it has rows");
+        }
     });
     placed(cx, long, true);
     placed(cx, short, false);
@@ -1218,6 +1455,21 @@ fn show_all_never_promises_rows_the_grid_will_not_draw(cx: &mut TestAppContext) 
             })
             .to_vec()
     });
+    // The grid's words; Raw prints every line and says "all".
+    let label_of = |cx: &mut TestAppContext, id: u64| {
+        let name = ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-show-all-{id}")));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(name).label().map(str::to_string).unwrap_or_default()
+        })
+        .expect("the test window is open")
+    };
+    assert_eq!(label_of(cx, ids[2]), "Show all 1200 rows (1190 more)", "Raw, as it starts");
+    tab.update(cx, |t, cx| {
+        for &id in &ids {
+            t.set_show_as(id, crate::block::ShowAs::Grid, cx).expect("it has rows");
+        }
+    });
     let label = |cx: &mut TestAppContext, id: u64| {
         let name = ElementId::from(gpui_kit::SharedString::from(format!("terminal-block-show-all-{id}")));
         cx.update_window(window, |_, window, cx| {
@@ -1249,7 +1501,10 @@ fn a_result_over_the_limit_always_says_which_rows_are_not_shown(cx: &mut TestApp
     let id = tab.update(cx, |t, cx| {
         t.blocks.clear();
         push_result(t, 1200, cx);
-        t.blocks[0].id
+        let id = t.blocks[0].id;
+        // Only the grid stops at 500 rows.
+        t.set_show_as(id, crate::block::ShowAs::Grid, cx).expect("it has rows");
+        id
     });
     let label = |cx: &mut TestAppContext, name: String| {
         cx.update_window(window, |_, window, cx| {
