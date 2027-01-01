@@ -40,7 +40,8 @@ use gpui_kit::{
 };
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ForeignKeys, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails};
-use jnana_ui::AppIcon;
+use jnana_ui::{AppIcon, PanelFilter};
+use jnana_ui::actions::{DETAILS_PANEL_CONTEXT, FocusPanelFilter};
 use jnana_ui::intent::Intent;
 use jnana_ui::system::{EmptyState, ErrorNote, LoadingRow, SheetTab, SheetTabs};
 use uuid::Uuid;
@@ -234,6 +235,8 @@ pub struct Inspector {
     chooser: chooser::Chooser,
     /// Where the keyboard was before it came into the panel.
     return_to: Option<FocusHandle>,
+    /// The panel's own hold on the keyboard: its ⌘F answers there.
+    focus: FocusHandle,
     /// Per connection, the schema snapshot the inspector last saw.
     schemas_seen: HashMap<Uuid, Option<Arc<SchemaSnapshot>>>,
     /// Latest-wins slots on the metadata lane, one for each part.
@@ -253,7 +256,11 @@ impl Inspector {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find a column"));
         let choose = cx.new(|cx| InputState::new(window, cx).placeholder("Find a table or view"));
         let keys = ForeignKeys::global(cx);
+        let focus = cx.focus_handle();
+        let filter = cx.new(|cx| PanelFilter::new(find.clone(), window, cx));
+        filter.update(cx, |f, _| f.return_focus_to(focus.clone()));
         let subscriptions = vec![
+            cx.observe(&filter, |_, _, cx| cx.notify()),
             cx.subscribe(&connections, Self::on_connections_event),
             cx.subscribe(&SchemaCatalog::global(cx), |this, _, event: &CatalogEvent, cx| {
                 let CatalogEvent::Changed { connection, .. } = *event;
@@ -313,7 +320,8 @@ impl Inspector {
             front_table: None,
             open_tables: Vec::new(),
             can_insert: true,
-            columns: columns::Columns::new(find),
+            columns: columns::Columns::new(find, filter),
+            focus,
             chooser: chooser::Chooser::new(choose),
             return_to: None,
             schemas_seen: HashMap::new(),
@@ -628,15 +636,17 @@ impl Inspector {
         let selected = places.iter().position(|place| *place == shown).unwrap_or(0);
         let keys = self.key_count(cx);
         let order = places.clone();
-        let choose = cx.listener(move |this, ix: &usize, _, cx| {
+        let choose = cx.listener(move |this, ix: &usize, window, cx| {
             if let Some(place) = order.get(*ix).filter(|place| **place != this.place_shown()) {
                 this.place = *place;
+                // Another place has nothing of the filter.
+                this.columns.filter.update(cx, |f, cx| f.clear(window, cx));
                 // Read what it needs when next rendered, unless kept.
                 this.stale = true;
             }
             cx.notify();
         });
-        places
+        let tabs = places
             .into_iter()
             .fold(SheetTabs::new("inspector-places", selected, move |n, window, cx| choose(&n, window, cx)).in_panel(), |tabs, place| {
                 tabs.tab(match place {
@@ -644,8 +654,18 @@ impl Inspector {
                     Place::Keys => SheetTab::place("Keys & indexes").short("Keys").count(keys),
                     Place::Ddl => SheetTab::place("DDL"),
                 })
-            })
-            .into_any_element()
+            });
+        // Only the columns have something to filter.
+        match self.filterable() {
+            true => tabs.filter(&self.columns.filter),
+            false => tabs,
+        }
+        .into_any_element()
+    }
+
+    /// The columns are on show.
+    fn filterable(&self) -> bool {
+        self.place_shown() == Place::Columns && self.has(DetailsPart::Columns)
     }
 
     /// What stands in the content's place while there is none.
@@ -739,7 +759,7 @@ impl Render for Inspector {
         }
         if self.moved {
             self.moved = false;
-            self.columns.find.update(cx, |find, cx| find.set_value("", window, cx));
+            self.columns.filter.update(cx, |f, cx| f.clear(window, cx));
         }
         if self.stale {
             self.ensure(cx);
@@ -760,6 +780,9 @@ impl Render for Inspector {
         let head = self.render_head(cx);
         let why = self.render_why(cx);
         let tabs = (self.object.is_some() && !self.gone(cx)).then(|| self.render_places(cx));
+        // The tabs (the filter's field is in their row) over what is on show.
+        let body = v_flex().flex_1().min_h_0().w_full().children(tabs).child(v_flex().flex_1().min_h_0().w_full().children(message).children(content));
+        let body = self.walked(body, cx);
         let foot = content.is_some().then(|| self.render_foot(cx)).flatten();
         let list = self.chooser.open.then(|| self.render_chooser(cx));
         let theme = cx.theme();
@@ -773,10 +796,16 @@ impl Render for Inspector {
             .text_color(fg)
             // Before the panel takes the keyboard, where it was.
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.remember_focus(window, cx)))
+            .key_context(DETAILS_PANEL_CONTEXT)
+            .track_focus(&self.focus)
+            // ⌘F with the keyboard in the panel.
+            .on_action(cx.listener(|this, _: &FocusPanelFilter, window, cx| match this.filterable() {
+                true => this.columns.filter.update(cx, |f, cx| f.show(window, cx)),
+                false => cx.propagate(),
+            }))
             .child(head)
             .children(why)
-            .children(tabs)
-            .child(v_flex().flex_1().min_h_0().w_full().children(message).children(content))
+            .child(body)
             .children(foot);
         panel.when_some(list, |panel, list| self.with_chooser(panel, list, cx))
     }
@@ -787,7 +816,7 @@ impl Inspector {
         let typing = [&self.columns.find, &self.chooser.field]
             .into_iter()
             .any(|field| gpui_kit::Focusable::focus_handle(field.read(cx), cx).is_focused(window));
-        if !typing && let Some(focus) = window.focused(cx) {
+        if !typing && !self.focus.is_focused(window) && let Some(focus) = window.focused(cx) {
             self.return_to = Some(focus);
         }
     }

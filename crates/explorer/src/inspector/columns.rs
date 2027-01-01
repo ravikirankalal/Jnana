@@ -1,4 +1,5 @@
-//! The columns: the filter and Copy all names; "Frequently used and pinned",
+//! The columns: what the filter and Copy all names do (their buttons stand in
+//! the tabs' row and the header); "Frequently used and pinned",
 //! fixed above; "All columns" and its list (only the lines in sight built);
 //! and the chosen column whole at the foot. The lines and where keys lead are
 //! worked out when what they come from changes, never for a frame.
@@ -11,12 +12,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::input::{Enter, Escape, Input, InputState, MoveDown, MoveUp};
+use gpui_kit::component::input::{Enter, Escape, InputState, MoveDown, MoveUp};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollStrategy, SharedString,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window, div, relative, rems, uniform_list,
 };
 use jnana_connections::{ConnectionRegistry, SchemaCatalog, SessionKey};
@@ -24,7 +25,7 @@ use jnana_db::history::ColumnsOf;
 use jnana_db::{ConstraintKind, TableDetails};
 use jnana_ui::actions::OpenContextMenu;
 use jnana_ui::intent::Intent;
-use jnana_ui::{AppIcon, ItemAnchor};
+use jnana_ui::{AppIcon, ItemAnchor, PanelFilter};
 use jnana_ui::system::{ColumnKey, ColumnRow, ColumnsHeading, FactList, IconButton, Tone};
 use uuid::Uuid;
 
@@ -57,6 +58,8 @@ struct Line {
 
 pub(super) struct Columns {
     pub find: Entity<InputState>,
+    /// Whether `find`'s field shows, at the tabs' end.
+    pub filter: Entity<PanelFilter>,
     /// The lines in sight, in order: the upper section's, then the list's.
     lines: Rc<Vec<Line>>,
     /// How many of them are the upper section's.
@@ -88,9 +91,10 @@ pub(super) struct Columns {
 }
 
 impl Columns {
-    pub fn new(find: Entity<InputState>) -> Self {
+    pub fn new(find: Entity<InputState>, filter: Entity<PanelFilter>) -> Self {
         Self {
             find,
+            filter,
             lines: Rc::default(),
             used: 0,
             sections: false,
@@ -298,7 +302,12 @@ impl Inspector {
     }
 
     /// Copy name, or all of them comma-separated; says so for a moment.
-    fn copy(&mut self, column: Option<String>, cx: &mut Context<Self>) {
+    /// All the names were copied a moment ago.
+    pub(super) fn copied_all(&self) -> bool {
+        self.columns.copied.as_ref().is_some_and(|(name, _)| name.is_empty())
+    }
+
+    pub(super) fn copy(&mut self, column: Option<String>, cx: &mut Context<Self>) {
         let Some(d) = self.details() else { return };
         let text = match &column {
             Some(name) => name.clone(),
@@ -542,26 +551,8 @@ impl Inspector {
     }
 
     pub(super) fn render_columns(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let muted = cx.theme().muted_foreground;
         let count = d.columns.len();
-        let all = self.columns.copied.as_ref().is_some_and(|(name, _)| name.is_empty());
-        let copy_all = IconButton::in_bar("inspector-copy-names", if all { AppIcon::Copied } else { AppIcon::Copy }, if all { "Copied all names" } else { "Copy all column names" })
-            .tone(if all { Tone::Success } else { Tone::Normal })
-            .on_click(cx.listener(|this, _, _, cx| this.copy(None, cx)));
-        let search = Icon::new(AppIcon::Search).xsmall().text_color(muted);
-        let field = Input::new(&self.columns.find).small().prefix(search).cleanable(true);
-        let find = div().id("inspector-find").test_support().flex_1().min_w_0().child(field);
-        let bar = h_flex()
-            .flex_none()
-            .w_full()
-            .h(rems(2.4))
-            .px(rems(0.375))
-            .gap_1()
-            .border_b_1()
-            .border_color(border)
-            .child(find)
-            .child(copy_all);
         let typed = self.columns.find.read(cx).value();
         // The chosen column records its place again, if it is drawn.
         self.columns.menu_anchor.clear();
@@ -579,6 +570,15 @@ impl Inspector {
             .min_h_0()
             .w_full()
             .overflow_hidden()
+            .child(list)
+            .children(self.render_in_hand(d, cx))
+            .into_any_element()
+    }
+
+    /// The keys of the filter's field, which stands in the tabs' row, over
+    /// `body` (that row and the columns under it).
+    pub(super) fn walked(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        body
             // ⇧F10: the chosen column's menu.
             .on_action({
                 let anchor = self.columns.menu_anchor.clone();
@@ -586,8 +586,8 @@ impl Inspector {
                     anchor.open_menu(window, cx);
                 }
             })
-            // The filter's keys walk the list; Esc empties it, then gives the
-            // keyboard back.
+            // The arrows walk the list and ↵ opens; Esc closes the filter,
+            // then gives the keyboard back.
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 cx.stop_propagation();
                 this.walk(true, cx);
@@ -604,18 +604,14 @@ impl Inspector {
             }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 cx.stop_propagation();
-                if this.columns.find.read(cx).value().is_empty() {
-                    this.give_back(window, cx);
-                } else {
-                    this.columns.find.update(cx, |find, cx| find.set_value("", window, cx));
+                if this.columns.filter.read(cx).is_open(cx) {
+                    this.columns.filter.update(cx, |f, cx| f.fold(window, cx));
                     this.relist(cx);
                     cx.notify();
+                } else {
+                    this.give_back(window, cx);
                 }
             }))
-            .child(bar)
-            .child(list)
-            .children(self.render_in_hand(d, cx))
-            .into_any_element()
     }
 
     /// All that is known of the chosen column.

@@ -16,7 +16,7 @@ use gpui_kit::{
 use jnana_db::fmt;
 use jnana_ui::AppIcon;
 use jnana_ui::intent::Intent;
-use jnana_ui::system::{Band, IconButton, MetaLine, ObjectHead};
+use jnana_ui::system::{Band, IconButton, MetaLine, ObjectHead, Tone};
 
 use super::{Inspector, TableName};
 
@@ -33,11 +33,23 @@ impl Inspector {
         });
         // Its rows and Edit schema are in the Database tree's menu, the
         // palette and the tab's menu.
-        ObjectHead::new("inspector-header", self.kind, name, choose)
+        let head = ObjectHead::new("inspector-header", self.kind, name, choose)
             .within(schema)
             .choosing(self.chooser.open)
-            .shortcut(Box::new(jnana_ui::actions::ChooseDetailsTable))
-            .command(
+            .shortcut(Box::new(jnana_ui::actions::ChooseDetailsTable));
+        // Every column's name, once they are read.
+        let head = match self.details().is_some_and(|d| !d.columns.is_empty()) {
+            true => {
+                let copied = self.copied_all();
+                head.command(
+                    IconButton::in_bar("inspector-copy-names", if copied { AppIcon::Copied } else { AppIcon::Copy }, if copied { "Copied all names" } else { "Copy all column names" })
+                        .tone(if copied { Tone::Success } else { Tone::Normal })
+                        .on_click(cx.listener(|this, _, _, cx| this.copy(None, cx))),
+                )
+            }
+            false => head,
+        };
+        head.command(
                 IconButton::in_bar("inspector-refresh", AppIcon::Refresh, "Read the details again from the server")
                     .loading(self.reading())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),

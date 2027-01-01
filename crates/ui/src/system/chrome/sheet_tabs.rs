@@ -13,8 +13,13 @@
 //! the counts go, then the words of a tab that has an icon. Its name and
 //! tooltip always say all of it.
 //!
+//! A place that can be filtered has a Filter button at the row's end: the
+//! field opens in the tabs' place, and the button is pressed while it is
+//! there; another press, Esc or the field's ✕ brings the tabs back.
+//!
 //! Not here: the sheet or content under it, an output's results
-//! (`ResultStrip`), one of a few values (`SegmentedChoice`).
+//! (`ResultStrip`), one of a few values (`SegmentedChoice`), when the field
+//! shows and what it keeps (`PanelFilter`).
 
 use std::rc::Rc;
 
@@ -24,12 +29,13 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
-    App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    App, ClickEvent, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::system::chrome::room::{keep_width, last_width, words_width};
-use crate::system::{OnClick, StatusDot, Tone, words};
+use crate::actions::FocusPanelFilter;
+use crate::system::{IconButton, OnClick, PanelFilter, PanelFilterField, StatusDot, Tone, words};
 use crate::{Accent, AppIcon};
 
 /// What gives way, one after the other.
@@ -153,12 +159,21 @@ pub struct SheetTabs {
     tabs: Vec<SheetTab>,
     on_select: OnSelect,
     add: Option<(SharedString, OnClick)>,
+    filter: Option<Entity<PanelFilter>>,
 }
 
 impl SheetTabs {
-    /// Parts: `{id}-tab-{n}`, `{id}-add`.
+    /// Parts: `{id}-tab-{n}`, `{id}-add`, `{id}-filter`, `{id}-field`.
     pub fn new(id: impl Into<SharedString>, selected: usize, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
-        Self { id: id.into(), selected, in_panel: false, tabs: Vec::new(), on_select: Rc::new(on_select), add: None }
+        Self { id: id.into(), selected, in_panel: false, tabs: Vec::new(), on_select: Rc::new(on_select), add: None, filter: None }
+    }
+
+    /// What is in front can be filtered: the Filter button at the row's end,
+    /// and `filter`'s field in the tabs' place while it is on. The owner
+    /// observes `filter`, and opens it on ⌘F.
+    pub fn filter(mut self, filter: &Entity<PanelFilter>) -> Self {
+        self.filter = Some(filter.clone());
+        self
     }
 
     pub fn tab(mut self, tab: SheetTab) -> Self {
@@ -218,6 +233,14 @@ impl RenderOnce for SheetTabs {
             let button = Button::new(SharedString::from(format!("{id}-add"))).ghost().small().icon(Icon::new(AppIcon::Add)).label(label);
             button.on_click(move |event, window, cx| on_add(event, window, cx))
         });
+        let filtering = self.filter.as_ref().is_some_and(|filter| filter.read(cx).is_open(cx));
+        let field = self.filter.as_ref().filter(|_| filtering).map(|filter| PanelFilterField::new(format!("{id}-field"), filter));
+        let funnel = self.filter.map(|filter| {
+            IconButton::in_bar(format!("{id}-filter"), AppIcon::Filter, "Filter")
+                .pressed(filtering)
+                .shortcut(Box::new(FocusPanelFilter), None)
+                .on_click(move |_, window, cx| filter.update(cx, |f, cx| if f.is_open(cx) { f.fold(window, cx) } else { f.show(window, cx) }))
+        });
         h_flex()
             .id(id.clone())
             .test_support()
@@ -227,9 +250,14 @@ impl RenderOnce for SheetTabs {
             .gap_2()
             .items_center()
             .when(self.in_panel, |row| row.px_2().border_b_1().border_color(border))
-            // As wide as its tabs, in all the room there is for them.
-            .child(h_flex().flex_1().min_w_0().overflow_hidden().on_prepaint(keep_width(kept)).child(div().min_w_0().child(bar)))
-            .children(add.map(|add| div().flex_none().child(add)))
+            .map(|row| match field {
+                Some(field) => row.child(div().flex_1().min_w_0().child(field)),
+                // As wide as its tabs, in all the room there is for them.
+                None => row
+                    .child(h_flex().flex_1().min_w_0().overflow_hidden().on_prepaint(keep_width(kept)).child(div().min_w_0().child(bar)))
+                    .children(add.map(|add| div().flex_none().child(add))),
+            })
+            .children(funnel)
     }
 }
 
@@ -265,6 +293,47 @@ mod tests {
         harness::act(cx, window, |window, cx| window.click("keys-tab-1", cx));
         harness::act(cx, window, |window, cx| window.click("keys-add", cx));
         assert_eq!(*told.borrow(), [1, 99]);
+    }
+
+    /// The Filter button opens the field in the tabs' place, with the
+    /// keyboard; it is pressed meanwhile, and a second press or Esc brings
+    /// the tabs back with the field empty.
+    #[gpui_kit::test]
+    fn the_filter_takes_the_tabs_place(cx: &mut TestAppContext) {
+        use gpui_kit::component::input::InputState;
+        use gpui_kit::{AppContext as _, Entity};
+
+        let made: Rc<RefCell<Option<Entity<PanelFilter>>>> = Rc::default();
+        let kept = made.clone();
+        let window = harness::mount_sized(cx, 400., 80., move |window, cx| {
+            let filter = kept
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    let input = cx.new(|cx| InputState::new(window, cx));
+                    cx.new(|cx| PanelFilter::new(input, window, cx))
+                })
+                .clone();
+            places("p").filter(&filter).into_any_element()
+        });
+        let pressed = |window: &Window| window.find("p-filter").selected() == Some(true) || window.find("p-filter").checked() == Some(true);
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("p-tab-0").is_some() && window.try_find("p-field").is_none());
+            assert!(!pressed(window));
+        });
+        harness::act(cx, window, |window, cx| window.click("p-filter", cx));
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("p-tab-0").is_none(), "the field stands where the tabs stood");
+            assert!(window.try_find("p-field").is_some() && pressed(window));
+            assert_eq!(window.find("p").bounds().size.height, crate::BAR_HEIGHT);
+        });
+        harness::act(cx, window, |window, cx| window.input("abc", cx));
+        harness::act(cx, window, |window, cx| window.click("p-filter", cx));
+        harness::look(cx, window, |window, _| assert!(window.try_find("p-tab-0").is_some() && window.try_find("p-field").is_none()));
+        let typed = cx.read(|cx| made.borrow().as_ref().map(|f| f.read(cx).input().read(cx).value().to_string()));
+        assert_eq!(typed.as_deref(), Some(""), "every line is back");
+        harness::act(cx, window, |window, cx| window.click("p-filter", cx));
+        harness::act(cx, window, |window, cx| window.press("escape", cx));
+        harness::look(cx, window, |window, _| assert!(window.try_find("p-tab-0").is_some()));
     }
 
     fn places(id: &'static str) -> SheetTabs {

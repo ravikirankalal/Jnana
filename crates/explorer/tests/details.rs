@@ -311,7 +311,7 @@ fn all_columns_folds_and_both_headings_stay_in_sight(cx: &mut TestAppContext) {
     assert!(pane.there(cx, "inspector-used-c7"), "Frequently used stays");
     assert_eq!(pane.told(), vec![Intent::FoldAllColumns(true)]);
     // While something is typed there are no sections and no folds.
-    pane.click(cx, "inspector-find");
+    pane.click(cx, "inspector-places-filter");
     pane.act(cx, |window, cx| window.input("c19", cx));
     assert!(pane.there(cx, "inspector-col-c19"), "a filter shows hits though folded");
     assert!(!pane.there(cx, "inspector-all") && !pane.there(cx, "inspector-often"));
@@ -387,9 +387,44 @@ fn a_table_of_few_columns_ignores_the_folds(cx: &mut TestAppContext) {
     assert!(pane.there(cx, "inspector-col-c2"));
     assert!(!pane.there(cx, "inspector-often") && !pane.there(cx, "inspector-all"));
     // The filter is there all the same.
-    pane.click(cx, "inspector-find");
+    pane.click(cx, "inspector-places-filter");
     pane.act(cx, |window, cx| window.input("c1", cx));
     assert!(pane.there(cx, "inspector-col-c1") && !pane.there(cx, "inspector-col-c2"));
+}
+
+/// The columns' filter stands behind the button at the tabs' end: the field
+/// takes the tabs' row, with the keyboard; the button, Esc and ⌘F; another
+/// table closes it.
+#[gpui_kit::test]
+fn the_filter_opens_in_the_tabs_row_and_closes_again(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders", "customers"]);
+    pane.loaded(cx, orders(3));
+    let open = |cx: &mut TestAppContext| pane.there(cx, "inspector-places-field");
+    let all = |cx: &mut TestAppContext| (0..3).all(|n| pane.there(cx, &format!("inspector-col-c{n}")));
+    assert!(!open(cx) && pane.there(cx, "inspector-places-tab-0"), "no field until it is asked for");
+
+    pane.click(cx, "inspector-places-filter");
+    assert!(open(cx) && !pane.there(cx, "inspector-places-tab-0"), "in the tabs' place");
+    pane.act(cx, |window, cx| window.input("c1", cx));
+    assert!(pane.there(cx, "inspector-col-c1") && !pane.there(cx, "inspector-col-c2"));
+    pane.click(cx, "inspector-places-filter");
+    assert!(!open(cx) && all(cx), "a second press, and every column is back");
+
+    pane.click(cx, "inspector-places-filter");
+    pane.act(cx, |window, cx| window.input("c1", cx));
+    pane.press(cx, "escape");
+    assert!(!open(cx) && all(cx), "Esc");
+
+    // The keyboard is in the panel now: ⌘F opens it there.
+    pane.press(cx, "secondary-f");
+    assert!(open(cx), "⌘F");
+    pane.act(cx, |window, cx| window.input("c1", cx));
+    pane.loaded(cx, TableDetails::empty("public", "customers", ObjectKind::Table));
+    assert!(!open(cx), "another table");
+
+    // Nothing to filter on the other places.
+    pane.click(cx, "inspector-places-tab-2");
+    assert!(!pane.there(cx, "inspector-places-filter"));
 }
 
 /// The names of the panel's places, as a screen reader says them.

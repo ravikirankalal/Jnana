@@ -249,7 +249,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Board "edit-schema".
     ("DraftSheet::new", &["numbered", "roomy", "gives_way", "nothing", "keeps", "selected","open", "beneath", "add", "menu", "on_cell", "on_undo", "on_drop_line", "on_add", "on_move"]),
     ("DraftSplit::new", &[]),
-    ("SheetTabs::new", &["tab", "in_panel", "add"]),
+    ("SheetTabs::new", &["tab", "in_panel", "add", "filter"]),
     ("SheetTab::new", &["hue", "changed", "refused", "count", "short"]),
     ("SheetTab::place", &["count", "short", "changed", "refused"]),
     ("EditorTools::new", &["reached", "tool", "note"]),

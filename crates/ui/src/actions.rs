@@ -237,9 +237,12 @@ pub const DRAFT_BOX_CONTEXT: &str = "DraftBox";
 
 /// Key context of the Agent panel (phase 21b: its ⌘F opens the list filter).
 pub const AGENT_PANEL_CONTEXT: &str = "AgentPanel";
-/// The left panels whose ⌘F opens their filter (phase 21b): Connections
-/// (explorer connections.rs), Database (explorer lib.rs), Scripts, Agent.
-const PANEL_FILTER_SCOPES: [&str; 4] = ["ConnectionsPage", "ExplorerTree", "ScriptsTree", AGENT_PANEL_CONTEXT];
+/// Key context of Table details: its ⌘F opens the columns' filter.
+pub const DETAILS_PANEL_CONTEXT: &str = "TableDetails";
+/// The panels whose ⌘F opens their filter (phase 21b): Connections
+/// (explorer connections.rs), Database (explorer lib.rs), Scripts, Agent,
+/// and Table details (explorer inspector.rs).
+const PANEL_FILTER_SCOPES: [&str; 5] = ["ConnectionsPage", "ExplorerTree", "ScriptsTree", AGENT_PANEL_CONTEXT, DETAILS_PANEL_CONTEXT];
 /// The open filter field: after the kit Input's own ⌘F (Search), so it wins.
 const PANEL_FILTER_FIELD: &str = "PanelFilter > Input";
 

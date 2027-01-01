@@ -36,10 +36,13 @@ pub const PANEL_PLACES: Board = Board {
     entry_points: &[
         EntryPoint { place: "a tab in Table details", opens: "that place; with another table shown it stays (today: back to Columns). A view has no keys: Columns", new: true },
         EntryPoint { place: "←, →, Home and End on a tab, then ↵ or Space", opens: "move along the tabs, and choose: the kit's keys, as on the results' tabs", new: false },
+        EntryPoint { place: "the Filter button at the tabs' end (Columns only)", opens: "the field in the tabs' place, with the keyboard; again, Esc or ✕ closes it", new: true },
+        EntryPoint { place: "⌘F with the keyboard in the panel", opens: "the same field, as in the other panels", new: true },
+        EntryPoint { place: "the Copy button beside Refresh", opens: "every column name, copied (moved from the removed filter line)", new: true },
         EntryPoint { place: "⌘I; ⌘⇧I; \"Table details\" in a table's menu", opens: "the panel, unchanged", new: false },
         EntryPoint { place: "a tab over the sheets in Edit schema, and its New button", opens: "unchanged", new: false },
     ],
-    size: (1380., 1260.),
+    size: (1380., 1580.),
     root: "panel-places",
     render,
 };
@@ -135,6 +138,12 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         state("pp-least", "Narrowest", LEAST, Start { place: Place::Keys, ..orders }, window, cx),
         state("pp-view", "A view: two places", LEAST, Start::new("order_totals", Front::Table("order_totals")), window, cx),
     ];
+    // The Filter button at the tabs' end: the field stands in their place.
+    let shipments = Start::new("shipments", Front::Table("shipments"));
+    let filtered = vec![
+        state("pp-shipments", "The Filter button at the end", USUAL, shipments, window, cx),
+        state("pp-filter", "Filtering the columns", USUAL, Start { find: "cost", ..shipments }, window, cx),
+    ];
     v_flex()
         .id(PANEL_PLACES.root)
         .w_full()
@@ -143,6 +152,7 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .bg(cx.theme().background)
         .child(line(usual))
         .child(line(narrow))
+        .child(line(filtered))
         .child(line(vec![sheets("pp-sheets", "Edit schema’s sheets", 48.), sheets("pp-sheets-least", "Narrow", 26.)]))
         .test_support()
         .into_any_element()
@@ -151,7 +161,7 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
     use super::*;
 
@@ -167,6 +177,8 @@ mod tests {
                 assert_eq!(places.size.height, jnana_ui::BAR_HEIGHT, "{id}");
                 assert!((places.bottom() - query.bottom()).abs() <= px(0.5), "{id}: {places:?} beside {query:?}");
             }
+            assert!(window.try_find(key("pp-shipments", "tabs-field")).is_none(), "no field until asked for");
+            assert!(window.try_find(key("pp-filter", "tabs-field")).is_some(), "the field stands in the tabs' row");
         })
         .expect("the window is open");
     }
