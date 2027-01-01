@@ -94,14 +94,15 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "IconButton::labelled",
         &[
             "primary", "tone", "pressed", "selected", "expanded", "disabled_because", "tooltip", "shortcut", "on_click", "dropdown_menu", "dropdown_menu_with_anchor",
-            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge", "under_way",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge", "under_way", "count",
         ],
     ),
     ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("IconButton::brand_in_rail", &["pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("CountBadge::new", &["in_row"]),
     ("ColumnHeader::new", &["points_to", "pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "plain", "focus"]),
-    ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
+    ("DockedPanel::new", &["context", "action", "hint", "focus", "on_close", "child"]),
+    ("WholeValue::new", &["code", "typing", "changed", "agent", "wrong", "note", "offer"]),
     ("docked_split", &["panel"]),
     ("ViewRow::new", &["time", "current", "selected", "on_click"]),
     ("ViewsHeading::new", &["only_current"]),
@@ -217,7 +218,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of", "closable"]),
     ("ResultItem::view", &["rows"]),
     // Board "table-query-bar".
-    ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "last_run", "elsewhere"]),
+    ("QueryBar::new", &["expand", "views", "filter", "limit", "run", "last_run", "elsewhere"]),
+    ("SetLine::new", &["chip"]),
     // Board "saved-rows".
     ("SavedMark::bar", &[]),
     ("SavedMark::cell", &["numeric"]),

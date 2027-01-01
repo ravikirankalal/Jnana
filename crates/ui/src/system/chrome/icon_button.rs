@@ -307,7 +307,8 @@ impl IconButton {
         self
     }
 
-    /// A count on its corner ([`CountBadge`]): none at 0, "99+" from 100.
+    /// A count ([`CountBadge`]), on a bar button's corner, or after a labelled
+    /// one's words: none at 0, "99+" from 100.
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
         self
@@ -698,6 +699,10 @@ impl RenderOnce for IconButton {
                 let news = words(text).id(SharedString::from(format!("{id}-badge"))).text_xs().text_color(Tone::Warning.fg(cx));
                 button.child(news)
             }
+            None => button,
+        };
+        let button = match self.count.filter(|n| *n > 0 && role == Role::Labelled) {
+            Some(n) => button.child(CountBadge::new(n).in_row().owned_by(&id)),
             None => button,
         };
         let button = match self.under_way.filter(|_| role == Role::Labelled) {
@@ -1131,6 +1136,24 @@ mod tests {
             assert_eq!(on("disclosure"), None, "it says expanded instead");
             assert_eq!(on("popover"), None);
             assert_eq!(on("plain"), None);
+        });
+    }
+
+    /// A labelled button's count stands after its words, inside it, and none
+    /// is drawn at 0.
+    #[gpui_kit::test]
+    fn a_labelled_button_counts_after_its_words(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::component::h_flex()
+                .child(IconButton::labelled("two", AppIcon::Filter, "Filter").count(2).named("Filter, 2 conditions"))
+                .child(IconButton::labelled("none", AppIcon::Filter, "Filter").count(0))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (button, count) = (window.find("two").bounds(), window.find("two-count").bounds());
+            assert!(count.size.width > gpui_kit::px(0.) && count.right() <= button.right() && count.left() > button.left(), "{count:?} in {button:?}");
+            assert_eq!(window.find("two").label(), Some("Filter, 2 conditions"));
+            assert!(window.try_find("none-count").is_none());
         });
     }
 
