@@ -147,6 +147,68 @@ fn a_narrow_naming_note_keeps_its_mark_beside_its_words(cx: &mut TestAppContext)
     });
 }
 
+/// The note after naming goes by itself after 6 s; the pointer over it stops
+/// that time, and a newer note has its own.
+#[gpui_kit::test]
+fn the_naming_note_leaves_by_itself(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    setup(cx);
+    let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, tab) = cx
+        .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, "SELECT * FROM orders;\n".into(), false, window, cx))))
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    tab.update_in(&mut vcx, |t, window, cx| {
+        t.set_connection(Some(id), cx);
+        t.name_queries_in_file(window, cx);
+    });
+    // Where the note is, if it is drawn.
+    let note = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        let at = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("query-name-note").map(|_| window.find("query-name-note").bounds().center())
+        });
+        vcx.run_until_parked();
+        at
+    };
+    let pass = |vcx: &mut VisualTestContext, ms: u64| {
+        vcx.executor().advance_clock(Duration::from_millis(ms));
+        vcx.run_until_parked();
+    };
+    assert!(note(&mut vcx).is_some());
+    pass(&mut vcx, 5_900);
+    assert!(note(&mut vcx).is_some(), "not yet");
+    pass(&mut vcx, 200);
+    assert!(note(&mut vcx).is_none(), "gone after 6 s");
+
+    // A second note, while the first's time would still be running, lives its
+    // own full time.
+    let name_another = |vcx: &mut VisualTestContext, sql: &'static str| {
+        tab.update_in(vcx, |t, window, cx| {
+            t.replace_lines(1, 0, sql, window, cx).expect("the editor takes it");
+            t.name_queries_in_file(window, cx);
+        });
+    };
+    name_another(&mut vcx, "SELECT * FROM customers;");
+    pass(&mut vcx, 4_000);
+    name_another(&mut vcx, "SELECT * FROM products;");
+    pass(&mut vcx, 5_000);
+    let at = note(&mut vcx).expect("the newer note stays its own 6 s");
+
+    vcx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+    pass(&mut vcx, 30_000);
+    assert!(note(&mut vcx).is_some(), "kept under the pointer");
+    vcx.simulate_mouse_move(gpui_kit::point(gpui_kit::px(1.), gpui_kit::px(600.)), None, gpui_kit::Modifiers::default());
+    pass(&mut vcx, 5_900);
+    assert!(note(&mut vcx).is_some());
+    pass(&mut vcx, 200);
+    assert!(note(&mut vcx).is_none(), "let go, it leaves");
+}
+
 #[gpui_kit::test]
 fn statements_are_numbered_and_the_cursor_statement_shows_run(cx: &mut TestAppContext) {
     let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
