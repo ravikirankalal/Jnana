@@ -450,9 +450,11 @@ impl Workspace {
                 let label = labels.get(&tab.entity_id()).cloned().unwrap_or_else(|| title.clone());
                 let table = tab.read(cx).home_target().cloned();
                 let file = tab.read(cx).file_path().map(jnana_scripts::display_path);
-                // A table tab says its table and where it is, "orders in
-                // shop", in its tooltip and its name: no line in the tab does.
-                let placed: Option<SharedString> = table.as_ref().map(|t| {
+                // A table tab says the table on show and where it is, "orders
+                // in shop", in its tooltip and its name: no line in the tab
+                // does. A followed key shows another table than the title's
+                // first.
+                let placed: Option<SharedString> = tab.read(cx).table_target().map(|t| {
                     let own = tab.read(cx).title();
                     if own.as_ref() == t.name().as_ref() {
                         format!("{own} in {}", t.schema()).into()
@@ -460,8 +462,19 @@ impl Workspace {
                         format!("{own}, {} in {}", t.name(), t.schema()).into()
                     }
                 });
+                // Until the connection is open the status bar names no
+                // database, so the tooltip does.
+                let database = tab.read(cx).table_target().and_then(|t| {
+                    let connections = ConnectionRegistry::global(cx).read(cx);
+                    let closed = connections.status(conn.id) != ConnStatus::Connected;
+                    let database = connections.profile(conn.id).map(|p| p.database.clone())?;
+                    (closed && !database.is_empty() && !database.eq_ignore_ascii_case(t.schema())).then_some(database)
+                });
                 let tip: SharedString = match (&placed, file) {
-                    (Some(placed), _) => format!("{placed}\nTable tab").into(),
+                    (Some(placed), _) => match &database {
+                        Some(database) => format!("{placed}, database {database}\nTable tab").into(),
+                        None => format!("{placed}\nTable tab").into(),
+                    },
                     (None, Some(path)) => format!("{title}\n{path}").into(),
                     (None, None) => format!("{title}\nQuery tab").into(),
                 };
@@ -736,7 +749,7 @@ impl Workspace {
     /// What a query or table tab of `connection` is titled in the bar: its
     /// own title, with the schema in front of a table's name while another
     /// schema's table of that name is open beside it.
-    fn query_tab_title(&self, connection: Uuid, tab: &Entity<QueryTab>, cx: &App) -> SharedString {
+    pub(super) fn query_tab_title(&self, connection: Uuid, tab: &Entity<QueryTab>, cx: &App) -> SharedString {
         let read = tab.read(cx);
         let title = read.title();
         let Some(table) = read.home_target().filter(|t| t.name().as_ref() == title.as_ref()) else { return title };

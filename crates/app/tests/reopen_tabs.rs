@@ -302,6 +302,15 @@ fn on_show(tab: &Entity<QueryTab>, cx: &mut TestAppContext) -> (Option<String>, 
     tab.read_with(cx, |t, _| (t.table_target().map(|t| t.name().to_string()), t.title().to_string()))
 }
 
+/// A followed key shows another table: the tab's name says that one.
+#[gpui_kit::test]
+fn a_followed_tab_s_name_says_the_table_on_show(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let orders = ui.open_table(cx, "public", "orders");
+    follow_to_customers(&ui, cx, &orders);
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "orders \u{203a} customers, customers in public")));
+}
+
 #[gpui_kit::test]
 fn choosing_the_home_table_returns_to_the_start_of_its_trail(cx: &mut TestAppContext) {
     let ui = boot(cx);
