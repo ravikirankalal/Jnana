@@ -135,12 +135,17 @@ fn the_lines_left_and_right_meet_when_the_session_is_lost(cx: &mut TestAppContex
     let id = simulated(&ui, cx);
     cx.update(|cx| jnana::agents::hold_for_test("CardBot", id, cx));
     push(&ui, cx, id, vec![lost(None, vec![], vec![]), SessionEvent::State(snap(1, Link::Lost))]);
+    // Wide enough for the bar's sentence on one line in the tests' font.
+    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(1900.), gpui_kit::px(900.)));
+    cx.run_until_parked();
     ui.look(cx, |window, _| {
         let strip = window.find("lost-strip").bounds();
+        let query = window.find("table-query-bar").bounds();
         let header = window.find("connection-header").bounds();
         assert_eq!(strip.size.height, jnana_ui::BAR_HEIGHT, "{strip:?}");
         assert_eq!(header.size.height, jnana_ui::BAR_HEIGHT * 2., "{header:?}");
-        assert_eq!(strip.bottom(), header.bottom(), "the lines meet");
+        assert_eq!(strip.top(), header.top(), "the bar stands first");
+        assert_eq!(query.bottom(), header.bottom(), "the lines meet");
         let button = window.find("connection-header-connect").bounds();
         let agent = window.find("connection-header-agent").bounds();
         assert!(agent.left() >= button.right() && agent.top() < button.bottom(), "beside {button:?}: {agent:?}");

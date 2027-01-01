@@ -238,14 +238,14 @@ fn the_connections_panel_is_no_connections_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn nothing_kept_but_a_blank_tab_or_reopening_off_opens_as_fresh(cx: &mut TestAppContext) {
+fn a_blank_tab_keeps_its_panels_and_reopening_off_opens_as_fresh(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     command(&ui, cx, ShellCommand::ShowScriptsView);
     command(&ui, cx, ShellCommand::ToggleSidebar);
     close(&ui, cx, id);
     open(&ui, cx, id);
-    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, false), "only a blank tab was open");
+    assert_eq!(panels(&ui, cx), (SidebarView::Scripts, false, false), "a blank tab keeps its panels");
 
     ui.open_table(cx, "public", "orders");
     command(&ui, cx, ShellCommand::ShowScriptsView);

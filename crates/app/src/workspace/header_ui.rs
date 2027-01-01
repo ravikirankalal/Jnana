@@ -890,8 +890,9 @@ impl Workspace {
                 .map(|d| if bare { d.flex_none() } else { d.min_w(rems(4.5)).overflow_hidden() })
                 .items_center()
                 .gap(rems(0.25))
-                .pl(if busy { rems(0.375) } else { rems(0.) })
-                .when(!busy && !buttoned, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
+                .pl(if busy || beside_button || !others.is_empty() { rems(0.375) } else { rems(0.) })
+                // The dot goes where it would only take the mark's room.
+                .when(!busy && !buttoned && others.is_empty(),|d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
                 .child(keyboard_button(button, activate).min_w_0())
         });
         let others_button = others.first().copied().map(|to| {

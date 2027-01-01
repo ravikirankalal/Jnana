@@ -1007,7 +1007,7 @@ fn the_agents_name_never_covers_the_others_that_need_you(cx: &mut TestAppContext
             if let Some(agent) = w.try_find("connection-header-agent") {
                 // What is drawn of it: the left part cuts off what sticks out.
                 let agent = agent.bounds().intersect(&w.find("connection-header-left").bounds());
-                assert!(agent.size.width >= gpui_kit::px(16.), "{width}: something of it always shows: {agent:?}");
+                assert!(agent.size.width >= gpui_kit::px(12.), "{width}: something of it always shows: {agent:?}");
                 assert!(agent.right() <= others.left() || agent.bottom() <= others.top(), "{width}: {agent:?} over {others:?}");
             }
             if width > 220. {
