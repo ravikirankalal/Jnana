@@ -456,11 +456,13 @@ impl ResultsGrid {
             Some(v) => {
                 let long = too_long(v);
                 let binary = column.kind == ValueKind::Binary;
-                // A long value is told by its bytes: nothing reads it all.
-                let size = match v.strip_prefix("\\x").or_else(|| v.strip_prefix("0x")).filter(|_| binary) {
-                    Some(hex) => counted(hex.len() / 2, "byte"),
-                    None if long => counted(v.len(), "byte"),
-                    None => {
+                // Bytes are told as bytes, two hex digits each (with or
+                // without a prefix: each engine writes its own). A long text
+                // is told by its bytes too: nothing reads it all.
+                let size = match binary {
+                    true => counted(v.strip_prefix("\\x").or_else(|| v.strip_prefix("0x")).unwrap_or(v).len() / 2, "byte"),
+                    false if long => counted(v.len(), "byte"),
+                    false => {
                         let chars = counted(v.chars().count(), "character");
                         match v.contains('\n') {
                             true => format!("{}, {chars}", counted(v.split('\n').count(), "line")),

@@ -113,13 +113,16 @@ impl ResultsGrid {
 
     /// The panel's field filled with `text`, the cursor at its end.
     pub(super) fn new_panel_field(text: String, window: &mut Window, cx: &mut Context<TableState<Self>>) -> (Field, Subscription) {
-        let (field, subscription) = Self::new_lines(String::new(), true, window, cx);
-        field.replace(text, window, cx);
+        // Filled as the field is made, not typed in: ⌘Z must never undo the
+        // value itself away.
+        let (field, subscription) = Self::new_lines(text, true, window, cx);
+        field.to_end(cx);
         (field, subscription)
     }
 
-    /// Several lines filled with `after`, the cursor before it; `panel`: as
-    /// tall as the panel gives, else growing with its rows.
+    /// Several lines filled with `after`, the cursor before it (what fills
+    /// them is no step of ⌘Z); `panel`: as tall as the panel gives, else
+    /// growing with its rows.
     fn new_lines(after: String, panel: bool, window: &mut Window, cx: &mut Context<TableState<Self>>) -> (Field, Subscription) {
         let area = cx.new(|cx| {
             let state = TextareaState::new(window, cx);
@@ -170,11 +173,15 @@ impl ResultsGrid {
                 };
                 let head = value.get(..selected.start).unwrap_or(&value);
                 let tail = value.get(selected.end..).unwrap_or_default();
-                let before = format!("{head}{added}");
+                let (at, around) = (head.len(), format!("{head}{tail}"));
                 // A break typed or pasted into a cell goes on in the panel.
+                // Only what was added is typed in, so ⌘Z takes that alone.
                 let panel = table.delegate().paneled;
-                let (field, subscription) = Self::new_lines(tail.to_string(), panel, window, cx);
-                field.replace(before, window, cx);
+                let (field, subscription) = Self::new_lines(around, panel, window, cx);
+                if let Field::Lines(area) = &field {
+                    area.update(cx, |area, cx| area.set_selected_range(at..at, cx));
+                }
+                field.replace(added.to_string(), window, cx);
                 if panel {
                     table.delegate_mut().keep_whole_open(window, cx);
                     if let Field::Lines(area) = &field {

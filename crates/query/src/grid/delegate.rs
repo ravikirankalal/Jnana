@@ -505,7 +505,9 @@ impl TableDelegate for ResultsGrid {
             Some(text) if !cut => cell.child(div().truncate().child(text)).into_any_element(),
             Some(text) => {
                 let group = SharedString::from(format!("cut-{r}-{c}"));
-                let shown = IconButton::new(SharedString::from(format!("whole-{r}-{c}")), AppIcon::Maximize, "Show whole value");
+                // Out of the Tab order: a screenful of cut cells would hold
+                // Tab in the grid (⇧↵ is the keyboard's way).
+                let shown = IconButton::new(SharedString::from(format!("whole-{r}-{c}")), AppIcon::Maximize, "Show whole value").keep_focus_in_place();
                 let shown = if self.key_cell == Some((row_ix, col_ix)) { shown } else { shown.reveal_on_hover(group.clone()) };
                 let opens = !self.is_editing() && self.marks.as_ref().is_none_or(|m| m.group.is_none());
                 cell.group(group)

@@ -274,6 +274,42 @@ fn commit_while_typing_keeps_the_text_and_the_panel(cx: &mut TestAppContext) {
     assert_eq!(context(&mut vcx).as_deref(), Some("text · 101 characters"));
 }
 
+/// ⌘Z in the panel: while typing it undoes the typing; once the value is
+/// kept it is the cell's own, from the rows or from the value read.
+#[gpui_kit::test]
+fn undo_in_the_panel_undoes_typing_and_then_the_change(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+    choose(&table, &mut vcx, 0, 3);
+    open(&controls, &mut vcx, 0, 3);
+    type_in(&mut vcx, "z");
+    key(&mut vcx, undo);
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 100 characters"), "the typing");
+    // With nothing typed left, ⌘Z never takes the value itself away.
+    key(&mut vcx, undo);
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 100 characters"));
+    assert!(table.read_with(&vcx, |t, _| t.delegate().is_typing()), "still typed into");
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+    for from_the_value in [false, true] {
+        open(&controls, &mut vcx, 0, 3);
+        type_in(&mut vcx, "y");
+        // Another cell keeps it; back on the first, in the rows.
+        choose(&table, &mut vcx, 1, 3);
+        choose(&table, &mut vcx, 0, 3);
+        assert_eq!(changes(&controls, &mut vcx).len(), 1, "kept");
+        if from_the_value {
+            table.update_in(&mut vcx, |t, window, cx| {
+                let area = ResultsGrid::whole_view(t, window, cx).expect("open").area;
+                area.update(cx, |area, cx| area.focus(window, cx));
+            });
+            draw(&mut vcx);
+        }
+        key(&mut vcx, undo);
+        assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new(), "from the value: {from_the_value}");
+    }
+}
+
 /// A table tab answers the key too, edited or not.
 #[gpui_kit::test]
 fn shift_enter_opens_and_closes_the_panel_in_a_table_tab(cx: &mut TestAppContext) {

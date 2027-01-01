@@ -30,9 +30,18 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
     let typed = grid.panel_area();
     let typing = grid.typing(cx).filter(|_| typed.is_some());
     let count = grid.typed_chars().filter(|_| typed.is_some()).and_then(|(chars, col)| {
-        let type_name = grid.columns().get(col)?.type_name.to_ascii_lowercase();
-        let unit = if chars == 1 { "character" } else { "characters" };
-        Some(SharedString::from(format!("{type_name} · {} {unit}", jnana_db::fmt::count(chars as u64))))
+        let column = grid.columns().get(col)?;
+        // Bytes typed as hex digits, two each, after a prefix where written.
+        let (size, unit) = match column.kind {
+            jnana_db::ValueKind::Binary => {
+                let mut start = typed.as_ref()?.read(cx).text().chars();
+                let prefixed = matches!((start.next(), start.next()), (Some('0' | '\\'), Some('x')));
+                (chars.saturating_sub(if prefixed { 2 } else { 0 }) / 2, "byte")
+            }
+            _ => (chars, "character"),
+        };
+        let plural = if size == 1 { "" } else { "s" };
+        Some(SharedString::from(format!("{} · {} {unit}{plural}", column.type_name.to_ascii_lowercase(), jnana_db::fmt::count(size as u64))))
     });
     let note = grid.value_note();
     let muted = cx.theme().muted_foreground;
