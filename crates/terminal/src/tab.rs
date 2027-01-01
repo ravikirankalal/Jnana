@@ -424,6 +424,8 @@ pub struct TerminalTab {
     /// `JNANA_TIMING`: the last frame's `sync_quoted_ink` and
     /// `mount_grids` times (zero when the log is off).
     build_parts: std::cell::Cell<(Duration, Duration)>,
+    /// Each block's lines as drawn (long values cut), made once.
+    drawn: crate::drawn::DrawnCache,
     /// The blocks whose "Show all N rows" line was clicked (every row shows
     /// in place). Per result, in memory only.
     expanded_blocks: std::collections::HashSet<u64>,
@@ -725,6 +727,7 @@ impl TerminalTab {
             frame_began: std::cell::Cell::new(None),
             finished_at: std::cell::Cell::new(None),
             build_parts: std::cell::Cell::new((Duration::ZERO, Duration::ZERO)),
+            drawn: Default::default(),
             expanded_blocks: std::collections::HashSet::new(),
             folded: None,
             fold_focus: cx.focus_handle(),

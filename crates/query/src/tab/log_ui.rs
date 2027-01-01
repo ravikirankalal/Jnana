@@ -34,7 +34,7 @@ use gpui_kit::{
 };
 use jnana_activity::OpenActivityQuery;
 use jnana_activity::groups::{self, Own};
-use jnana_db::console::{Console, LineRole};
+use jnana_db::console::{Console, LineRole, drawn_value};
 use jnana_db::{ActivityEntry, Engine, Origin, Outcome, ResultSet, StatementKind, StatementResult, fmt};
 use jnana_terminal::block::step_selection;
 use jnana_terminal::{NextBlock, OpenBlockMenu, OpenBlockResult, PrevBlock};
@@ -53,11 +53,6 @@ use crate::formats::{FormatOptions, ResultRows};
 /// Rows a result shows in Activity, over its count and "Open" (the user's:
 /// five, where the Terminal shows ten before "Show all").
 const ROWS_SHOWN: usize = 5;
-/// The most of one value its block prints, in characters and in lines: a
-/// longer one ends in "…" there (the tab "Open" gives has all of it), so one
-/// huge value can't stall a draw.
-const CELL_CHARS: usize = 500;
-const CELL_LINES: usize = 5;
 /// The newest blocks a first look builds: a screenful and more.
 const TAIL: usize = 16;
 /// Older blocks measured in one frame after that.
@@ -107,22 +102,12 @@ fn say_not_shown(told: Option<String>, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// A value cut to what a block prints of it.
-fn cut_cell(value: &str) -> Box<str> {
-    let long = value.char_indices().nth(CELL_CHARS).map(|(at, _)| at);
-    let tall = value.match_indices('\n').nth(CELL_LINES - 1).map(|(at, _)| at);
-    match long.into_iter().chain(tall).min() {
-        Some(at) => format!("{}…", &value[..at]).into(),
-        None => value.into(),
-    }
-}
-
 /// A result's first `rows` rows as the engine's client prints them, with the
 /// user's terminal settings. The client's count line is left out: it would
 /// count these rows only.
 fn printed(result: &KeptResult, rows: usize, cx: &App) -> Vec<SharedString> {
     let engine = result.source.engine;
-    let cells = result.cells[..rows * result.columns.len()].iter().map(|v| v.as_deref().map(cut_cell)).collect();
+    let cells = result.cells[..rows * result.columns.len()].iter().map(|v| v.as_deref().map(|v| drawn_value(v).into())).collect();
     let statement = StatementResult {
         sql: result.source.sql.clone(),
         outcome: Outcome::Rows(ResultSet { columns: result.columns.clone(), cells, truncated: false }),

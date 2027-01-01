@@ -53,7 +53,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
-use jnana_ui::system::{BlockFrame,BlockLine, IconButton, OutputSurface, StatementLines, StatementRow, offscreen_spacers, spacer};
+use jnana_ui::system::{BlockFrame,BlockLine, CappedLine, IconButton, OutputSurface, StatementLines, StatementRow, offscreen_spacers, spacer};
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::words::{
@@ -620,11 +620,16 @@ impl TerminalTab {
         let mounted = self.grids.get(&block.id).filter(|_| has_bar && block.show_as == block::ShowAs::Grid);
         let printed: &[Line] = if mounted.is_some() { &[] } else { visible };
         let lap_began = lap_start();
-        let widest = printed.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
-        let lines: Vec<AnyElement> = printed
-            .iter()
-            .enumerate()
-            .map(|(li, l)| (marked.contains(&li), l))
+        // Drawn as cut: a long value never costs a frame its whole length.
+        let cut = (!printed.is_empty()).then(|| self.drawn.of(block.id, &block.lines));
+        let shown = printed.iter().enumerate().filter_map(|(li, whole)| {
+            let drawn = cut.as_ref()?;
+            Some((li, drawn.line(li, whole)?, drawn.width(li)))
+        });
+        let mut widest = 0;
+        let lines: Vec<AnyElement> = shown
+            .inspect(|(_, _, width)| widest = widest.max(*width))
+            .map(|(li, l, _)| (marked.contains(&li), l))
             .map(|(hl, l)| {
                 let drawn = self.render_line(block, l, result_h, &tab, &faint, cx);
                 if hl {
@@ -649,6 +654,7 @@ impl TerminalTab {
         // Shown as CSV, JSON, a summary… (phase 9b) in place of the lines.
         let shaped = self.render_show_as(block, result_h, cx);
         let hidden = if shaped.is_some() { 0 } else { hidden };
+        let shaped_none = shaped.is_none();
         lap(LAP_LINES, lap_began);
         // Annotate's note (10): a faint agent-tint box with the mark and
         // the name, no rail.
@@ -775,6 +781,11 @@ impl TerminalTab {
             grid_empty,
             surface.map(IntoElement::into_any_element),
             self.result_capped(block),
+            // Printed lines that are not drawn whole say so, and where all is.
+            cut.as_ref().filter(|d| d.cut && shaped_none).map(|_| {
+                let whole = if has_bar { "Grid has the whole value; " } else { "" };
+                CappedLine::new(("terminal-block-cut", block.id), format!("Long values end in “…” here. {whole}Copy keeps every character.")).into_any_element()
+            }),
             foot,
             open,
             note.map(IntoElement::into_any_element),

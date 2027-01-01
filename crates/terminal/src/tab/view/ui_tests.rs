@@ -922,6 +922,44 @@ fn a_new_result_is_raw_and_a_restored_one_keeps_its_view(cx: &mut TestAppContext
     assert_eq!(result_shown(cx, window, second).bar.as_deref(), Some("Result bar: 3 rows, shown as Raw"));
 }
 
+/// A value of 1 MB in Raw: what is drawn is short (its row, and the others
+/// padded to it), the block says so, and Copy has every character.
+#[gpui_kit::test]
+fn a_huge_value_is_drawn_short_and_copied_whole(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let value = format!("{{\t{}}}", "x".repeat(1 << 20));
+    let mut result = cart_lines(0);
+    result.sql = "select id, doc from docs;".into();
+    result.outcome = jnana_db::Outcome::Rows(jnana_db::ResultSet {
+        columns: vec![jnana_db::Column::new("id", "int8"), jnana_db::Column::new("doc", "jsonb")],
+        cells: vec![Some("1".into()), Some(value.as_str().into()), Some("2".into()), Some("{}".into())],
+        truncated: false,
+    });
+    let id = tab.update(cx, |t, cx| {
+        t.blocks.clear();
+        let id = push_answer(t, &result, cx);
+        cx.notify();
+        id
+    });
+    let wide = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let said = window.find(ElementId::NamedInteger("terminal-block-cut".into(), id)).label().map(str::to_string).unwrap_or_default();
+            assert!(said.starts_with("Long values end in “…” here."), "{said}");
+            tab.read(cx).result_scroll(id).max_offset().x
+        })
+        .expect("the test window is open");
+    assert!(wide < px(20_000.), "500 characters and their padding are drawn, not a megabyte: {wide:?}");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::from(gpui_kit::SharedString::from(format!("terminal-result-copy-{id}"))), cx);
+    })
+    .expect("the test window is open");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
+    assert!(copied.contains(&value), "every character, the tab too: {} bytes copied", copied.len());
+}
+
 /// Boards `terminal-zero-row` and `statement-unit`: a SELECT that matched
 /// nothing keeps its grid's header, one row under it that says "No results
 /// found" in the middle of the block's width, and the last line with Grid |
