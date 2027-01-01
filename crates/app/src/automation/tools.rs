@@ -256,7 +256,7 @@ fn resolve_terminal(args: &Value, ws: &Entity<Workspace>, cx: &App) -> Result<En
 }
 
 fn block_json(b: &Block) -> Value {
-    let (_, hidden) = b.visible();
+    let hidden = b.drawn_len().saturating_sub(b.shown);
     json!({
         "id": b.id,
         "prompt": b.prompt,

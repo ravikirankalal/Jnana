@@ -88,7 +88,7 @@ impl TerminalTab {
     /// Whether "Show more" has opened the block's printed result past its
     /// first [`PAGE_LINES`] lines.
     pub(super) fn lines_opened(&self, block: &Block) -> bool {
-        block.show_as.is_grid_or_table() && block.shown > PAGE_LINES && block.lines.len() > PAGE_LINES
+        block.show_as.is_grid_or_table() && block.shown > PAGE_LINES && block.drawn_len() > PAGE_LINES
     }
 
     /// What the block's menu offers for its result: `Some(true)` "Show

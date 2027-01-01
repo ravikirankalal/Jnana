@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Engine, Outcome, StatementResult};
+use crate::{Engine, Outcome, ResultSet, StatementResult};
 
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
 pub use run::{AfterLoad, Copied, after_failed_load, copy_in, copy_out, describe, server_output};
@@ -51,7 +51,6 @@ pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
 pub use lines::{CellKind, CellSpan, DRAWN_CHARS, DRAWN_LINES, FormattedLine, LineRole, drawn_value};
-pub use scan::width as display_width;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -725,6 +724,41 @@ impl Console {
             }
             _ => out,
         }
+    }
+
+    /// [`Self::format_lines`] as a block draws it, when a value of the rows
+    /// is not drawn as it is: the client's own print of the values through
+    /// [`drawn_value`], so widths, headings and rules are those of what is
+    /// drawn, and every row is there. `None` when every value is drawn whole.
+    /// The flag says a value was cut (a tab drawn as "→" alone is not).
+    pub fn format_drawn(&self, result: &StatementResult, expanded: bool) -> Option<(Vec<FormattedLine>, bool)> {
+        let Outcome::Rows(rows) = &result.outcome else { return None };
+        if rows.cells.iter().flatten().all(|v| matches!(drawn_value(v), std::borrow::Cow::Borrowed(_))) {
+            return None;
+        }
+        let mut cut = false;
+        let cells = rows
+            .cells
+            .iter()
+            .map(|v| {
+                v.as_deref().map(|v| {
+                    let shown = drawn_value(v);
+                    cut |= shown.ends_with('…') && !v.ends_with('…');
+                    Box::from(shown.as_ref())
+                })
+            })
+            .collect();
+        let short = StatementResult {
+            sql: result.sql.clone(),
+            outcome: Outcome::Rows(ResultSet { columns: rows.columns.clone(), cells, truncated: rows.truncated }),
+            elapsed: result.elapsed,
+            error_kind: result.error_kind,
+            note: result.note.clone(),
+            kind: result.kind,
+            warnings: result.warnings,
+            sent: result.sent.clone(),
+        };
+        Some((self.format_lines(&short, expanded), cut))
     }
 
     /// The line a finished data load prints: psql `COPY 3`, mysql `Query

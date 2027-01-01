@@ -960,6 +960,96 @@ fn a_huge_value_is_drawn_short_and_copied_whole(cx: &mut TestAppContext) {
     assert!(copied.contains(&value), "every character, the tab too: {} bytes copied", copied.len());
 }
 
+/// The block of `rows` (two columns) as `engine`'s client prints it.
+fn push_table(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>, engine: jnana_db::Engine, columns: [&str; 2], rows: &[[String; 2]]) -> u64 {
+    let mut result = cart_lines(0);
+    result.sql = "select * from notes;".into();
+    result.outcome = jnana_db::Outcome::Rows(jnana_db::ResultSet {
+        columns: columns.map(|c| jnana_db::Column::new(c, "text")).to_vec(),
+        cells: rows.iter().flatten().map(|v| Some(v.as_str().into())).collect(),
+        truncated: false,
+    });
+    tab.update(cx, |t, cx| {
+        t.engine = engine;
+        t.console = jnana_db::console::Console::new(engine);
+        t.blocks.clear();
+        let id = push_answer(t, &result, cx);
+        cx.notify();
+        id
+    })
+}
+
+/// What block 0 draws, as text.
+fn drawn_text(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>) -> Vec<String> {
+    tab.read_with(cx, |t, _| t.blocks[0].shown_lines(usize::MAX).lines.iter().map(|l| l.text.clone()).collect())
+}
+
+/// The mysql client makes a column as wide as a value, its line breaks
+/// included: a 1 MB log is drawn from its cut form, borders and rows too.
+#[gpui_kit::test]
+fn a_huge_log_in_a_mysql_table_is_drawn_short(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let log = "a line of the log\n".repeat(60_000);
+    push_table(cx, &tab, jnana_db::Engine::MySql, ["id", "log"], &[["1".into(), log.clone()], ["2".into(), "short".into()]]);
+    let lines = drawn_text(cx, &tab);
+    assert!(lines.iter().all(|l| l.chars().count() < 1_200), "borders and rows as wide as what is drawn");
+    assert!(lines.iter().any(|l| l.contains('…')) && lines.iter().any(|l| l.contains("short")), "cut, and no row lost: {}", lines.len());
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).expect("the test window is open");
+    assert!(tab.read_with(cx, |t, _| t.blocks[0].output_text().len() > log.len()), "the block keeps every character");
+}
+
+/// A SQL*Plus row may start "| ": it is a value, and every row is drawn.
+#[gpui_kit::test]
+fn a_sqlplus_value_that_starts_with_a_bar_hides_no_row(cx: &mut TestAppContext) {
+    let (_, tab) = open_tab(cx);
+    let rows: Vec<[String; 2]> = (0..10).map(|i| [format!("| a note {i}"), "x".into()]).collect();
+    push_table(cx, &tab, jnana_db::Engine::Oracle, ["NOTE", "B"], &rows);
+    let lines = drawn_text(cx, &tab);
+    for i in 0..10 {
+        assert!(lines.iter().any(|l| l.contains(&format!("| a note {i}"))), "row {i}: {lines:?}");
+    }
+}
+
+/// Wide letters beside a long value are drawn once, in their place.
+#[gpui_kit::test]
+fn wide_letters_beside_a_long_value_are_drawn_once(cx: &mut TestAppContext) {
+    let (_, tab) = open_tab(cx);
+    push_table(cx, &tab, jnana_db::Engine::Postgres, ["doc", "name"], &[["y".repeat(1 << 20), "東京都".into()], ["z".into(), "東京都".into()]]);
+    let lines = drawn_text(cx, &tab);
+    let named: Vec<&String> = lines.iter().filter(|l| l.contains('東')).collect();
+    assert_eq!(named.len(), 2, "{lines:?}");
+    for l in named {
+        assert_eq!(l.matches("東京都").count(), 1, "{l}");
+        assert!(l.chars().count() < 600, "{l}");
+    }
+}
+
+/// "Show more" counts the lines that are drawn: after a value of 10,000
+/// lines one press shows what is left.
+#[gpui_kit::test]
+fn show_more_after_a_value_of_many_lines_shows_the_rest(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let mut rows: Vec<[String; 2]> = vec![["0".into(), "a\n".repeat(10_000)]];
+    rows.extend((1..=300).map(|i| [i.to_string(), "b".into()]));
+    let id = push_table(cx, &tab, jnana_db::Engine::Postgres, ["id", "v"], &rows);
+    tab.update(cx, |t, cx| {
+        t.expanded_blocks.insert(id);
+        cx.notify();
+    });
+    let total = drawn_text(cx, &tab).len();
+    assert!(total > crate::block::PAGE_LINES && total < 2 * crate::block::PAGE_LINES, "five lines of the value, not 10,000: {total}");
+    let more = ElementId::NamedInteger("terminal-more".into(), id);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let said = window.find(more.clone()).label().map(str::to_string).unwrap_or_default();
+        assert_eq!(said, format!("Show more · {} more lines", total - crate::block::PAGE_LINES));
+        window.click(more.clone(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(more.clone()).is_none(), "all drawn");
+    })
+    .expect("the test window is open");
+}
+
 /// Boards `terminal-zero-row` and `statement-unit`: a SELECT that matched
 /// nothing keeps its grid's header, one row under it that says "No results
 /// found" in the middle of the block's width, and the last line with Grid |

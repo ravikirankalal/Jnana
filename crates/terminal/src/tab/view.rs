@@ -587,18 +587,15 @@ impl TerminalTab {
             };
             BlockLine::new(("terminal-still-running", block.id as usize), words)
         });
-        let (visible, hidden) = block.visible();
         // A limited result under the bar (phase 25): Raw shows its first ten
         // lines, then the "Show all" line stands for the rest.
         let more_hidden = self.rows_hidden(block);
-        let (visible, hidden) = if more_hidden.is_some() {
-            (&visible[..visible.len().min(result_grid::RESULT_ROWS)], 0)
-        } else if self.rows_cut(block).is_some() {
-            // Expanded past the grid's limit: the printed stand-in stops at
-            // the same row, under the same "not shown" line.
-            (&visible[..visible.len().min(result_grid::SHOW_ALL_LIMIT)], 0)
+        // Expanded past the grid's limit: the printed stand-in stops at the
+        // same row, under the same "not shown" line.
+        let limit = if more_hidden.is_some() {
+            Some(result_grid::RESULT_ROWS)
         } else {
-            (visible, hidden)
+            self.rows_cut(block).map(|_| result_grid::SHOW_ALL_LIMIT)
         };
         let tab = cx.weak_entity();
         // NULLs and the table's rules in the line-number grey (6).
@@ -608,28 +605,27 @@ impl TerminalTab {
         // an ochre wash with ink, semibold text (6).
         // Run 9: the rows are found only when some are highlighted (they
         // were scanned over every line, every frame).
-        let marked: std::collections::HashSet<usize> = if block.highlight.is_empty() {
-            Default::default()
-        } else {
-            let rows = block.data_rows();
-            block.highlight.iter().filter_map(|r| rows.get(*r).copied()).collect()
-        };
         // A result drawn as the grid never shows its printed lines: they are
         // not built (they were built every frame and thrown away).
         let has_bar = self.result_bar_shown(block, cx);
         let mounted = self.grids.get(&block.id).filter(|_| has_bar && block.show_as == block::ShowAs::Grid);
-        let printed: &[Line] = if mounted.is_some() { &[] } else { visible };
+        // The lines as drawn (a long value cut), and only those in sight.
+        let printed = block.shown_lines(if mounted.is_some() { 0 } else { limit.map_or(block.shown, |l| l.min(block.shown)) });
+        // Behind "Show more": none where the result's own line says the rest.
+        let hidden = if limit.is_some() { 0 } else { printed.total.saturating_sub(printed.lines.len()) };
+        let marked: std::collections::HashSet<usize> = if block.highlight.is_empty() {
+            Default::default()
+        } else {
+            let rows = block::Block::data_rows_in(&printed.lines);
+            block.highlight.iter().filter_map(|r| rows.get(*r).copied()).collect()
+        };
         let lap_began = lap_start();
-        // Drawn as cut: a long value never costs a frame its whole length.
-        let cut = (!printed.is_empty()).then(|| self.drawn.of(block.id, &block.lines));
-        let shown = printed.iter().enumerate().filter_map(|(li, whole)| {
-            let drawn = cut.as_ref()?;
-            Some((li, drawn.line(li, whole)?, drawn.width(li)))
-        });
-        let mut widest = 0;
-        let lines: Vec<AnyElement> = shown
-            .inspect(|(_, _, width)| widest = widest.max(*width))
-            .map(|(li, l, _)| (marked.contains(&li), l))
+        let widest = block.widest(&printed.lines);
+        let lines: Vec<AnyElement> = printed
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(li, l)| (marked.contains(&li), &**l))
             .map(|(hl, l)| {
                 let drawn = self.render_line(block, l, result_h, &tab, &faint, cx);
                 if hl {
@@ -741,7 +737,7 @@ impl TerminalTab {
             let x = self.result_scroll(block_id);
             // Prose wraps at the surface's edge, so its content is as wide as
             // the surface, not as its longest line.
-            let prose = shaped.is_none() && prose_only(visible);
+            let prose = shaped.is_none() && prose_only(block.visible().0);
             let group: SharedString = format!("terminal-result-{block_id}").into();
             let copy = self.result_copy(ix, block, selected, group.clone(), cx);
             // QA P20-10: one axis per gesture. A sideways gesture over a wide
@@ -782,7 +778,7 @@ impl TerminalTab {
             surface.map(IntoElement::into_any_element),
             self.result_capped(block),
             // Printed lines that are not drawn whole say so, and where all is.
-            cut.as_ref().filter(|d| d.cut && shaped_none).map(|_| {
+            (printed.cut && shaped_none).then(|| {
                 CappedLine::new(("terminal-block-cut", block.id), "Long values end in “…” here. Copy keeps every character.").into_any_element()
             }),
             foot,
