@@ -391,6 +391,33 @@ fn a_table_of_few_columns_ignores_the_folds(cx: &mut TestAppContext) {
     assert!(pane.there(cx, "inspector-col-c1") && !pane.there(cx, "inspector-col-c2"));
 }
 
+/// The names of the panel's places, as a screen reader says them.
+fn places(pane: &Pane, cx: &mut TestAppContext) -> Vec<String> {
+    let mut said = Vec::new();
+    pane.act(cx, |window, _| {
+        said = window.find_all_by_role(gpui_kit::Role::Tab).iter().filter_map(|tab| tab.label().map(str::to_string)).collect();
+    });
+    said
+}
+
+#[gpui_kit::test]
+fn the_chosen_place_stays_when_another_table_comes(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders", "customers", "paid"]);
+    let on = |cx: &mut TestAppContext| pane.inspector.read_with(cx, |i, _| i.shown().0);
+    pane.loaded(cx, orders(2));
+    assert_eq!(places(&pane, cx), ["Columns", "Keys & indexes, 0", "DDL"]);
+    pane.click(cx, "inspector-places-tab-1");
+    assert_eq!(on(cx), "keys");
+    pane.loaded(cx, TableDetails::empty("public", "customers", ObjectKind::Table));
+    assert_eq!(on(cx), "keys", "another table, the same place");
+    // A view has no keys: its columns, until a table comes.
+    pane.loaded(cx, TableDetails::empty("public", "paid", ObjectKind::View));
+    assert_eq!(on(cx), "columns");
+    assert_eq!(places(&pane, cx), ["Columns", "DDL"]);
+    pane.loaded(cx, orders(2));
+    assert_eq!(on(cx), "keys");
+}
+
 #[gpui_kit::test]
 fn a_foreign_key_shows_where_it_leads_and_goes_there(cx: &mut TestAppContext) {
     let pane = boot(cx, &["orders", "customers"]);

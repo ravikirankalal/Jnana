@@ -31,20 +31,18 @@ use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, v_flex,
+    ActiveTheme as _, v_flex,
     input::{EditorState, InputEvent, InputState},
-    tab::{Tab, TabBar},
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _,
-    rems,
 };
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ForeignKeys, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails};
 use jnana_ui::AppIcon;
 use jnana_ui::intent::Intent;
-use jnana_ui::system::{EmptyState, ErrorNote, LoadingRow};
+use jnana_ui::system::{EmptyState, ErrorNote, LoadingRow, SheetTab, SheetTabs};
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
@@ -383,7 +381,6 @@ impl Inspector {
         self.object = object;
         self.stale = true;
         self.moved = true;
-        self.place = Place::Columns;
         self.columns.forget();
         self.relist(cx);
         cx.notify();
@@ -426,7 +423,16 @@ impl Inspector {
     /// read, and why they can't be read.
     pub fn shown(&self) -> (&'static str, Option<(Arc<TableDetails>, Vec<DetailsPart>)>, Option<&SharedString>) {
         let details = self.details().map(|d| (d.clone(), DetailsPart::ALL.into_iter().filter(|p| self.has(*p)).collect()));
-        (self.place.noun(), details, self.blocked.as_ref())
+        (self.place_shown().noun(), details, self.blocked.as_ref())
+    }
+
+    /// The place on show: the chosen one, which stays when another table
+    /// comes; a view, having no keys, shows its columns meanwhile.
+    fn place_shown(&self) -> Place {
+        match self.place {
+            Place::Keys if self.kind == ObjectKind::View => Place::Columns,
+            place => place,
+        }
     }
 
     fn on_connections_event(&mut self, _: Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
@@ -518,14 +524,11 @@ impl Inspector {
             .or_insert_with(|| Entry::new(TableDetails::empty(&schema, &name, kind), now));
         entry.used = now;
         self.kind = entry.details.kind;
-        // A plain view has neither keys nor indexes.
-        if self.kind == ObjectKind::View && self.place == Place::Keys {
-            self.place = Place::Columns;
-        }
+        let shown = self.place_shown();
         // One read at a time, so that clicking through tables leaves one
         // waiting, not one per part. On PostgreSQL and MySQL it brings every
         // part; on Oracle the next is asked for when it is back.
-        let parts = self.place.parts();
+        let parts = shown.parts();
         let reading = parts.iter().any(|part| entry.loading[part.index()].is_some());
         let keyless = |part: DetailsPart| self.kind == ObjectKind::View && part == DetailsPart::Constraints;
         if !reading && let Some(&part) = parts.iter().find(|part| !keyless(**part) && entry.needs_read(**part, now)) {
@@ -539,7 +542,7 @@ impl Inspector {
         }
         evict(&mut self.entries, &object);
         self.relist(cx);
-        if self.place == Place::Keys {
+        if shown == Place::Keys {
             ForeignKeys::global(cx).update(cx, |keys, cx| keys.want_all(id, cx));
         }
         cx.notify();
@@ -556,7 +559,7 @@ impl Inspector {
                     let now = Instant::now();
                     entry.store(&read, now);
                     // The place's next part, once this one is drawn.
-                    let rest = self.place.parts().iter().any(|p| *p != part && entry.needs_read(*p, now));
+                    let rest = self.place_shown().parts().iter().any(|p| *p != part && entry.needs_read(*p, now));
                     self.stale |= rest && self.object.as_ref() == Some(object);
                 }
                 // Replaced by a later read in the slot: left unread, asked
@@ -605,7 +608,7 @@ impl Inspector {
     }
 
     fn reading(&self) -> bool {
-        self.entry().is_some_and(|e| self.place.parts().iter().any(|part| e.loading[part.index()].is_some()))
+        self.entry().is_some_and(|e| self.place_shown().parts().iter().any(|part| e.loading[part.index()].is_some()))
     }
 
     /// The keyboard goes back where it was before the panel had it.
@@ -617,31 +620,29 @@ impl Inspector {
     }
 
     fn render_places(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let count = |n: Option<usize>| n.map(|n| div().ml(rems(0.375)).text_xs().text_color(muted).child(n.to_string()));
+        // A plain view has neither keys nor indexes.
         let places: Vec<Place> = [Some(Place::Columns), (self.kind != ObjectKind::View).then_some(Place::Keys), Some(Place::Ddl)].into_iter().flatten().collect();
-        let selected = places.iter().position(|place| *place == self.place).unwrap_or(0);
-        let tabs: Vec<Tab> = places
-            .iter()
-            .map(|place| match place {
-                Place::Columns => Tab::new().small().label("Columns"),
-                Place::Keys => Tab::new().small().label("Keys & indexes").children(count(self.key_count(cx))),
-                Place::Ddl => Tab::new().small().label("DDL"),
+        let shown = self.place_shown();
+        let selected = places.iter().position(|place| *place == shown).unwrap_or(0);
+        let keys = self.key_count(cx);
+        let order = places.clone();
+        let choose = cx.listener(move |this, ix: &usize, _, cx| {
+            if let Some(place) = order.get(*ix).filter(|place| **place != this.place_shown()) {
+                this.place = *place;
+                // Read what it needs when next rendered, unless kept.
+                this.stale = true;
+            }
+            cx.notify();
+        });
+        places
+            .into_iter()
+            .fold(SheetTabs::new("inspector-places", selected, move |n, window, cx| choose(&n, window, cx)).in_panel(), |tabs, place| {
+                tabs.tab(match place {
+                    Place::Columns => SheetTab::place("Columns"),
+                    Place::Keys => SheetTab::place("Keys & indexes").short("Keys").count(keys),
+                    Place::Ddl => SheetTab::place("DDL"),
+                })
             })
-            .collect();
-        TabBar::new("inspector-tabs")
-            .w_full()
-            .small()
-            .selected_index(selected)
-            .children(tabs)
-            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                if let Some(place) = places.get(*ix).filter(|place| **place != this.place) {
-                    this.place = *place;
-                    // Read what it needs when next rendered, unless kept.
-                    this.stale = true;
-                }
-                cx.notify();
-            }))
             .into_any_element()
     }
 
@@ -676,8 +677,9 @@ impl Inspector {
                     .into_any_element(),
             );
         }
-        let noun = self.place.noun();
-        let failed = self.entry().and_then(|entry| self.place.needs().iter().find_map(|part| entry.failed[part.index()].clone()));
+        let shown = self.place_shown();
+        let noun = shown.noun();
+        let failed = self.entry().and_then(|entry| shown.needs().iter().find_map(|part| entry.failed[part.index()].clone()));
         if let Some(why) = failed {
             let copied = why.to_string();
             let note = ErrorNote::new("inspector-failed", format!("Couldn’t read the {noun} of {name}"))
@@ -687,7 +689,7 @@ impl Inspector {
             return Some(div().p_3().child(note).into_any_element());
         }
         // The definition says itself that it is on its way.
-        if self.place == Place::Ddl || self.place.needs().iter().all(|part| self.has(*part)) {
+        if shown == Place::Ddl || shown.needs().iter().all(|part| self.has(*part)) {
             return None;
         }
         Some(LoadingRow::new(format!("Reading the {noun}…")).id("inspector-loading").into_any_element())
@@ -742,11 +744,11 @@ impl Render for Inspector {
         }
         self.recount(cx);
         self.name_filter(window, cx);
-        if self.place == Place::Ddl {
+        if self.place_shown() == Place::Ddl {
             self.fill_ddl(window, cx);
         }
         let message = self.message(cx);
-        let content = match (self.details().cloned(), self.place) {
+        let content = match (self.details().cloned(), self.place_shown()) {
             _ if message.is_some() => None,
             (Some(d), Place::Columns) => Some(self.render_columns(&d, cx)),
             (Some(d), Place::Keys) => Some(self.render_keys(&d, cx)),

@@ -462,12 +462,14 @@ mistake a SQL client allows, so the bar spends its colour only there.
   tooltip. A tab that is down shows a Reconnect button next to its close
   button; the tab's menu offers Reconnect in any state and Disconnect while
   connected.
-- **One tab style for the whole app**: connection tabs, query tabs and the
-  Results / Messages / Activity / Plan tabs all use GPUI Kit's standard tab,
-  each with its close button where a tab can be closed. No segmented toggles
-  anywhere: small sets of choices in forms (engine, environment, connect with,
-  appearance) are radio groups. The engine and target are in the tab's
-  tooltip, not on it.
+- **Two looks of tabs, no third** (the user's ruling): the window's, whose tabs
+  are opened, moved and closed (connection and query tabs: GPUI Kit's standard
+  tab, each with its close button), and the result bar's, for the fixed places
+  inside a panel or a page (`ResultStrip`, and `SheetTabs`: Table details'
+  Columns · Keys & indexes · DDL, Edit schema's sheets, Preferences ›
+  Terminal's engines). Small sets of choices in forms (engine, environment,
+  connect with, appearance) are radio groups, not tabs. The engine and target
+  are in a query tab's tooltip, not on it.
 - **Same metrics in every row**: default tab size (32px row) in all three bars,
   each bar full width with one bottom hairline. The sidebar's filter row has
   the same height and hairline, so the header reads as one band.

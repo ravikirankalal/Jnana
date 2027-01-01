@@ -55,6 +55,7 @@ mod tab_order;
 mod tab_strip;
 mod tabs_without_scratch;
 mod terminal;
+mod terminal_prefs;
 mod title_bar;
 mod ui;
 mod update;
