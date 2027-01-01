@@ -52,7 +52,9 @@ impl QueryTab {
             return;
         }
         let lost = self.connection(cx).is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_lost(id));
-        if lost {
+        // Retry is the user's choice: where Reconnect is waited for, it is
+        // that first.
+        if lost || self.waits_for_users_reconnect(cx) {
             self.reconnect(true, window, cx);
         } else {
             self.run_table_query(window, cx);

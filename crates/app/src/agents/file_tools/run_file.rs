@@ -17,7 +17,7 @@ use super::answer::{file_transaction, run_file_answer};
 use super::left::{closed_before_the_run, say_left, tab_closed};
 use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
 use super::naming::{name_statements, names_json, names_landed};
-use super::segments::{CARD_CHANGED, RECONNECTING, plan_segments, run_segments};
+use super::segments::{CARD_CHANGED, plan_segments, run_segments};
 use super::settle::settle_when_ended;
 use super::unsent::{WAITING_OUTCOME, connecting_answer, list_unsent_in_tab, still_to_run, unsent_cause, unsent_json};
 use jnana_query::CardSql;
@@ -189,9 +189,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if paging {
         return Err(busy("the file's tab is still loading more rows, so nothing ran; wait for them, or the user can stop it with Esc"));
     }
-    // The tab sends nothing while it reconnects: said, never taken as a run.
-    if cx.update(|cx| file.read(cx).is_reconnecting()) {
-        return Err(busy("the file's tab is reconnecting after a lost session, so nothing ran; call again once it has"));
+    // A tab that lost its session sends nothing: said, never taken as a run.
+    if let Some(why) = cx.update(|cx| file.read(cx).refuses_runs(cx)) {
+        return Err(busy(&format!("{why}, so nothing ran; call again once the tab has reconnected")));
     }
     if let Some(n) = statement
         && (n == 0 || n > count)
@@ -515,8 +515,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     }
     let outcome = if all.halted == Some(CARD_CHANGED) {
         if all.ran.is_empty() { "not run: the file changed".to_string() } else { "stopped: the file changed".to_string() }
-    } else if all.halted == Some(RECONNECTING) {
-        if all.ran.is_empty() { "not run: reconnecting".to_string() } else { "stopped: reconnecting".to_string() }
+    } else if all.halted.is_some_and(|why| why.starts_with("the tab ")) {
+        if all.ran.is_empty() { "not run: session lost".to_string() } else { "stopped: session lost".to_string() }
     } else if all.left.is_some() && out["status"] == json!("cancelled") {
         "stopped".to_string()
     } else if all.left.is_some() && out["status"] == json!("unknown") {

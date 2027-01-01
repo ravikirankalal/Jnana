@@ -252,21 +252,40 @@ pub(super) fn rollback_why_with(cause: RollbackCause, limit: Option<std::time::D
     }
 }
 
-/// The agent's `transaction_lost` entry for a rollback Jnana did; `why`
+/// Where the server did the rollback (the session ended, or it chose to),
+/// the words that say so: `why` is [`rollback_why`]'s.
+fn done_by_server(why: &str) -> Option<&'static str> {
+    if why == rollback_why(RollbackCause::SessionLost) {
+        Some("The session ended, so the server rolled back the open transaction")
+    } else {
+        (why == rollback_why(RollbackCause::Server)).then_some("The server rolled back the open transaction")
+    }
+}
+
+/// Who a rollback's answer names, and how its sentence starts.
+fn rolled_back_by(why: &str) -> (&'static str, String) {
+    match done_by_server(why) {
+        Some(lead) => ("server", lead.to_string()),
+        None => ("jnana", format!("Jnana rolled back the open transaction by itself ({why})")),
+    }
+}
+
+/// The agent's `transaction_lost` entry for a rollback not asked for; `why`
 /// from [`rollback_why_with`].
 fn lost_json(where_: &str, handle: Option<String>, why: &str, e: &Ended, at: &str) -> Value {
+    let (by, lead) = rolled_back_by(why);
     json!({
         "where": where_,
         "handle": handle,
         "status": "rolled_back",
-        "ended_by": "jnana",
+        "ended_by": by,
         "why": why,
         "writes": e.writes,
         "rows_changed": e.rows_changed,
         "at": at,
         "message": match undone_words(e.writes, e.rows_changed) {
-            Some(undone) => format!("Jnana rolled back the open transaction by itself ({why}): {undone}. Nothing in it is saved; run the writes again if they are still wanted."),
-            None => format!("Jnana rolled back the open transaction by itself ({why}). It held no writes."),
+            Some(undone) => format!("{lead}: {undone}. Nothing in it is saved; run the writes again if they are still wanted."),
+            None => format!("{lead}. It held no writes."),
         },
     })
 }
@@ -306,10 +325,10 @@ fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &
         let steps = AgentSteps::global(cx);
         let entry = crate::agent_steps::Entry {
             by: RunBy::Jnana,
-            title: "Rolled back the open transaction".into(),
+            title: done_by_server(&why).map_or("Rolled back the open transaction", |_| "The server rolled back the open transaction").into(),
             tab: terminal.as_ref().map(Entity::downgrade),
             file: file.as_ref().map(Entity::downgrade),
-            outcome: Some("rolled back automatically".into()),
+            outcome: Some(done_by_server(&why).map_or("rolled back automatically", |_| "rolled back by the server").into()),
             ..Default::default()
         };
         let undone = undone_words(e.writes, e.rows_changed).map(|u| format!(": {u}")).unwrap_or_default();
@@ -381,7 +400,9 @@ pub fn ended_json(e: &Ended) -> Value {
         );
     } else if let Some(why) = &e.why {
         v["why"] = json!(why);
-        v["message"] = json!(format!("Jnana rolled back the open transaction by itself ({why}). Nothing in it is saved; run the writes again if they are still wanted."));
+        let (by, lead) = rolled_back_by(why);
+        v["ended_by"] = json!(by);
+        v["message"] = json!(format!("{lead}. Nothing in it is saved; run the writes again if they are still wanted."));
     } else if e.ended_by == "user" {
         // The user's own end says so too (explore-pg trace: no why).
         let (why, message) = if e.status == "committed" {
@@ -455,7 +476,7 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
                 return match ended {
                     Some(e) => ended_json(&e),
                     // The session went without a word: the server rolled it back.
-                    None => json!({ "status": "rolled_back", "writes": null, "rows_changed": 0, "ended_by": "jnana" }),
+                    None => json!({ "status": "rolled_back", "writes": null, "rows_changed": 0, "ended_by": "server" }),
                 };
             }
         }
@@ -852,7 +873,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "wait_transaction",
-            "description": "Waits for the transaction your write left open in your terminal (or, with file, in that file tab's own session, as run_file left it) to end, when the user commits or rolls back in Jnana (the answer's transaction says waits_for_user, next: wait_transaction). Use it instead of asking the user whether they committed. Returns status committed, rolled_back, still_open (after wait_ms: call again to keep waiting), released (the user released the connection from you: the transaction stays open and is theirs) or no_transaction (with last: how the last one ended), the writes and rows changed, and ended_by: user, agent or jnana (it rolled back when the session ended). Writes Jnana couldn't count still count as open. With file naming a table tab: status committed, rolled_back, unknown (the COMMIT's answer was lost: check the data), ended, pending or no_transaction, with last_end and tab_state. async: true returns a request at once; collect it with wait.",
+            "description": "Waits for the transaction your write left open in your terminal (or, with file, in that file tab's own session, as run_file left it) to end, when the user commits or rolls back in Jnana (the answer's transaction says waits_for_user, next: wait_transaction). Use it instead of asking the user whether they committed. Returns status committed, rolled_back, still_open (after wait_ms: call again to keep waiting), released (the user released the connection from you: the transaction stays open and is theirs) or no_transaction (with last: how the last one ended), the writes and rows changed, and ended_by: user, agent, server (the session ended, or the server rolled it back) or jnana (it rolled back by itself, e.g. at the connection's time limit). Writes Jnana couldn't count still count as open. With file naming a table tab: status committed, rolled_back, unknown (the COMMIT's answer was lost: check the data), ended, pending or no_transaction, with last_end and tab_state. async: true returns a request at once; collect it with wait.",
             "inputSchema": { "type": "object", "properties": {
                 "terminal": terminal,
                 "file": { "description": "A file tab (its id, path or title, or handle like f7) whose transaction to wait for, instead of your terminal's." },

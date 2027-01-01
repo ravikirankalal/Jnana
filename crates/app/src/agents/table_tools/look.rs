@@ -36,7 +36,9 @@ async fn cell_left(tab: &Entity<QueryTab>, cx: &mut AsyncApp) -> Result<(), Agen
     Ok(())
 }
 
-const TAB_RECONNECTING: &str = "the tab is reconnecting after a lost session, so this query did not run; call again once it has";
+fn not_queried(why: &str) -> String {
+    format!("{why}, so this query did not run; call again once the tab has reconnected")
+}
 
 pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     table_query_unknown_args(args)?;
@@ -52,8 +54,8 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
     if paging {
         return Err(busy("the tab is still loading more rows, so the query did not run; wait for them (table_read says still_loading), or the user can stop it with Esc"));
     }
-    if cx.update(|cx| tab.read(cx).is_reconnecting()) {
-        return Err(busy(TAB_RECONNECTING));
+    if let Some(why) = cx.update(|cx| tab.read(cx).refuses_runs(cx)) {
+        return Err(busy(not_queried(why)));
     }
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
@@ -94,10 +96,11 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
         finish(&tab, ix, Some("not run".into()), cx);
         return Err(err(Code::TabChanged, "The tab shows another table now: nothing was run.").hint("read it with table_read, then call again"));
     }
-    // Nor while the tab reconnects: it would set the query and send nothing.
-    if cx.update(|cx| tab.read(cx).is_reconnecting()) {
+    // Nor into a tab without its session: it would set the query and send
+    // nothing.
+    if let Some(why) = cx.update(|cx| tab.read(cx).refuses_runs(cx)) {
         finish(&tab, ix, Some("not run".into()), cx);
-        return Err(busy(TAB_RECONNECTING));
+        return Err(busy(not_queried(why)));
     }
     let before = cx.update(|cx| controls.read(cx).agent_grid());
     let set = cx

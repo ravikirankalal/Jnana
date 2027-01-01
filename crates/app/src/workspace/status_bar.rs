@@ -267,11 +267,17 @@ impl Workspace {
                 // while the connection lives.
                 let lost_tab = (front.is_none() && state == ConnState::Connected).then(|| self.front_lost_tab(id, cx)).flatten();
                 let query_tab = lost_tab.is_some();
+                let tab_failed = lost_tab.as_ref().is_some_and(|t| t.read(cx).reconnect_failed());
                 let front = front.or_else(|| lost_tab.map(|t| (t.read(cx).title().to_string(), ConnWord::SessionLost { ago: None })));
                 // A terminal in front tells its own session, never a query
                 // tab's behind it.
                 let front_state = if front.is_some() { ConnState::Connected } else { state.clone() };
                 let mut told = conn_line::status_line(&front_state, self.sessions.since(id, now), &name, front.as_ref().map(|(t, w)| (t.as_str(), w.clone())));
+                if tab_failed && let Some((_, text, _)) = told.as_mut()
+                    && let Some((title, _)) = front.as_ref()
+                {
+                    *text = format!("{title}: Couldn\u{2019}t reconnect");
+                }
                 if query_tab && let Some((_, _, actions)) = told.as_mut() {
                     actions.iter_mut().for_each(|(_, target)| *target = conn_line::Target::Tab);
                 }

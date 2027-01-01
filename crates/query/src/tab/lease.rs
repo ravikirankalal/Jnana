@@ -332,6 +332,7 @@ impl QueryTab {
             return;
         }
         let Some(id) = self.connection(cx) else { return };
+        self.not_run_asked = false;
         // The connection is fine and holds no lost session of this tab's (the
         // pool closed it): there is nothing for the connection to reconnect,
         // so the tab opens its own.

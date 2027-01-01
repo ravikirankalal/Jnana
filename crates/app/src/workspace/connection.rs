@@ -74,6 +74,12 @@ impl Workspace {
     /// reopens with its new settings. With a transaction open, asks first
     /// (Cancel keeps the session).
     pub fn request_reconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab whose lost session the pool closed has nothing for the
+        // connection to replace: the user chose Reconnect, so it takes one.
+        let lost: Vec<_> = self.conns.get(id).map(|c| c.all().filter(|t| t.read(cx).session_is_lost()).cloned().collect()).unwrap_or_default();
+        for tab in lost {
+            tab.update(cx, |t, cx| t.reconnect_session(window, cx));
+        }
         // Only lost sessions are replaced (their transactions went with
         // them): a live transaction elsewhere is not in the way.
         // So are sessions the server or their SSH tunnel has stopped

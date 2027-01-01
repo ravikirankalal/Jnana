@@ -1153,7 +1153,9 @@ impl Workspace {
         let terminal = self.front_terminal_word(id, cx).map(|(_, w)| w);
         // The connection may well be connected while the tab in front has
         // lost its session: the line says that of the tab.
-        let query_tab = terminal.is_none() && self.front_lost_tab(id, cx).is_some();
+        let lost_tab = self.front_lost_tab(id, cx).filter(|_| terminal.is_none());
+        let query_tab = lost_tab.is_some();
+        let tab_failed = lost_tab.is_some_and(|t| t.read(cx).reconnect_failed());
         let mut line = switcher_line(&Facts {
             state: &state,
             name: &name,
@@ -1161,6 +1163,7 @@ impl Workspace {
             target: &target,
             terminal: terminal.or_else(|| query_tab.then_some(ConnWord::SessionLost { ago: None })),
             query_tab,
+            tab_failed,
             lost: registry.lost_sessions(id).len(),
             waits_for_click: self.waits_for_click(id, cx),
             apply_pending: self.apply_pending.contains(&id),

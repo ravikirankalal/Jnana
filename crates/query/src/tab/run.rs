@@ -143,8 +143,14 @@ impl QueryTab {
                 self.run_ignored = true;
                 cx.notify();
             } else if self.awaiting_reconnect.is_some() {
-                self.say_not_run_reconnecting(window, cx);
+                self.say_not_run(cx);
             }
+            return;
+        }
+        // Manual: after a lost session nothing runs until Reconnect, in
+        // every kind of loss.
+        if self.waits_for_users_reconnect(cx) {
+            self.say_not_run(cx);
             return;
         }
         let Some(id) = self.connection(cx) else {

@@ -61,6 +61,8 @@ pub(super) struct Facts<'a> {
     pub terminal: Option<ConnWord>,
     /// `terminal` is the word of a query or table tab in front instead.
     pub query_tab: bool,
+    /// That tab's Reconnect failed: nothing here says "Connected".
+    pub tab_failed: bool,
     /// Held sessions of the connection whose link is lost.
     pub lost: usize,
     /// A Production connection restored at launch, waiting for its Connect.
@@ -84,6 +86,10 @@ pub(super) fn switcher_line(f: &Facts) -> SwitcherLine {
         s => s.word(),
     };
     let line = |word: ConnWord, text: String, actions: Vec<(ConnAction, Target)>| SwitcherLine { full: text.clone(), word, text, extra: None, actions };
+    // The server may well be down: the mark and the words say what is known.
+    if f.tab_failed && *f.state == ConnState::Connected {
+        return line(ConnWord::SessionLost { ago: None }, "Couldn\u{2019}t reconnect".into(), vec![(ConnAction::Reconnect, Target::Tab)]);
+    }
     match f.state {
         ConnState::Connected if f.apply_pending => line(word, "Reconnect to apply".into(), vec![conn(ConnAction::Reconnect)]),
         ConnState::Connected => {
@@ -174,7 +180,7 @@ mod tests {
     }
 
     fn facts(state: &ConnState) -> Facts<'_> {
-        Facts { state, name: "Shop", host: "localhost", target: "localhost:5432/shop", terminal: None, query_tab: false, lost: 0, waits_for_click: false, apply_pending: false, short: false }
+        Facts { state, name: "Shop", host: "localhost", target: "localhost:5432/shop", terminal: None, query_tab: false, tab_failed: false, lost: 0, waits_for_click: false, apply_pending: false, short: false }
     }
 
     /// CS row 1: all connected: the host, no action.
