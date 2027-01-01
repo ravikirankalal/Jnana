@@ -580,8 +580,9 @@ impl Workspace {
             .min_h(jnana_ui::BAR_HEIGHT * 2.)
             .items_center()
             .px(rems(0.5))
-            .pt(rems(0.375))
-            .pb(rems(0.5))
+            // Three lines of words (an open transaction) fit in it too.
+            .pt(rems(0.3125))
+            .pb(rems(0.375))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.sidebar)

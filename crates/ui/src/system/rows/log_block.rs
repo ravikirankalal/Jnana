@@ -91,6 +91,7 @@ pub struct LogBlock {
     row_limit: usize,
     row_cap: usize,
     unsent: bool,
+    first: bool,
     selected: bool,
     on_select: Option<OnClick>,
     offers: Vec<(SharedString, SharedString, OnClick)>,
@@ -128,6 +129,7 @@ impl LogBlock {
             row_limit: ROW_LIMIT,
             row_cap: ROW_CAP,
             unsent: false,
+            first: false,
             selected: false,
             on_select: None,
             offers: Vec::new(),
@@ -307,6 +309,12 @@ impl LogBlock {
         self
     }
 
+    /// The first under the log's bar, whose line is its own line above.
+    pub fn first(mut self, first: bool) -> Self {
+        self.first = first;
+        self
+    }
+
     /// The chosen block: its fill.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -420,7 +428,7 @@ impl RenderOnce for LogBlock {
             None => BlockOutcome::none(),
         });
 
-        let mut frame = BlockFrame::new(ElementId::from(self.id.clone())).selected(self.selected).head(head);
+        let mut frame = BlockFrame::new(ElementId::from(self.id.clone())).first(self.first).selected(self.selected).head(head);
         if let Some(f) = self.on_select {
             frame = frame.on_select(move |e, window, cx| f(e, window, cx));
         }

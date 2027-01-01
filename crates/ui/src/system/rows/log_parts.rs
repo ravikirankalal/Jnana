@@ -866,6 +866,7 @@ type BlockMenu = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> 
 #[derive(IntoElement)]
 pub struct BlockFrame {
     id: ElementId,
+    first: bool,
     selected: bool,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     menu: Option<BlockMenu>,
@@ -878,7 +879,14 @@ pub struct BlockFrame {
 
 impl BlockFrame {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), selected: false, on_click: None, menu: None, under: Vec::new(), head: None, content: Vec::new(), faded: false, after: Vec::new() }
+        Self { id: id.into(), first: false, selected: false, on_click: None, menu: None, under: Vec::new(), head: None, content: Vec::new(), faded: false, after: Vec::new() }
+    }
+
+    /// The first under a bar: that bar's own line is above it, so its
+    /// hairline isn't drawn (its room stays, so nothing moves).
+    pub fn first(mut self, first: bool) -> Self {
+        self.first = first;
+        self
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
@@ -943,7 +951,7 @@ impl RenderOnce for BlockFrame {
             .px_4()
             .py(rems(UNIT_EDGE))
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(if self.first { gpui_kit::transparent_black() } else { theme.border })
             .when(self.selected, |d| d.bg(theme.muted))
             .when_some(self.on_click, |d, f| d.on_click(move |e, window, cx| f(e, window, cx)))
             .children(self.under)

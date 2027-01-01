@@ -343,7 +343,7 @@ impl RenderOnce for EditStrip {
         let done = button(&id, "done", &self.on_done).outline().label("Done").disabled(self.committing);
         end.push(Some(done.into_any_element()));
         let views = self.views.filter(|_| total > 0 || self.not_run.is_some()).map(|(selected, on_change)| {
-            SegmentedChoice::new(SharedString::from(format!("{id}-views")), selected, move |ix, window, cx| on_change(ix, window, cx)).option("Table").option("Diff table")
+            SegmentedChoice::new(SharedString::from(format!("{id}-views")), selected, move |ix, window, cx| on_change(ix, window, cx)).in_row().option("Table").option("Diff table")
         });
         let edited: SharedString = if narrow { "Editing".into() } else { format!("Editing {}", self.table).into() };
         bar_high(h_flex())
@@ -463,10 +463,14 @@ mod tests {
     fn the_strip_and_its_open_line_are_a_bar_high(cx: &mut TestAppContext) {
         let said = Rc::new(RefCell::new(Vec::new()));
         let window = harness::mount_sized(cx, 900., 200., move |_, _| {
-            v_flex().child(strip(&said, "open").changes(3, 1, 2)).child(OpenLine::new("line", None)).into_any_element()
+            v_flex()
+                .child(strip(&said, "open").changes(3, 1, 2))
+                .child(strip(&said, "both").changes(3, 1, 2).views(0, |_, _, _| {}))
+                .child(OpenLine::new("line", None))
+                .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            for id in ["open", "line"] {
+            for id in ["open", "both", "line"] {
                 assert_eq!(window.find(id).bounds().size.height, crate::BAR_HEIGHT, "{id}");
             }
         });

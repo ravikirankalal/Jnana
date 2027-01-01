@@ -734,9 +734,11 @@ impl QueryTab {
                 opener = drawn.opener();
             }
             let tab = cx.weak_entity();
+            let first = keys.first() == Some(key);
             let key = key.clone();
             drawn_blocks.push(
                 drawn
+                    .first(first)
                     .selected(selected)
                     .on_select(move |_, _, cx| {
                         _ = tab.update(cx, |this, cx| {
