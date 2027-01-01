@@ -42,13 +42,22 @@ pub struct Band {
     id: SharedString,
     place: Place,
     fill: Fill,
+    bar: bool,
     said: Option<(SharedString, Option<SharedString>)>,
     children: Vec<AnyElement>,
 }
 
 impl Band {
     fn new(id: impl Into<SharedString>, place: Place) -> Self {
-        Self { id: id.into(), place, fill: Fill::Plain, said: None, children: Vec::new() }
+        Self { id: id.into(), place, fill: Fill::Plain, bar: false, said: None, children: Vec::new() }
+    }
+
+    /// A sub-header that stands as a bar of its own: exactly a bar high while
+    /// its words fit one line, so the line under it meets the line under the
+    /// panel beside it.
+    pub fn as_bar(mut self) -> Self {
+        self.bar = true;
+        self
     }
 
     /// What happened, as a sentence (`{id}-words`, an alert), and under it
@@ -143,6 +152,7 @@ impl RenderOnce for Band {
             .px(rems(0.75))
             .map(|d| match self.place {
                 Place::Header => d.min_h(crate::BAR_HEIGHT).border_b_1(),
+                Place::SubHeader if self.bar => d.min_h(crate::BAR_HEIGHT).py(rems(0.0625)).border_b_1(),
                 Place::SubHeader => d.py(rems(0.375)).border_b_1(),
                 Place::Footer => d.py(rems(0.375)).border_t_1(),
             })
@@ -198,6 +208,15 @@ mod tests {
             assert!(band.size.height >= crate::BAR_HEIGHT, "the bar's height, as the panel's top row");
             assert_eq!(band.size.width, window.bounds().size.width, "across the panel");
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_strip_as_a_bar_is_a_bar_high_with_a_button(cx: &mut TestAppContext) {
+        use gpui_kit::component::{Sizable as _, button::Button};
+        let window = harness::mount(cx, |_, _| {
+            Band::sub_header("band-bar").tone(Tone::Danger).as_bar().child(words("Session lost.")).child(Button::new("band-bar-go").small().label("Reconnect")).into_any_element()
+        });
+        harness::look(cx, window, |window, _| assert_eq!(window.find("band-bar").bounds().size.height, crate::BAR_HEIGHT));
     }
 
     #[gpui_kit::test]

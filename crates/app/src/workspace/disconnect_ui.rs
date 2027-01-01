@@ -160,7 +160,8 @@ impl Workspace {
             let words = format!("{agent}\u{2019}s {what} waiting for your answer won\u{2019}t run");
             stakes.push(Stake { mark: Mark::State(MarkKind::Waiting), words: words.into(), show: Some(review) });
         }
-        if let Some(hold) = crate::agents::hold_of(id, cx) {
+        // One that has left is not connected: closing takes nothing from it.
+        if let Some(hold) = crate::agents::hold_of(id, cx).filter(|h| h.left.is_none()) {
             let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
             stakes.push(Stake { words: format!("{agent} loses the connection").into(), mark: Mark::Agent(agent), show: None });
         }

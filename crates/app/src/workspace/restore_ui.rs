@@ -156,7 +156,8 @@ impl Workspace {
                 continue;
             };
             let mut entry = self.remembered.remove(ix);
-            if !all || entry.saved.tabs.is_empty() {
+            // A blank tab isn't saved: the panels kept for it still are.
+            if !all || (entry.saved.tabs.is_empty() && !self.panel_states.contains_key(&saved.id)) {
                 self.panels_start_fresh(saved.id, cx);
             } else {
                 self.panels_come_back(saved.id, cx);
@@ -445,7 +446,7 @@ impl Workspace {
             }
             (entry.saved, entry.front) = (kept, None);
         }
-        if entry.saved.tabs.is_empty() {
+        if entry.saved.tabs.is_empty() && !self.panel_states.contains_key(&id) {
             self.panels_start_fresh(id, cx);
         } else {
             self.panels_come_back(id, cx);

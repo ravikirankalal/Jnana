@@ -963,8 +963,8 @@ fn the_headers_tooltip_goes_with_its_state(cx: &mut TestAppContext) {
 }
 
 /// An agent holds the connection in front while another waits for you: they
-/// share line 2, the agent's name giving way and "1 other needs you" whole,
-/// down to the narrowest panel.
+/// share line 2, the agent's mark alone (its name in the tooltip, never cut
+/// to a letter) and "1 other needs you" whole, down to the narrowest panel.
 #[gpui_kit::test]
 fn the_agents_name_never_covers_the_others_that_need_you(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -992,6 +992,7 @@ fn the_agents_name_never_covers_the_others_that_need_you(cx: &mut TestAppContext
             let others = w.find("connection-header-others").bounds();
             assert_eq!(header.size.height, jnana_ui::BAR_HEIGHT * 2., "as high as two lines of a tab");
             assert!(others.right() <= header.right() && others.left() >= header.left(), "{width}: {others:?} in {header:?}");
+            assert!(w.try_find("connection-header-agent-name").is_none(), "{width}: no name cut short");
             if let Some(agent) = w.try_find("connection-header-agent") {
                 // What is drawn of it: the left part cuts off what sticks out.
                 let agent = agent.bounds().intersect(&w.find("connection-header-left").bounds());

@@ -288,6 +288,17 @@ fn the_agent_page_the_user_chose_comes_back_without_an_agent(cx: &mut TestAppCon
     assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
 }
 
+/// A blank tab isn't saved; the panel beside it still comes back.
+#[gpui_kit::test]
+fn a_connection_with_only_a_blank_tab_keeps_its_panel(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    command(&ui, cx, ShellCommand::ShowScriptsView);
+    close(&ui, cx, id);
+    open(&ui, cx, id);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Scripts);
+}
+
 #[gpui_kit::test]
 fn an_agent_opening_a_connection_shows_its_tab_and_the_agent_page(cx: &mut TestAppContext) {
     let ui = boot(cx);

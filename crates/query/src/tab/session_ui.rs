@@ -1136,7 +1136,7 @@ impl QueryTab {
                 .flex_none()
                 .w_full()
                 .text_color(theme.foreground)
-                .child(Band::sub_header("lost-strip-band").tone(if info { jnana_ui::Tone::Info } else { jnana_ui::Tone::Danger })
+                .child(Band::sub_header("lost-strip-band").tone(if info { jnana_ui::Tone::Info } else { jnana_ui::Tone::Danger }).as_bar()
                 .child(
                     Icon::new(if info { AppIcon::Info } else { AppIcon::Error })
                         .small()

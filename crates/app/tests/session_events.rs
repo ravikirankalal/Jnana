@@ -124,6 +124,30 @@ fn an_automatic_reconnect_without_a_transaction_is_news_in_the_front_tab(cx: &mu
     assert!(tab.read_with(cx, |t, _| t.lost_strip().is_none()));
 }
 
+/// A lost session with an agent holding the connection: the tab's red bar is
+/// a bar high, the connection's box stays two lines (the agent's mark beside
+/// Reconnect), and the lines under both meet.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_lines_left_and_right_meet_when_the_session_is_lost(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    cx.update(|cx| jnana::agents::hold_for_test("CardBot", id, cx));
+    push(&ui, cx, id, vec![lost(None, vec![], vec![]), SessionEvent::State(snap(1, Link::Lost))]);
+    ui.look(cx, |window, _| {
+        let strip = window.find("lost-strip").bounds();
+        let header = window.find("connection-header").bounds();
+        assert_eq!(strip.size.height, jnana_ui::BAR_HEIGHT, "{strip:?}");
+        assert_eq!(header.size.height, jnana_ui::BAR_HEIGHT * 2., "{header:?}");
+        assert_eq!(strip.bottom(), header.bottom(), "the lines meet");
+        let button = window.find("connection-header-connect").bounds();
+        let agent = window.find("connection-header-agent").bounds();
+        assert!(agent.left() >= button.right() && agent.top() < button.bottom(), "beside {button:?}: {agent:?}");
+        assert!(window.try_find("connection-header-agent-name").is_none(), "the mark alone");
+    });
+}
+
 #[gpui_kit::test]
 fn a_lost_transaction_says_what_the_server_undid(cx: &mut TestAppContext) {
     let ui = boot(cx);

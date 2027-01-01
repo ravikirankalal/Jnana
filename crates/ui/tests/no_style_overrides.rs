@@ -142,7 +142,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Board "bands-notes-segments": the hairline bands, the muted note and
     // the segmented choice.
     ("Band::header", &["filled", "tone", "words", "child"]),
-    ("Band::sub_header", &["filled", "tone", "words", "child"]),
+    ("Band::sub_header", &["filled", "tone", "words", "child", "as_bar"]),
     ("Band::footer", &["filled", "tone", "words", "child"]),
     ("Caption::new", &[]),
     ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading", "aside", "summary_action"]),

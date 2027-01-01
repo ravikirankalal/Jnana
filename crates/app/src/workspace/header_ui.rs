@@ -621,6 +621,8 @@ impl Workspace {
         // The state offers buttons: what stands at the right end goes under
         // them, so it never covers one.
         let mut buttoned = false;
+        // Two of them, already on a line of their own.
+        let mut stacked_buttons = false;
         // A named wait or the agent's transaction on the left: the right
         // end says just "1 other" (LN7).
         let named = matches!(lead, Some(Lead::Waits { .. } | Lead::AgentTxn { .. }));
@@ -821,6 +823,7 @@ impl Workspace {
             // on a line of their own.
             let stacked = buttons.len() + usize::from(cancel.is_some()) > 1;
             buttoned = !buttons.is_empty() || cancel.is_some();
+            stacked_buttons = stacked;
             let content = if stacked {
                 v_flex()
                     .w_full()
@@ -844,11 +847,15 @@ impl Workspace {
             first = told_while(&full, full.clone(), content).w_full().into_any_element();
         }
         // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
-        // name drops when narrow; with others waiting too, narrow, the
-        // agent gives way to "1 other". Board LN: never after a wait or a
+        // name drops when narrow, beside others waiting and beside a button:
+        // the mark stands alone, the name in its tooltip (a name cut to a
+        // letter reads as none). Narrow, with others waiting or a button,
+        // the agent gives way altogether. Board LN: never after a wait or a
         // transaction, whose words already say who (none on yours).
-        let agent = hold.filter(|_| !busy && !(narrow && !others.is_empty())).map(|hold| crate::agents::shown_name(Some(id), &hold.agent, cx));
-        let release = agent.as_ref().filter(|_| !busy && !narrow && others.is_empty()).map(|_| {
+        let beside_button = buttoned && !stacked_buttons;
+        let bare = narrow || !others.is_empty() || beside_button;
+        let agent = hold.filter(|_| !busy && !(narrow && (!others.is_empty() || beside_button))).map(|hold| crate::agents::shown_name(Some(id), &hold.agent, cx));
+        let release = agent.as_ref().filter(|_| !busy && !narrow && others.is_empty() && !beside_button).map(|_| {
             let ws = ws.clone();
             Button::new("connection-header-release")
                 .ghost()
@@ -859,21 +866,29 @@ impl Workspace {
                 })
         });
         let agent_part = agent.map(|agent| {
+            let holds = SharedString::from(format!("{agent} holds this connection"));
             h_flex()
                 .id("connection-header-agent")
                 .test_support()
-                .aria_label(SharedString::from(format!("{agent} holds this connection")))
-                // Short of room its name is cut, never drawn over what
-                // stands beside it, and never down to its dot alone: the
-                // words before it give way first.
-                .map(|d| if narrow { d.flex_none() } else { d.min_w(rems(4.5)) })
+                .aria_label(holds.clone())
+                // Alone, the mark is never cut and says who on hover. With
+                // its name, short of room the name is cut with "…", never
+                // drawn over what stands beside it: the words before it
+                // give way first.
+                .map(|d| {
+                    if bare {
+                        d.flex_none().tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(holds.clone()).build(window, cx))
+                    } else {
+                        d.min_w(rems(4.5))
+                    }
+                })
                 .overflow_hidden()
                 .items_center()
                 .gap(rems(0.25))
                 .pl(if busy { rems(0.375) } else { rems(0.) })
                 .when(!busy && !buttoned, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
                 .child(AgentMark::new("connection-header-agent-mark", agent.clone()).small())
-                .when(!narrow, |d| d.child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(agent)))
+                .when(!bare, |d| d.child(div().id("connection-header-agent-name").test_support().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(agent)))
         });
         let others_button = others.first().copied().map(|to| {
             let ws = ws.clone();
@@ -894,7 +909,9 @@ impl Workspace {
                 .child(div().text_color(theme.warning).child(text));
             keyboard_button(button, activate).flex_none()
         });
-        if buttoned && (agent_part.is_some() || others_button.is_some()) {
+        // An agent alone shares the line with one button: the box stays two
+        // lines high.
+        if buttoned && (others_button.is_some() || (stacked_buttons && agent_part.is_some())) {
             let under = h_flex().w_full().min_w_0().gap_2().justify_between().child(div().min_w_0().children(agent_part)).children(release).children(others_button);
             return v_flex().w_full().min_w_0().gap(rems(0.25)).text_xs().child(first).child(under).into_any_element();
         }
