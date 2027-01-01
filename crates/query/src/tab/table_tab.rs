@@ -402,7 +402,9 @@ impl QueryTab {
     /// none is on its way to replace them.
     fn render_older_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let controls = self.results_ui.read(cx);
-        if self.rows_under_way() || controls.is_read_waiting() || controls.older_rows_query(cx).is_none() {
+        // Only over rows that are on show: an earlier grid is still held
+        // after its rows have left the tab.
+        if self.selected_table().is_none() || self.rows_under_way() || controls.is_read_waiting() || controls.older_rows_query(cx).is_none() {
             return None;
         }
         let words = "These rows are from before this query, which has not run.";

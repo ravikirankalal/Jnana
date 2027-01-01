@@ -507,6 +507,27 @@ fn reconnect_and_run_again_does_both_on_a_manual_profile(cx: &mut TestAppContext
     });
 }
 
+/// No rows on show, no line about them: a newer query's load was cut by the
+/// loss and the tab is reconnecting, with the earlier grid still held.
+#[gpui_kit::test]
+fn no_older_rows_line_over_no_rows(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let loaded = rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, loaded, window, cx)));
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.agent_query(None, None, Some(Some(7)), window, cx).expect("set")));
+    ui.look(cx, |w, _| assert!(shown(w, "table-older-rows"), "the rows are the earlier query's"));
+    let cut = jnana_query::test_support::unknown(0, "SELECT * FROM public.orders LIMIT 7");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, cut, window, cx)));
+    ui.click(cx, "lost-strip-reconnect");
+    assert!(tab.read_with(cx, |t, _| t.is_reconnecting()));
+    ui.look(cx, |w, _| assert!(!shown(w, "table-older-rows")));
+}
+
 /// A table's own load cut short is a read: nothing to check.
 #[gpui_kit::test]
 fn a_lost_table_load_says_nothing_was_changed(cx: &mut TestAppContext) {
