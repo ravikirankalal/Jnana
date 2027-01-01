@@ -233,6 +233,7 @@ fn the_lost_strip_never_says_nothing_was_undone_over_a_loss(cx: &mut TestAppCont
     push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![]), lost(None, vec![], vec![])]);
     let words = said(&ui, cx);
     assert!(words.starts_with("Transaction 7 was rolled back by the server."), "{words}");
+    assert!(words.contains("Whether an earlier statement took effect isn’t known."), "the statement stays said: {words}");
     // A reconnect that fails and then works still tells what was undone,
     // also when an idle session is lost while it stands failed.
     push(&ui, cx, id, vec![SessionEvent::ReconnectFailed { message: "refused".into(), by: Default::default() }, lost(None, vec![], vec![]), reconnected(vec![])]);
@@ -263,6 +264,17 @@ fn a_waiting_reconnect_is_cancelled_and_two_losses_are_both_said(cx: &mut TestAp
     ui.look(cx, |w, _| {
         let said = w.find("lost-strip").label().unwrap_or_default().to_string();
         assert!(said.starts_with("Transaction 9 was rolled back by the server.") && said.ends_with("Transaction 7 was rolled back too."), "{said}");
+    });
+    // Reconnected, then lost with nothing open: "lost again", and never
+    // "nothing was undone" beside what was.
+    ui.click(cx, "lost-strip-reconnect");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(Ok(()), window, cx)));
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("shop (test) lost its session again at "), "{said}");
+        assert!(said.contains("Before that, transaction 9 was rolled back.") && said.contains("Before that, transaction 7 was rolled back."), "{said}");
+        assert!(!said.contains("nothing was undone") && !said.contains("rolled back too"), "{said}");
     });
 }
 

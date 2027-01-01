@@ -47,6 +47,35 @@ const LIMIT_LOOK_EVERY: Duration = Duration::from_millis(500);
 /// The end of a lost session's sentence while a reconnect is on its way.
 const RECONNECTING: &str = " Jnana is reconnecting.";
 
+/// A loss before the one the strip names, still said with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Earlier {
+    RolledBack(TxnId),
+    MaybeCommitted(TxnId),
+    /// A statement whose outcome isn't known, in no transaction.
+    Statement,
+}
+
+impl Earlier {
+    /// Beside a later loss that had something of its own.
+    fn too(&self) -> String {
+        match self {
+            Earlier::RolledBack(id) => format!("Transaction {id} was rolled back too."),
+            Earlier::MaybeCommitted(id) => format!("Transaction {id} may or may not be committed."),
+            Earlier::Statement => "Whether an earlier statement took effect isn’t known.".into(),
+        }
+    }
+
+    /// Under a later loss that had nothing of its own.
+    fn before(&self) -> String {
+        match self {
+            Earlier::RolledBack(id) => format!("Before that, transaction {id} was rolled back."),
+            Earlier::MaybeCommitted(id) => format!("Before that, transaction {id} may or may not have been committed."),
+            Earlier::Statement => "Before that, whether a running statement took effect isn’t known.".into(),
+        }
+    }
+}
+
 /// What the strip under the output bar says after a lost session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LostStrip {
@@ -350,14 +379,18 @@ impl QueryTab {
                 if told && txn.is_none() && in_flight.is_none() {
                     return;
                 }
-                // A second transaction lost is said beside the first.
+                // What the strip held is said beside the new loss, a
+                // transaction or a statement alike; only a strip that has
+                // gone takes it along.
                 match shown {
                     Some(LostStrip::Lost { txn: Some((id, ..)), commit_unknown, .. }) => {
                         if txn.as_ref().is_none_or(|t| t.id != *id) {
-                            self.lost_earlier.push((*id, *commit_unknown));
+                            self.lost_earlier.push(if *commit_unknown { Earlier::MaybeCommitted(*id) } else { Earlier::RolledBack(*id) });
                         }
                     }
-                    _ => self.lost_earlier.clear(),
+                    Some(LostStrip::Lost { txn: None, commit_unknown: true, .. }) => self.lost_earlier.push(Earlier::Statement),
+                    Some(_) => {}
+                    None => self.lost_earlier.clear(),
                 }
                 let writes = txn.as_ref().map(|t| (t.statements, t.rows_changed));
                 self.lost_in_flight = in_flight.clone();
@@ -408,7 +441,7 @@ impl QueryTab {
                     Some(LostStrip::Lost { run_since: true, .. }) => {}
                     Some(LostStrip::Lost { name, at, txn, manual, production, commit_unknown, .. }) => {
                         // With nothing undone, the user's own Reconnect needs no strip.
-                        if txn.is_some() || commit_unknown || !manual {
+                        if txn.is_some() || commit_unknown || !manual || !self.lost_earlier.is_empty() {
                             self.lost_strip =
                                 Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown, run_since: false });
                         }
@@ -526,7 +559,9 @@ impl QueryTab {
 
     /// A run pressed while it reconnects: said, never swallowed.
     pub(super) fn say_not_run_reconnecting(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.push_notification(Notification::info("Not run: this tab is still reconnecting. Run it again once it has, or press Esc to stop."), cx);
+        // Esc ends the tab's own wait, never the connection's reconnect.
+        let stop = if self.awaiting_reconnect.is_some_and(|wait| wait.own) { ", or press Esc to stop" } else { "" };
+        window.push_notification(Notification::info(format!("Not run: this tab is still reconnecting. Run it again once it has{stop}.")), cx);
     }
 
     /// Whether a Reconnect of this tab is under way: nothing runs meanwhile,
@@ -556,7 +591,7 @@ impl QueryTab {
             self.not_restored = (!settings.is_empty() || !temp.is_empty())
                 .then(|| NotRestored { name: name.clone(), epoch, settings, temp, expanded: false, replay: Replay::Idle });
             // With nothing undone, the user's own Reconnect needs no strip.
-            if txn.is_some() || commit_unknown || !manual {
+            if txn.is_some() || commit_unknown || !manual || !self.lost_earlier.is_empty() {
                 self.lost_strip = Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown, run_since: false });
             }
         }
@@ -1307,8 +1342,25 @@ impl QueryTab {
     pub(super) fn render_lost_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let strip = self.lost_strip.as_ref()?;
         let theme = cx.theme().clone();
-        let (bold, mut text) = strip.text();
-        let info = strip.is_info();
+        let (mut bold, mut text) = strip.text();
+        // Blue only where nothing at all was lost.
+        let info = strip.is_info() && self.lost_earlier.is_empty();
+        // A loss with nothing of its own, after one that had: it says only
+        // that the session was lost again, never that nothing was undone.
+        let again = match strip {
+            LostStrip::Lost { name, at, txn: None, commit_unknown: false, manual, reconnected, .. } if !self.lost_earlier.is_empty() => {
+                bold = format!("{name} lost its session again at {at}.");
+                let before: Vec<String> = self.lost_earlier.iter().map(Earlier::before).collect();
+                let tail = match (*reconnected, *manual) {
+                    (true, _) => "",
+                    (false, true) => " Reconnect to continue.",
+                    (false, false) => RECONNECTING,
+                };
+                text = format!("{}{tail}", before.join(" "));
+                true
+            }
+            _ => false,
+        };
         let busy = self.awaiting_reconnect.is_some();
         // "Jnana is reconnecting" only while it is; else the button is the
         // way back.
@@ -1321,9 +1373,11 @@ impl QueryTab {
             text.push_str(" Reconnect to continue.");
         }
         // Lost before it: said too.
-        for (id, unknown) in &self.lost_earlier {
-            let how = if *unknown { "may or may not be committed" } else { "was rolled back too" };
-            text.push_str(&format!(" Transaction {id} {how}."));
+        if !again {
+            for earlier in &self.lost_earlier {
+                text.push(' ');
+                text.push_str(&earlier.too());
+            }
         }
         let own_wait = self.awaiting_reconnect.is_some_and(|wait| wait.own);
         if self.awaiting_reconnect.is_some_and(|wait| wait.queued) {
