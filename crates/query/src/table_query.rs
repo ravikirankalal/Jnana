@@ -614,8 +614,18 @@ impl ResultsControls {
                 TableMeta::Ready { keys, .. } => keys.clone(),
                 _ => Vec::new(),
             };
-            if let Some(handover) = ResultsGrid::whole_handover(old.read(cx), &keys) {
-                table.update(cx, |t, cx| ResultsGrid::take_over(t, handover, window, cx));
+            // The keyboard goes with the rows: left on the grid that is
+            // gone, it would reach nothing (⌘↵ from an open cell).
+            let from = old.focus_handle(cx);
+            let keys_here = from.is_focused(window);
+            if let Some(handover) = ResultsGrid::whole_handover(old.read(cx), &keys, keys_here) {
+                table.update(cx, |t, cx| {
+                    ResultsGrid::take_over(t, handover, window, cx);
+                    if keys_here {
+                        t.delegate_mut().take_keys_when_drawn(from);
+                        cx.notify();
+                    }
+                });
             }
         }
         let me = cx.entity().downgrade();

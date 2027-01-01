@@ -50,7 +50,8 @@ pub const WHOLE_VALUE: Board = Board {
         EntryPoint { place: "↵ or F2 on a cell, or a double click, in edit mode", opens: "a short value in its cell, as today; one of several lines or over 80 characters in the panel, the cursor at its end", new: true },
         EntryPoint { place: "a line break pasted or typed (⌥↵) into an open cell", opens: "what was typed goes on in the panel", new: true },
         EntryPoint { place: "↵ on a cell while the panel is open, in a grid not being edited; or a click in the panel", opens: "the keyboard goes into the value, to select and scroll", new: true },
-        EntryPoint { place: "typing in the panel: Tab, ⇧Tab, ↵, ⇧↵, ⌥↵, Esc, ⌘⇧N", opens: "the cell's own keys: keep and go right, left, below, above; a new line; take back; NULL", new: false },
+        EntryPoint { place: "typing in the panel: ↵ (also ⇧↵, ⌥↵) and ⌘↵", opens: "a new line; keep, and back to the cell with the panel open (⌘↵ and ⌘⇧↵ run nothing there). A number, date or true/false value: ↵ keeps and goes down, as in its cell", new: true },
+        EntryPoint { place: "typing in the panel: Tab, ⇧Tab, Esc, ⌘⇧N", opens: "the cell's own keys: keep and go right, left; take back; NULL", new: false },
         EntryPoint { place: "⌘C on a cell, and Copy value in the panel", opens: "copies the whole value, as today, never the laid-out one", new: false },
         EntryPoint { place: "Esc in the panel while reading, or its ×", opens: "closes it; the keyboard goes back to the rows", new: false },
     ],
@@ -193,8 +194,10 @@ fn state(id: &'static str, cells: &Cells, panel: Option<DockedPanel>, hint: &'st
         .into_any_element()
 }
 
-const TYPING: &str = "changed · ⌥↵ new line · Tab right · ↵ below · Esc undo";
-const TYPING_SHORT: &str = "⌥↵ line · Tab → · ↵ ↓ · Esc";
+const TYPING: &str = "changed · ↵ new line · ⌘↵ keep · Esc drop";
+const TYPING_SHORT: &str = "↵ line · ⌘↵ keep · Esc";
+/// The panel's header while it is typed into.
+const TYPING_KEYS: &str = "↵ new line · ⌘↵ keep · Esc drop";
 const CLOSES: &str = "⇧↵ closes";
 
 fn render(_: &mut Window, cx: &mut App) -> AnyElement {
@@ -251,7 +254,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
                 &Cells { changed: true, cut: false, ..lines },
                 Some(
                     panel("wv-typing", "note", format!("text · {}", count_lines(EDITED)))
-                        .hint("")
+                        .hint(TYPING_KEYS)
                         .action(copy("wv-typing"))
                         .child(WholeValue::new("wv-typing-value", written("wv-typing", EDITED, true, cx)).typing().changed()),
                 ),
@@ -268,11 +271,11 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
                 &Cells { changed: true, cut: false, ..NOTES },
                 Some(
                     panel("wv-agent", "note", format!("text · {}", count(LINE)))
-                        .hint("")
+                        .hint(TYPING_KEYS)
                         .action(copy("wv-agent"))
                         .child(WholeValue::new("wv-agent-value", written("wv-agent", &[LINE], true, cx)).typing().changed().agent()),
                 ),
-                "set by HelperBot · Tab right · ↵ below · Esc keeps its value",
+                "set by HelperBot · ↵ new line · ⌘↵ keep · Esc keeps its value",
                 "set by HelperBot · Esc",
                 false,
                 cx,
@@ -293,7 +296,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
                 "wv-null",
                 &null,
                 Some(
-                    panel("wv-null", "note", "text · NULL").hint("").action(copy("wv-null").disabled_because("nothing to copy")).child(
+                    panel("wv-null", "note", "text · NULL").hint(TYPING_KEYS).action(copy("wv-null").disabled_because("nothing to copy")).child(
                         WholeValue::new(
                             "wv-null-value",
                             h_flex()
@@ -348,7 +351,7 @@ fn render(_: &mut Window, cx: &mut App) -> AnyElement {
                 &Cells { shown: ["gift", "Leave at the s…", "NULL"], changed: true, cut: false, ..NOTES },
                 Some(
                     panel("wv-narrow", "note", format!("text · {}", count(LINE)))
-                        .hint("")
+                        .hint(TYPING_KEYS)
                         .action(copy("wv-narrow"))
                         .child(WholeValue::new("wv-narrow-value", scrolls(written("wv-narrow", &[LINE], false, cx), cx)).typing().changed()),
                 ),

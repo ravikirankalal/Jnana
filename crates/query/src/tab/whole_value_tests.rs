@@ -310,6 +310,107 @@ fn undo_in_the_panel_undoes_typing_and_then_the_change(cx: &mut TestAppContext) 
     }
 }
 
+/// ⌘↵ and ⌘⇧↵ (Ctrl off macOS).
+const KEEP: &str = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+const SCRIPT: &str = if cfg!(target_os = "macos") { "cmd-shift-enter" } else { "ctrl-shift-enter" };
+
+fn runs(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> usize {
+    tab.read_with(vcx, |t, _| t.run_requests().len())
+}
+
+fn header_keys(vcx: &mut VisualTestContext) -> String {
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let said = window.find("whole-value-hint");
+        said.label().or_else(|| said.value()).unwrap_or_default().to_string()
+    })
+}
+
+fn rows_have_keyboard(tab: &Entity<QueryTab>, vcx: &mut VisualTestContext) -> bool {
+    let table = grid(tab, vcx);
+    vcx.update(|window, cx| table.read(cx).focus_handle(cx).is_focused(window))
+}
+
+/// In the panel ↵ and ⇧↵ are new lines, ⌘⇧↵ does nothing, and ⌘↵ keeps and
+/// goes back to the cell with the panel open; nothing runs.
+#[gpui_kit::test]
+fn enter_in_the_panel_is_a_new_line_and_the_keep_key_keeps(cx: &mut TestAppContext) {
+    let note = "n".repeat(100);
+    let (tab, controls, mut vcx) = table_tab(cx, note.clone(), false);
+    open(&controls, &mut vcx, 0, 3);
+    assert!(header_keys(&mut vcx).contains("new line"), "{}", header_keys(&mut vcx));
+    let before = runs(&tab, &mut vcx);
+    type_in(&mut vcx, "a");
+    key(&mut vcx, "enter");
+    type_in(&mut vcx, "b");
+    key(&mut vcx, "shift-enter");
+    type_in(&mut vcx, "c");
+    key(&mut vcx, SCRIPT);
+    assert!(context(&mut vcx).is_some(), "the panel stays over the typed text");
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new(), "still typed into");
+    key(&mut vcx, KEEP);
+    assert_eq!(changes(&controls, &mut vcx), [format!("0 note={note}a\nb\nc")]);
+    assert_eq!(runs(&tab, &mut vcx), before, "nothing ran");
+    assert!(context(&mut vcx).is_some(), "the panel is open");
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    assert_eq!(grid(&tab, &mut vcx).read_with(&vcx, |t, _| t.selected_cell()), Some((0, 3)));
+}
+
+#[gpui_kit::test]
+fn the_keep_key_on_an_unchanged_value_makes_no_change(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    open(&controls, &mut vcx, 0, 3);
+    key(&mut vcx, KEEP);
+    assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new());
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+}
+
+/// ↵ types the value's own line end.
+#[gpui_kit::test]
+fn a_new_line_in_a_crlf_value_is_crlf(cx: &mut TestAppContext) {
+    let (_tab, controls, mut vcx) = table_tab(cx, "a\r\nb".into(), false);
+    open(&controls, &mut vcx, 0, 3);
+    key(&mut vcx, "enter");
+    type_in(&mut vcx, "c");
+    key(&mut vcx, KEEP);
+    assert_eq!(changes(&controls, &mut vcx), ["0 note=a\r\nb\r\nc"]);
+}
+
+/// A number too long for its cell has no lines: ↵ in the panel keeps it and
+/// goes down, as in a cell.
+#[gpui_kit::test]
+fn enter_keeps_a_long_number_as_in_its_cell(cx: &mut TestAppContext) {
+    let (_table, controls, mut vcx) = editing(cx);
+    // `qty`, a whole number: typed in its cell first.
+    open(&controls, &mut vcx, 2, 4);
+    let digits = "7".repeat(90);
+    type_in(&mut vcx, &digits);
+    key(&mut vcx, KEEP);
+    open(&controls, &mut vcx, 2, 4);
+    assert!(header_keys(&mut vcx).contains("keep"), "{}", header_keys(&mut vcx));
+    assert!(!header_keys(&mut vcx).contains("new line"));
+    type_in(&mut vcx, "1");
+    key(&mut vcx, "enter");
+    assert_eq!(changes(&controls, &mut vcx), [format!("2 qty={digits}1")]);
+}
+
+/// ⌘↵ in an open cell keeps the value, runs the table query and leaves the
+/// keyboard on the cell.
+#[gpui_kit::test]
+fn the_keep_key_in_a_cell_runs_and_keeps_the_keyboard_on_it(cx: &mut TestAppContext) {
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    open(&controls, &mut vcx, 1, 3);
+    type_in(&mut vcx, "z");
+    let before = runs(&tab, &mut vcx);
+    key(&mut vcx, KEEP);
+    assert_eq!(runs(&tab, &mut vcx), before + 1);
+    assert_eq!(changes(&controls, &mut vcx).len(), 1, "kept");
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    assert_eq!(grid(&tab, &mut vcx).read_with(&vcx, |t, _| t.selected_cell()), Some((1, 3)));
+}
+
 /// A table tab answers the key too, edited or not.
 #[gpui_kit::test]
 fn shift_enter_opens_and_closes_the_panel_in_a_table_tab(cx: &mut TestAppContext) {

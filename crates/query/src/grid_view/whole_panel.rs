@@ -15,6 +15,7 @@ use gpui_kit::{
     Window, div, relative,
 };
 use jnana_ui::AppIcon;
+use jnana_ui::actions::{RunScript, RunStatement};
 use jnana_ui::system::{DockedPanel, EmptyState, IconButton, WholeValue};
 
 use crate::grid::{ResultsGrid, ValueShown};
@@ -46,7 +47,16 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
     let note = grid.value_note();
     let muted = cx.theme().muted_foreground;
     let reading = view.area.focus_handle(cx).contains_focused(window, cx);
-    let hint = if typed.is_some() { "" } else if reading { "Esc closes" } else { CLOSES };
+    let mac = cfg!(target_os = "macos");
+    // Typing: what ↵ does here, said in the header (and to a screen reader).
+    let hint = match (typed.is_some(), grid.enter_breaks()) {
+        (true, true) if mac => "↵ new line · ⌘↵ keep · Esc drop",
+        (true, true) => "Enter new line · Ctrl+Enter keep · Esc drop",
+        (true, false) if mac => "↵ keep · Esc drop",
+        (true, false) => "Enter keep · Esc drop",
+        (false, _) if reading => "Esc closes",
+        (false, _) => CLOSES,
+    };
     let shut = table.clone();
     let mut panel = DockedPanel::new("whole-value", view.column.clone())
         .context(count.unwrap_or_else(|| view.context.clone()))
@@ -86,7 +96,12 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
     let (mut value, code) = match (&typed, &view.shown) {
         (Some(area), shown) => {
             let field = Textarea::new(area).appearance(false).bordered(false).xsmall().h(relative(1.)).aria_label(format!("Edit {name}"));
-            let keys = ResultsGrid::typing_keys(div().size_full(), table, true).child(field);
+            let keys = ResultsGrid::typing_keys(div().size_full(), table, true)
+                // Nothing runs while the panel's field has the keyboard
+                // (⌘⇧↵ is no Enter of the field's).
+                .capture_action(|_: &RunStatement, _, cx| cx.stop_propagation())
+                .capture_action(|_: &RunScript, _, cx| cx.stop_propagation())
+                .child(field);
             (WholeValue::new("whole-value-value", keys).typing(), matches!(shown, ValueShown::Text { code: true, .. }))
         }
         (None, ValueShown::Text { code, .. }) => {

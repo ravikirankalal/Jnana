@@ -29,6 +29,8 @@ pub(crate) struct Typing {
     pub given: bool,
     /// The field holds several lines.
     pub lines: bool,
+    /// ↵ is a new line there ([`ResultsGrid::enter_breaks`]).
+    pub enter_breaks: bool,
     /// The agent that set the value the cell holds.
     pub agent: Option<SharedString>,
 }
@@ -254,6 +256,33 @@ impl ResultsGrid {
         }
     }
 
+    /// Whether ↵ in the open field is a new line: in the panel, for a value
+    /// that can hold one (a number, a date or true/false can't).
+    pub(crate) fn enter_breaks(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| {
+            e.panel && !matches!(self.columns[e.cell.1].kind, ValueKind::Number | ValueKind::Temporal | ValueKind::Bool)
+        })
+    }
+
+    /// The line end ↵ types: the value's own.
+    pub(super) fn line_break(&self) -> &'static str {
+        match self.editor.as_ref().is_some_and(|e| e.opened.contains("\r\n")) {
+            true => "\r\n",
+            false => "\n",
+        }
+    }
+
+    /// Keeps what was typed (⌘↵), the keyboard in the rows on that cell.
+    pub(super) fn keep_on_cell(table: &mut TableState<Self>, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let at = table.delegate().editor_position();
+        table.delegate_mut().commit_edit(cx);
+        if let Some((row, col)) = at {
+            table.set_selected_cell(row, col, cx);
+        }
+        table.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
     /// The characters of what is typed, counted when it changed.
     pub(crate) fn typed_chars(&self) -> Option<(usize, usize)> {
         self.editor.as_ref().map(|e| (e.read.chars, e.cell.1))
@@ -334,6 +363,7 @@ impl ResultsGrid {
         let was = self.committed_ref(row, col);
         Some(Typing {
             lines: editor.field.is_lines(),
+            enter_breaks: self.enter_breaks(),
             misfit: (checked && self.rule(col).takes != Takes::Any)
                 .then(|| editor.read.misfit.get_or_init(|| self.misfit(col, Some(&editor.field.value(cx)))).clone())
                 .flatten(),
