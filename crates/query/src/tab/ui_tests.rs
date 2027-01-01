@@ -257,8 +257,10 @@ fn the_naming_note_leaves_by_itself(cx: &mut TestAppContext) {
         });
     };
     name_another(&mut vcx, "SELECT * FROM customers;");
+    assert!(note(&mut vcx).is_some());
     pass(&mut vcx, 4_000);
     name_another(&mut vcx, "SELECT * FROM products;");
+    assert!(note(&mut vcx).is_some());
     pass(&mut vcx, 5_000);
     let at = note(&mut vcx).expect("the newer note stays its own 6 s");
 
@@ -270,6 +272,68 @@ fn the_naming_note_leaves_by_itself(cx: &mut TestAppContext) {
     assert!(note(&mut vcx).is_some());
     pass(&mut vcx, 200);
     assert!(note(&mut vcx).is_none(), "let go, it leaves");
+}
+
+/// A window that shows a query tab, or not: the tab in front, or behind.
+struct Behind {
+    tab: Entity<QueryTab>,
+    front: bool,
+}
+
+impl gpui_kit::Render for Behind {
+    fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _};
+        gpui_kit::div().size_full().children(self.front.then(|| self.tab.clone()))
+    }
+}
+
+/// A note made in a tab behind waits until the tab is shown, then has its
+/// whole 6 s.
+#[gpui_kit::test]
+fn a_naming_note_behind_waits_until_its_tab_is_shown(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    setup(cx);
+    let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    let id = profile.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+    let (handle, host) = cx
+        .update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+                let tab = cx.new(|cx| QueryTab::new(None, "SELECT * FROM orders;\n".into(), false, window, cx));
+                cx.new(|_| Behind { tab, front: false })
+            })
+        })
+        .expect("open the test window");
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.run_until_parked();
+    let tab = host.read_with(&vcx, |h, _| h.tab.clone());
+    tab.update_in(&mut vcx, |t, window, cx| {
+        t.set_connection(Some(id), cx);
+        t.name_queries_in_file(window, cx);
+    });
+    let pass = |vcx: &mut VisualTestContext, ms: u64| {
+        vcx.executor().advance_clock(Duration::from_millis(ms));
+        vcx.run_until_parked();
+    };
+    let shown = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        let there = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("query-name-note").is_some()
+        });
+        vcx.run_until_parked();
+        there
+    };
+    pass(&mut vcx, 60_000);
+    host.update(&mut vcx, |h, cx| {
+        h.front = true;
+        cx.notify();
+    });
+    assert!(shown(&mut vcx), "it waited");
+    pass(&mut vcx, 5_900);
+    assert!(shown(&mut vcx), "its whole time from now");
+    pass(&mut vcx, 200);
+    assert!(!shown(&mut vcx));
 }
 
 #[gpui_kit::test]

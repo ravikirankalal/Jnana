@@ -146,7 +146,7 @@ impl QueryTab {
             self.apply_names(&plan, engine, window, cx);
             let starts: Vec<usize> = self.statements.iter().map(|s| s.range().start).collect();
             if let Some(note) = Note::of(&plan, if kind == RunKind::Script { self.statements.len() } else { ran }, &|ix| starts.get(ix).copied().unwrap_or(0)) {
-                self.name_note = Some(NameNote { note, text_after: self.editor.read(cx).value().to_string(), time: leaving::Time::start(window, cx) });
+                self.name_note = Some(NameNote { note, text_after: self.editor.read(cx).value().to_string(), time: leaving::Time::new(window, cx) });
             }
         }
         // The run's own numbering: a script sends every statement, the
@@ -185,7 +185,7 @@ impl QueryTab {
         self.name_note = Some(NameNote {
             note: Note::Script { ran: 0, named },
             text_after: self.editor.read(cx).value().to_string(),
-            time: leaving::Time::start(window, cx),
+            time: leaving::Time::new(window, cx),
         });
         cx.notify();
     }
@@ -449,8 +449,8 @@ impl QueryTab {
         };
         let undo_label = if cfg!(target_os = "macos") { "Undo ⌘Z" } else { "Undo Ctrl+Z" };
         let action = |id: &'static str, label: &'static str| Button::new(id).link().xsmall().label(label);
-        let held = current.time.under_pointer();
-        let released = cx.entity().downgrade();
+        let (unseen, held) = current.time.wants_telling();
+        let drawn = cx.entity().downgrade();
         // Boards Main and EditedRerun: a small floating pill at the top
         // right of the editor, over the text, not a bar under it.
         Some(
@@ -463,11 +463,19 @@ impl QueryTab {
                 // A click on its words leaves the keyboard where it is.
                 .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_hover(cx.listener(|this, over: &bool, window, cx| this.hold_name_note(Some(*over), None, window, cx)))
-                // The pointer can leave while the note isn't drawn (another
-                // tab in front), which no hover tells.
+                // Drawn, its time starts. And the pointer can leave while the
+                // note isn't drawn (another tab in front), which no hover tells.
                 .on_prepaint(move |bounds, window, cx| {
-                    if held && !bounds.contains(&window.mouse_position()) {
-                        window.defer(cx, move |window, cx| _ = released.update(cx, |this, cx| this.hold_name_note(Some(false), None, window, cx)));
+                    let left = held && !bounds.contains(&window.mouse_position());
+                    if unseen || left {
+                        window.defer(cx, move |window, cx| {
+                            _ = drawn.update(cx, |this, cx| {
+                                if left {
+                                    this.hold_name_note(Some(false), None, window, cx);
+                                }
+                                this.name_note_seen(window, cx);
+                            })
+                        });
                     }
                 })
                 .map(|this| {

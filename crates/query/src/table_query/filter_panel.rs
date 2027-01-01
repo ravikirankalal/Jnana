@@ -163,7 +163,9 @@ impl Render for FilterPanel {
             let type_name = self.type_of(cond);
             let kind = type_name.map(FilterKind::of).unwrap_or(FilterKind::Text);
             let searchable = type_name.is_none_or(|t| self.engine.is_none_or(|e| jnana_db::sql::can_search(e, t)));
-            let gone = self.column(&cond.column).is_none();
+            // Where Apply would refuse it: an applied condition still works
+            // while its column isn't among these results (a grouping).
+            let gone = type_name.is_none();
             let col_name = cond.column.clone();
             let me = cx.entity().downgrade();
             let columns: Vec<(String, &'static str)> =
@@ -358,5 +360,38 @@ impl Render for FilterPanel {
                             .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    /// A grouped table's results hold the grouped column and the count only:
+    /// a condition already applied still works and says nothing; one not yet
+    /// applied, on a column that isn't there, is marked, as Apply refuses it.
+    #[gpui_kit::test]
+    fn only_a_condition_apply_would_refuse_says_it_is_not_in_the_results(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (handle, panel) = cx.update(|cx| gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| FilterPanel::default()))).expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        panel.update_in(&mut vcx, |panel, window, cx| {
+            panel.columns = vec![Column::new("id", "int4"), Column::new("email", "text")];
+            panel.load(&[Filter::new("id", "int4", FilterOp::Eq, "1")], false, Some("email"), window, cx);
+            // Grouped by another column.
+            panel.columns = vec![Column::new("name", "text"), Column::new("count", "int8")];
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("filter-gone", 1usize)).is_none(), "applied: it works");
+            assert!(window.try_find(("filter-gone", 2usize)).is_some(), "not applied: Apply refuses it");
+        });
+        let refused = panel.read_with(&vcx, |panel, cx| panel.collect(cx).err());
+        assert_eq!(refused.as_deref(), Some("email is not a column of these results"));
     }
 }

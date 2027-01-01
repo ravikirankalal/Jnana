@@ -1,6 +1,6 @@
-//! How long the note after a run stays: it goes by itself after [`STAYS`],
-//! and the time stands still while the pointer is over it or the keyboard is
-//! on one of its buttons.
+//! How long the note after a run stays: it goes by itself [`STAYS`] after it
+//! was first drawn, and the time stands still while the pointer is over it or
+//! the keyboard is on one of its buttons.
 //!
 //! Not here: what the note says, does and looks like ([`super`]).
 
@@ -19,24 +19,28 @@ pub(super) struct Time {
     pub(super) focus: FocusHandle,
     pointer: bool,
     keyboard: bool,
-    /// Running while nothing holds the note.
+    /// The note has been drawn: a tab behind keeps its note waiting.
+    seen: bool,
+    /// Running while the note has been seen and nothing holds it.
     left: Option<Task<()>>,
     _keys: [Subscription; 2],
 }
 
 impl Time {
-    /// A new note's time, started.
-    pub(super) fn start(window: &mut Window, cx: &mut Context<QueryTab>) -> Self {
+    /// A new note's time: it starts when the note is first drawn.
+    pub(super) fn new(window: &mut Window, cx: &mut Context<QueryTab>) -> Self {
         let focus = cx.focus_handle();
         let _keys = [
             cx.on_focus_in(&focus, window, |this, window, cx| this.hold_name_note(None, Some(true), window, cx)),
             cx.on_focus_out(&focus, window, |this, _, window, cx| this.hold_name_note(None, Some(false), window, cx)),
         ];
-        Self { focus, pointer: false, keyboard: false, left: Some(Self::run(window, cx)), _keys }
+        Self { focus, pointer: false, keyboard: false, seen: false, left: None, _keys }
     }
 
-    pub(super) fn under_pointer(&self) -> bool {
-        self.pointer
+    /// Whether a frame with the note in it has something to tell: that it is
+    /// seen, or that a pointer it was held by may have left it unheard.
+    pub(super) fn wants_telling(&self) -> (bool, bool) {
+        (!self.seen, self.pointer)
     }
 
     fn run(window: &mut Window, cx: &mut Context<QueryTab>) -> Task<()> {
@@ -51,6 +55,14 @@ impl Time {
 }
 
 impl QueryTab {
+    /// The note stands in front of the person.
+    pub(super) fn name_note_seen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(note) = self.name_note.as_mut() {
+            note.time.seen = true;
+        }
+        self.hold_name_note(None, None, window, cx);
+    }
+
     /// The pointer or the keyboard came to the note or left it (`None`: as it
     /// was). Held, its time stops; let go, it starts again.
     pub(super) fn hold_name_note(&mut self, pointer: Option<bool>, keyboard: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
@@ -59,7 +71,7 @@ impl QueryTab {
         time.keyboard = keyboard.unwrap_or(time.keyboard);
         if time.pointer || time.keyboard {
             time.left = None;
-        } else if time.left.is_none() {
+        } else if time.seen && time.left.is_none() {
             time.left = Some(Time::run(window, cx));
         }
     }
