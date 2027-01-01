@@ -235,6 +235,9 @@ pub struct ResultsGrid {
     /// Where the grid stood when it was last drawn: an open cell's field
     /// stays inside it.
     pub(crate) viewport: Rc<std::cell::Cell<Option<gpui_kit::Bounds<Pixels>>>>,
+    /// The cell that closed because it went out of sight, while the
+    /// selection is still on it.
+    left_behind: Option<sight::LeftBehind>,
     /// View row → data row: the rows shown, in the order shown.
     order: Arc<Vec<usize>>,
     /// The local sort (regular tabs, or without a handler).
@@ -383,6 +386,7 @@ impl ResultsGrid {
             behind: false,
             keys_from: None,
             viewport: Rc::default(),
+            left_behind: None,
             reordered_at: None,
             #[cfg(test)]
             sorts_done: 0,

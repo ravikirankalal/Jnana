@@ -72,6 +72,10 @@ impl ResultsGrid {
         if let Some(edit) = self.edit.as_mut() {
             edit.rules = rules;
         }
+        // An open cell is judged again.
+        if let Some(editor) = self.editor.as_mut() {
+            editor.read.misfit = Default::default();
+        }
     }
 
     pub(crate) fn rule(&self, col: usize) -> ColumnRule {

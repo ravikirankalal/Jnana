@@ -35,6 +35,20 @@ impl Field {
         }
     }
 
+    /// Puts the cursor after the last character, nothing selected.
+    pub(super) fn to_end(&self, cx: &mut App) {
+        match self {
+            Field::Line(input) => input.update(cx, |input, cx| {
+                let end = input.text().len();
+                input.set_selected_range(end..end, cx);
+            }),
+            Field::Lines(area) => area.update(cx, |area, cx| {
+                let end = area.text().len();
+                area.set_selected_range(end..end, cx);
+            }),
+        }
+    }
+
     /// Selects all of it: what is typed next takes its place.
     pub(super) fn select_all(&self, window: &mut Window, cx: &mut App) {
         match self {

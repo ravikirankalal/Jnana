@@ -56,8 +56,8 @@ pub(super) struct Read {
     pub(super) empty: bool,
     /// It differs from what the field was filled with.
     differs: bool,
-    /// Why the column can't take it.
-    misfit: Option<String>,
+    /// Why the column can't take it; unset again when new rules arrive.
+    pub(super) misfit: std::cell::OnceCell<Option<String>>,
     /// The start of its first lines, as far as a field's width is measured.
     pub(super) measured: SharedString,
     /// Its lines, counted to a field's most rows.
@@ -137,6 +137,7 @@ impl ResultsGrid {
         }
         let (field, subscription) = Self::new_field(text.unwrap_or_default(), window, cx);
         let opened = field.value(cx);
+        self.left_behind = None;
         self.editor = Some(CellEditor {
             cell: (r, c),
             opened,
@@ -158,7 +159,7 @@ impl ResultsGrid {
         let read = Read {
             empty: text.is_empty(),
             differs: *text != *editor.opened,
-            misfit: self.misfit(col, Some(&text)),
+            misfit: self.misfit(col, Some(&text)).into(),
             measured: text.split(['\n', '\r']).take(MEASURED_LINES).map(|line| line.chars().take(MEASURED_CHARS).collect::<String>()).collect::<Vec<_>>().join("\n").into(),
             lines: text.split('\n').take(MEASURED_LINES).count(),
         };
@@ -202,6 +203,10 @@ impl ResultsGrid {
     /// Opens the selected cell with `text` in place of its value: a character
     /// typed on a selected cell.
     pub(crate) fn type_over(table: &mut TableState<Self>, text: &str, window: &mut Window, cx: &mut Context<TableState<Self>>) -> bool {
+        // A cell scrolled away from takes it at its end instead.
+        if let Some(taken) = Self::type_on(table, text, window, cx) {
+            return taken;
+        }
         let Some((row, col)) = table.selected_cell() else { return false };
         if !Self::open_at(table, row, col, window, cx) {
             return false;
@@ -250,7 +255,7 @@ impl ResultsGrid {
         let was = self.committed_ref(row, col);
         Some(Typing {
             lines: editor.field.is_lines(),
-            misfit: checked.then(|| editor.read.misfit.clone()).flatten(),
+            misfit: checked.then(|| editor.read.misfit.get_or_init(|| self.misfit(col, Some(&editor.field.value(cx)))).clone()).flatten(),
             changed: (editor.touched && editor.read.differs) || self.mark(row, col).is_some(),
             moved: was != self.current_ref(row, col),
             was: was.map(|was| excerpt(jnana_db::stand_in_words(was))),

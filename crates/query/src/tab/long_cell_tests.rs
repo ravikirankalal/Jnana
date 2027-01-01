@@ -159,6 +159,53 @@ fn a_cell_scrolled_out_of_its_columns_keeps_what_was_typed(cx: &mut TestAppConte
     assert_eq!(changes(&controls, &mut vcx), ["2 name=z"]);
 }
 
+/// Typing on after the scroll closed the cell adds to it, never replaces.
+#[gpui_kit::test]
+fn typing_on_after_scrolling_away_adds_to_the_value(cx: &mut TestAppContext) {
+    let (table, controls, mut vcx) = editing(cx);
+    open(&controls, &mut vcx, 0, NAME);
+    type_in(&mut vcx, "z");
+    table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
+    draw(&mut vcx);
+    assert!(!typing(&table, &mut vcx));
+    key(&mut vcx, "q");
+    assert!(typing(&table, &mut vcx), "open again, scrolled back into view");
+    type_in(&mut vcx, "r");
+    key(&mut vcx, "enter");
+    assert_eq!(changes(&controls, &mut vcx), [format!("0 name={}zqr", long())]);
+}
+
+#[gpui_kit::test]
+fn once_the_selection_has_moved_a_key_replaces_again(cx: &mut TestAppContext) {
+    let (table, controls, mut vcx) = editing(cx);
+    open(&controls, &mut vcx, 0, NAME);
+    type_in(&mut vcx, "z");
+    table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
+    draw(&mut vcx);
+    for row in [1, 0] {
+        table.update(&mut vcx, |t, cx| t.set_selected_cell(row, NAME, cx));
+        draw(&mut vcx);
+    }
+    key(&mut vcx, "q");
+    key(&mut vcx, "enter");
+    assert_eq!(changes(&controls, &mut vcx), ["0 name=q"]);
+}
+
+/// A hidden column's cell closes too, and a key then replaces nothing in the
+/// column that took its place.
+#[gpui_kit::test]
+fn a_cell_whose_column_is_hidden_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let (table, controls, mut vcx) = editing(cx);
+    open(&controls, &mut vcx, 2, NAME);
+    type_in(&mut vcx, "z");
+    table.update(&mut vcx, |t, cx| ResultsGrid::relayout(t, cx, |g| g.hide_column(1)));
+    draw(&mut vcx);
+    assert_kept_and_closed(&table, &mut vcx);
+    key(&mut vcx, "q");
+    assert!(!typing(&table, &mut vcx));
+    assert_eq!(changes(&controls, &mut vcx), ["2 name=z"]);
+}
+
 #[gpui_kit::test]
 fn one_key_adds_to_a_long_value_and_replaces_a_short_one(cx: &mut TestAppContext) {
     let (_table, controls, mut vcx) = editing(cx);
