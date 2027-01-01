@@ -816,6 +816,7 @@ impl ConnectionsPage {
             IconButton::in_bar(id, icon, tip)
         };
         PanelBar::new("connections-page", "Connections", &self.panel_filter)
+            .filters("connections")
             .action(tool("connections-page-new", AppIcon::Add, "New connection").on_click(|_, window, cx| {
                 jnana_connections::open_new_connection_in(None, window, cx);
             }))

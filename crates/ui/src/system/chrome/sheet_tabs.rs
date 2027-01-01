@@ -159,7 +159,8 @@ pub struct SheetTabs {
     tabs: Vec<SheetTab>,
     on_select: OnSelect,
     add: Option<(SharedString, OnClick)>,
-    filter: Option<Entity<PanelFilter>>,
+    /// The button's words and the filter it opens.
+    filter: Option<(SharedString, Entity<PanelFilter>)>,
 }
 
 impl SheetTabs {
@@ -168,11 +169,11 @@ impl SheetTabs {
         Self { id: id.into(), selected, in_panel: false, tabs: Vec::new(), on_select: Rc::new(on_select), add: None, filter: None }
     }
 
-    /// What is in front can be filtered: the Filter button at the row's end,
-    /// and `filter`'s field in the tabs' place while it is on. The owner
-    /// observes `filter`, and opens it on ⌘F.
-    pub fn filter(mut self, filter: &Entity<PanelFilter>) -> Self {
-        self.filter = Some(filter.clone());
+    /// What is in front (`what`, "columns") can be filtered: the button
+    /// "Filter {what}" at the row's end, and `filter`'s field in the tabs'
+    /// place while it is on. The owner observes `filter`, and opens it on ⌘F.
+    pub fn filter(mut self, what: impl Into<SharedString>, filter: &Entity<PanelFilter>) -> Self {
+        self.filter = Some((format!("Filter {}", what.into()).into(), filter.clone()));
         self
     }
 
@@ -233,10 +234,10 @@ impl RenderOnce for SheetTabs {
             let button = Button::new(SharedString::from(format!("{id}-add"))).ghost().small().icon(Icon::new(AppIcon::Add)).label(label);
             button.on_click(move |event, window, cx| on_add(event, window, cx))
         });
-        let filtering = self.filter.as_ref().is_some_and(|filter| filter.read(cx).is_open(cx));
-        let field = self.filter.as_ref().filter(|_| filtering).map(|filter| PanelFilterField::new(format!("{id}-field"), filter));
-        let funnel = self.filter.map(|filter| {
-            IconButton::in_bar(format!("{id}-filter"), AppIcon::Filter, "Filter")
+        let filtering = self.filter.as_ref().is_some_and(|(_, filter)| filter.read(cx).is_open(cx));
+        let field = self.filter.as_ref().filter(|_| filtering).map(|(_, filter)| PanelFilterField::new(format!("{id}-field"), filter));
+        let funnel = self.filter.map(|(said, filter)| {
+            IconButton::in_bar(format!("{id}-filter"), AppIcon::Filter, said)
                 .pressed(filtering)
                 .shortcut(Box::new(FocusPanelFilter), None)
                 .on_click(move |_, window, cx| filter.update(cx, |f, cx| if f.is_open(cx) { f.fold(window, cx) } else { f.show(window, cx) }))
@@ -313,10 +314,11 @@ mod tests {
                     cx.new(|cx| PanelFilter::new(input, window, cx))
                 })
                 .clone();
-            places("p").filter(&filter).into_any_element()
+            places("p").filter("columns", &filter).into_any_element()
         });
         let pressed = |window: &Window| window.find("p-filter").selected() == Some(true) || window.find("p-filter").checked() == Some(true);
         harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("p-filter").label(), Some("Filter columns"), "told apart from the other filters");
             assert!(window.try_find("p-tab-0").is_some() && window.try_find("p-field").is_none());
             assert!(!pressed(window));
         });

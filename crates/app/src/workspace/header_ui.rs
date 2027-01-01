@@ -861,13 +861,16 @@ impl Workspace {
                 .id("connection-header-agent")
                 .test_support()
                 .aria_label(SharedString::from(format!("{agent} holds this connection")))
-                .flex_none()
+                // Short of room its name is cut, never drawn over what
+                // stands beside it.
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .gap(rems(0.25))
                 .pl(if busy { rems(0.375) } else { rems(0.) })
                 .when(!busy && !buttoned, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
                 .child(AgentMark::new("connection-header-agent-mark", agent.clone()).small())
-                .when(!narrow, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(agent)))
+                .when(!narrow, |d| d.child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(agent)))
         });
         let others_button = others.first().copied().map(|to| {
             let ws = ws.clone();
@@ -901,7 +904,8 @@ impl Workspace {
             // Beside your transaction, what stands after it goes to the next
             // line before its words are broken.
             .when(whole, |d| d.flex_wrap())
-            .child(h_flex().min_w_0().map(|d| if whole { d.flex_auto() } else { d.flex_1() }).items_center().child(div().min_w_0().child(first)).children(agent_part))
+            // The left gives way; "1 other needs you" beside it stays whole.
+            .child(h_flex().min_w_0().overflow_hidden().map(|d| if whole { d.flex_auto() } else { d.flex_1() }).items_center().child(div().min_w_0().child(first)).children(agent_part))
             .children(release)
             .children(others_button)
             .into_any_element()

@@ -741,7 +741,7 @@ impl Workspace {
                             .when_some(every_connection.clone(), |d, all| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(all.clone()).build(window, cx)))
                             .child(hold_text),
                     )
-                    .child(jnana_ui::panel_filter_button("agent-filter", &self.agent_filter, gpui_kit::component::Size::XSmall))
+                    .child(jnana_ui::panel_filter_button("agent-filter", &self.agent_filter, "steps", gpui_kit::component::Size::XSmall))
                 }
             });
         let txn_line = view.hold.as_ref().and_then(|h| h.txn.clone()).map(|txn| {

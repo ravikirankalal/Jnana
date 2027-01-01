@@ -962,6 +962,47 @@ fn the_headers_tooltip_goes_with_its_state(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(!shown(w, tip.clone()), "gone with it, and its open tooltip with it"));
 }
 
+/// An agent holds the connection in front while another waits for you: they
+/// share line 2, the agent's name giving way and "1 other needs you" whole,
+/// down to the narrowest panel.
+#[gpui_kit::test]
+fn the_agents_name_never_covers_the_others_that_need_you(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let other = add_prod(cx);
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(other, window, cx)));
+    let tab = ui.front(cx);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(other, cx)));
+    push(cx, other, vec![SessionEvent::State(snap(0, None))]);
+    open_txn(cx, other, &tab, vec![1]);
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.switch_connection(id, window, cx)));
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    cx.update(|cx| jnana::agents::hold_for_test("CardBot the very thorough reviewer", id, cx));
+    cx.run_until_parked();
+
+    let mut whole = Vec::new();
+    for width in [340., 260., 230., 188.] {
+        cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(width))));
+        cx.run_until_parked();
+        ui.look(cx, |w, _| {
+            let header = w.find("connection-header").bounds();
+            let others = w.find("connection-header-others").bounds();
+            assert!(others.right() <= header.right() && others.left() >= header.left(), "{width}: {others:?} in {header:?}");
+            if let Some(agent) = w.try_find("connection-header-agent") {
+                let agent = agent.bounds();
+                assert!(agent.right() <= others.left() || agent.bottom() <= others.top(), "{width}: {agent:?} over {others:?}");
+            }
+            if width > 220. {
+                whole.push(others.size.width);
+            }
+        });
+    }
+    assert!(whole.windows(2).all(|pair| pair[0] == pair[1]), "its words are never cut: {whole:?}");
+}
+
 /// With two buttons to offer, line 2's words keep a line of their own, and
 /// both stay inside the header.
 #[gpui_kit::test]

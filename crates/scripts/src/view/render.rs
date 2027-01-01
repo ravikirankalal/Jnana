@@ -17,7 +17,7 @@ impl ScriptsView {
     /// Refresh. The connection header above names the connection.
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_conn = self.connection.is_some();
-        let mut bar = jnana_ui::PanelBar::new("scripts", "Scripts", &self.panel_filter).filter_disabled(!has_conn);
+        let mut bar = jnana_ui::PanelBar::new("scripts", "Scripts", &self.panel_filter).filters("scripts").filter_disabled(!has_conn);
         if has_conn {
             bar = bar
                 .action(

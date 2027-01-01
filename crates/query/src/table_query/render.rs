@@ -154,15 +154,16 @@ impl ResultsControls {
         let set = self.set_line(cx);
         move |short| {
             let button = if short {
-                jnana_ui::IconButton::in_bar("table-query-bar-filter", AppIcon::Filter, "Filter")
+                jnana_ui::IconButton::in_bar("table-query-bar-filter", AppIcon::Filter, "Filter rows")
             } else {
                 jnana_ui::IconButton::labelled("table-query-bar-filter", AppIcon::Filter, "Filter")
             };
             let button = button.count(count).pressed(open).track_focus(&focus);
+            // "Filter rows", apart from the panels' filters.
             let button = match count {
-                0 => button,
-                1 => button.named("Filter, 1 condition"),
-                n => button.named(format!("Filter, {n} conditions")),
+                0 => button.named("Filter rows"),
+                1 => button.named("Filter rows, 1 condition"),
+                n => button.named(format!("Filter rows, {n} conditions")),
             };
             let button = if by_agent { button.tone(Tone::Agent) } else { button };
             Popover::new("table-filter-popover")
@@ -315,7 +316,7 @@ impl ResultsControls {
                     }
                 });
             })
-            .trigger(jnana_ui::IconButton::labelled("add-filter", AppIcon::Add, "Filter").pressed(open))
+            .trigger(jnana_ui::IconButton::labelled("add-filter", AppIcon::Add, "Filter").named("Filter rows").pressed(open))
             .content(move |_, _, _| panel.clone())
             .into_any_element()
     }

@@ -284,7 +284,7 @@ impl Pane {
                 tabs.tab(if place == Place::Keys { tab.short("Keys") } else { tab })
             });
         match self.start.place {
-            Place::Columns => tabs.filter(&self.filter),
+            Place::Columns => tabs.filter("columns", &self.filter),
             _ => tabs,
         }
         .into_any_element()

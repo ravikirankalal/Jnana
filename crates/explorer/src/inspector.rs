@@ -657,7 +657,7 @@ impl Inspector {
             });
         // Only the columns have something to filter.
         match self.filterable() {
-            true => tabs.filter(&self.columns.filter),
+            true => tabs.filter("columns", &self.columns.filter),
             false => tabs,
         }
         .into_any_element()
