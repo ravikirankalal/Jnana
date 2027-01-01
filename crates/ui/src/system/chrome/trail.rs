@@ -189,7 +189,8 @@ impl RenderOnce for Trail {
             .aria_label("Followed by foreign key")
             .flex_none()
             .w_full()
-            .h(rems(1.7333))
+            // A bar like the query line under it.
+            .h(crate::BAR_HEIGHT)
             // The stops' words start on the query's line below.
             .px_2()
             .gap_0p5()
@@ -246,6 +247,12 @@ mod tests {
         harness::look(cx, window, |_, _| {});
         harness::act(cx, window, |window, cx| window.click("trail-stop-3", cx));
         assert_eq!(went.get(), Some(3));
+    }
+
+    #[gpui_kit::test]
+    fn it_is_a_bar_high(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 600., 60., |_, _| walk("trail", 3, Rc::default()).into_any_element());
+        harness::look(cx, window, |window, _| assert_eq!(window.find("trail").bounds().size.height, crate::BAR_HEIGHT));
     }
 
     /// Narrow, the other stops lose their conditions; narrower, the middle

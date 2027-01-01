@@ -532,6 +532,9 @@ fn a_value_the_column_cant_take_is_not_sent_and_rolls_nothing_back(cx: &mut Test
     assert!(db.calls().contains(&"commit".to_string()));
 }
 
+/// ⌘↵ (Ctrl+Enter).
+const KEEP: &str = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+
 /// A value of several lines keeps them, however it is typed into or pasted.
 #[gpui_kit::test]
 fn a_value_of_several_lines_keeps_its_breaks(cx: &mut TestAppContext) {
@@ -540,23 +543,24 @@ fn a_value_of_several_lines_keeps_its_breaks(cx: &mut TestAppContext) {
     open_cell(&controls, &mut vcx, 0, 1);
     vcx.update(|_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("a\nb".into())));
     press(&mut vcx, if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
-    press(&mut vcx, "enter");
+    // In the panel ↵ is a new line; ⌘↵ keeps.
+    press(&mut vcx, KEEP);
     assert!(db.statements()[0].contains("'a\nb'"), "{:?}", db.statements());
     // Opened again and typed at its end.
     open_cell(&controls, &mut vcx, 0, 1);
     type_in(&mut vcx, "c");
-    press(&mut vcx, "enter");
+    press(&mut vcx, KEEP);
     assert!(db.statements()[1].contains("'a\nbc'"), "{:?}", db.statements());
     // Opened and left: nothing.
     open_cell(&controls, &mut vcx, 0, 1);
-    press(&mut vcx, "enter");
+    press(&mut vcx, KEEP);
     assert_eq!(db.statements().len(), 2);
     // A break typed with Alt-Enter.
     open_cell(&controls, &mut vcx, 1, 1);
     type_in(&mut vcx, "x");
     press(&mut vcx, "alt-enter");
     type_in(&mut vcx, "y");
-    press(&mut vcx, "enter");
+    press(&mut vcx, KEEP);
     assert!(db.statements()[2].contains("'x\ny'"), "{:?}", db.statements());
 }
 
@@ -572,7 +576,7 @@ fn undo_after_a_break_over_the_selection_brings_the_value_back(cx: &mut TestAppC
         vcx.update(|_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("a\nb".into())));
         press(&mut vcx, keys);
         press(&mut vcx, undo);
-        press(&mut vcx, "enter");
+        press(&mut vcx, KEEP);
         assert_eq!(open_changes(&controls, &mut vcx), Vec::<String>::new(), "{keys}");
         assert!(db.statements().is_empty(), "{keys}: {:?}", db.statements());
     }

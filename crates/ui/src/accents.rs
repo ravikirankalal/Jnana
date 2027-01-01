@@ -5,7 +5,9 @@
 //! the theme's set is the kit's, and these meanings sit beside its tones.
 //! They are defined here only, never at a call site. Each is used with its
 //! word or glyph, never as colour alone, and none of them may come back as a
-//! syntax colour (a theme test checks it).
+//! syntax colour (a theme test checks it), but for two: the table's is the
+//! brand's emerald, as the keywords are, and the primary key's is the olive of
+//! the table names in SQL.
 //!
 //! Two of them are identities, each reserved for one actor and used for
 //! nothing else (phase 25, board `identity-colors`): [`Accent::You`] is
@@ -31,18 +33,30 @@ pub enum Accent {
     TabTerminal,
     /// Query and SQL file tabs: magenta.
     TabQuery,
-    /// Table tabs: olive.
+    /// Table tabs: the brand's emerald, as the logo is a table with an emerald
+    /// column (the user, 1 Jan 2027; olive before). In the brand's text shade:
+    /// behind the front tab, or on a selected line, the shade for lines and
+    /// icons falls under 3:1. You ([`Accent::You`]) share this green on
+    /// purpose; the glyphs, a table and a person, tell them apart.
     TabTable,
     /// View and materialized view tabs (phase 37, board `panel-marks`): light
     /// cyan, between done's green and the selection's blue, 25° or more of
     /// hue from either. A column type's sky and cyan are nearer; they stand
     /// inside a schema page, on other glyphs.
     TabView,
-    /// "FK" on a schema map (phase 34, an experiment): apricot, beside a
-    /// primary key's "PK" in the table's own olive.
+    /// A primary key, wherever one is drawn: olive. One rule for both keys: a
+    /// key has a key's colour, never its table's. So its glyph in Table details
+    /// and Edit schema, "PK" on a schema map and the lines that arrive at it
+    /// there are all this, and none of them looks like the table chosen or the
+    /// rows pointed at, which are the accent.
+    PrimaryKey,
+    /// A foreign key, wherever one is drawn: apricot. Its glyph, "FK" on a
+    /// schema map (phase 34), the lines that leave by it and the way to the
+    /// table it leads to.
     ForeignKey,
     /// Identity (phase 25, board `identity-colors`): you, the person. Emerald.
     /// Reserved for the person's mark and what is yours; used for nothing else.
+    /// A table's mark is close to it on purpose ([`Accent::TabTable`]).
     You,
     /// Identity (phase 25): the agent. Violet. Reserved for the agent's mark
     /// and what is the agent's (`Tone::Agent` derives from it); used for
@@ -81,10 +95,12 @@ impl Accent {
             (Accent::TabTerminal, false) => 0x7444A6,
             (Accent::TabQuery, true) => 0xE89AD8,
             (Accent::TabQuery, false) => 0x962C84,
-            (Accent::TabTable, true) => 0xC3D17A,
-            (Accent::TabTable, false) => 0x4B570D,
+            (Accent::TabTable, true) => 0x00B85C,
+            (Accent::TabTable, false) => 0x006B35,
             (Accent::TabView, true) => 0x78DDFB,
             (Accent::TabView, false) => 0x014867,
+            (Accent::PrimaryKey, true) => 0xC3D17A,
+            (Accent::PrimaryKey, false) => 0x4B570D,
             (Accent::ForeignKey, true) => 0xF0A37E,
             (Accent::ForeignKey, false) => 0x9A431B,
             (Accent::You, true) => 0x5BD68B,

@@ -1,6 +1,6 @@
-//! What is under the query tab row: the path bar (connection / database /
-//! schema, the run commands, Show schema), the document body with the
-//! inspector at its right edge, and what Open as query does.
+//! What is under the query tab row: a query or file tab's path bar
+//! (connection / database / schema and the run commands), the document body
+//! with the inspector at its right edge, and what Open as query does.
 //!
 //! Not here: the title bar and the tab row (tab_chrome.rs), the tab's own
 //! editor and output (jnana-query), the inspector's content (jnana-explorer).
@@ -13,37 +13,31 @@ use super::*;
 
 impl Workspace {
     /// Where the tab in front runs its statements, read like a file path:
-    /// connection / database / schema, and a table tab's table, the last
-    /// part brightest; the schema opens a menu that switches the session's
-    /// schema. Cancel, Explain and Run sit at the row's right end.
+    /// connection / database / schema, the last part brightest; the schema
+    /// opens a menu that switches the session's schema. Cancel, Explain and
+    /// Run sit at the row's right end. A table or view tab has no such line:
+    /// its label names the table and the status bar the rest.
     fn render_location(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tab = self.active_tab()?.clone();
+        let tab = self.active_tab().filter(|t| !t.read(cx).is_table_tab())?.clone();
         let id = tab.read(cx).connection(cx)?;
         let connections = ConnectionRegistry::global(cx).read(cx);
         let profile = connections.profile(id)?;
         let connected = connections.connection(id).is_some();
-        let read_only: Option<SharedString> =
-            profile.read_only.then(|| format!("{} is read-only: statements that write are refused.", profile.display_name()).into());
+        let read_only: Option<SharedString> = profile.read_only.then(|| super::status_bar::read_only_reason(&profile.display_name()));
         // The tab's own query connection (the first open one until it runs).
         let key = tab.read(cx).session_key_or_primary(cx).unwrap_or(SessionKey::first(id));
         let current = connections.current_schema(key);
         let choices = SchemaMenu::choices(id, current.as_ref(), cx);
-        // Run 8: a table or view tab shows the table's own location
-        // ("Shop / shop / lab / cart_lines"), never its session's schema
-        // (that session may be shared until the tab runs; it isn't switched).
-        let target = tab.read(cx).table_target().map(|t| (t.schema().clone(), t.name().clone()));
-        let shown_schema = target.as_ref().map(|(s, _)| s.clone()).or_else(|| current.clone());
         let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
         // The database the sessions are on: one saved since applies when the
         // connection is opened again.
         let database = connections.opened_database(id).unwrap_or(&profile.database);
-        let database_is_schema = shown_schema.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(database));
+        let database_is_schema = current.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(database));
         if !database.is_empty() && database != profile.display_name() && !database_is_schema {
             parts.push(database.to_string().into());
         }
         let theme = cx.theme().clone();
-        let show_schema = target.is_none() && connected && (current.is_some() || !choices.is_empty());
-        let table: Option<SharedString> = target.as_ref().map(|(_, name)| name.clone());
+        let show_schema = connected && (current.is_some() || !choices.is_empty());
         // Why the schema picked here isn't the one shown.
         // Of the tab's own session alone, never another's.
         let own = tab.read(cx).own_session_key(cx);
@@ -68,7 +62,7 @@ impl Workspace {
                 .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
                 .child(name)
         };
-        let follows = show_schema || table.is_some() || named;
+        let follows = show_schema || named;
         for (ix, part) in parts.into_iter().enumerate() {
             if ix > 0 {
                 path = path.child(slash());
@@ -115,13 +109,7 @@ impl Workspace {
                     .on_open_change(jnana_ui::menu_open_tracker("the schema menu")),
             );
         }
-        if let Some(table) = table {
-            if let Some((schema, _)) = &target {
-                // Not a button: a table tab's schema is its table's own.
-                path = path.child(slash()).child(name_part("path-schema", schema.clone(), 100.));
-            }
-            path = path.child(slash()).child(name_part("path-table", table, 1.).text_color(theme.foreground));
-        } else if let Some(name) = tab.read(cx).location_name() {
+        if let Some(name) = tab.read(cx).location_name() {
             // Phase 12: a query tab's query name (its only statement's,
             // else the one at the cursor), last and brightest.
             path = path.child(slash()).child(name_part("path-query", name, 1.).text_color(theme.foreground));
@@ -141,22 +129,8 @@ impl Workspace {
                     .child(name),
             );
         }
-        // Phase 22 (TT3): a table tab has no editor, so no Explain, Run or
-        // Run file. Its row ends with what is about the table (phase 36): the
-        // result's own commands stand on the result's tabs.
-        let tools = if tab.read(cx).is_table_tab() {
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .items_center()
-                .child(
-                    IconButton::in_bar("show-schema", AppIcon::SchemaMap, "Show schema")
-                        .on_click(self.listener_for(ShellCommand::ShowSchema, cx)),
-                )
-        } else {
-            // The editor's own commands stand in its corner (the query tab).
-            h_flex().flex_none().child(self.render_run_commands(cx))
-        };
+        // The editor's own commands stand in its corner (the query tab).
+        let tools = h_flex().flex_none().child(self.render_run_commands(cx));
         Some(
             h_flex()
                 .id("path-bar")

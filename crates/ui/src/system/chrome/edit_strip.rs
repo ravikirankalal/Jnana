@@ -21,7 +21,7 @@ use gpui_kit::{AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _,
 
 use crate::AppIcon;
 use crate::system::chrome::room::{keep_width, last_width, words_width};
-use crate::system::{ChangeCounts, ConfirmPopover, OnClick, RollbackClock, SegmentedChoice, Tone};
+use crate::system::{ChangeCounts, ConfirmPopover, OnClick, RollbackClock, SegmentedChoice, Tone, bar_high};
 
 type OnView = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type OnGuard = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -343,17 +343,15 @@ impl RenderOnce for EditStrip {
         let done = button(&id, "done", &self.on_done).outline().label("Done").disabled(self.committing);
         end.push(Some(done.into_any_element()));
         let views = self.views.filter(|_| total > 0 || self.not_run.is_some()).map(|(selected, on_change)| {
-            SegmentedChoice::new(SharedString::from(format!("{id}-views")), selected, move |ix, window, cx| on_change(ix, window, cx)).option("Table").option("Diff table")
+            SegmentedChoice::new(SharedString::from(format!("{id}-views")), selected, move |ix, window, cx| on_change(ix, window, cx)).in_row().option("Table").option("Diff table")
         });
         let edited: SharedString = if narrow { "Editing".into() } else { format!("Editing {}", self.table).into() };
-        h_flex()
+        bar_high(h_flex())
             .id(id.clone())
             .test_support()
             .on_prepaint(keep_width(width))
             .flex_none()
             .w_full()
-            // 34 px, as the board's strip; taller only where it must wrap.
-            .min_h(rems(2.2667))
             .flex_wrap()
             .when(narrow, |strip| strip.py_1())
             .gap_2()
@@ -412,7 +410,7 @@ impl RenderOnce for OpenLine {
                 None => clock,
             }
         });
-        h_flex()
+        bar_high(h_flex())
             .id(self.id.clone())
             .test_support()
             .flex_none()
@@ -421,7 +419,6 @@ impl RenderOnce for OpenLine {
             .flex_wrap()
             .gap_x_3()
             .px_3()
-            .py_1()
             .text_xs()
             .items_center()
             .justify_between()
@@ -458,6 +455,25 @@ mod tests {
             move |_: &ClickEvent, _: &mut Window, _: &mut App| said.borrow_mut().push(what)
         };
         EditStrip::new(id, "public.orders").on_commit(note("commit")).on_rollback(note("rollback")).on_done(note("done")).on_again(note("again")).on_forget(note("forget")).on_delete(note("delete"))
+    }
+
+    /// The strip and the line under it are a bar each while one line holds
+    /// what they say.
+    #[gpui_kit::test]
+    fn the_strip_and_its_open_line_are_a_bar_high(cx: &mut TestAppContext) {
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let window = harness::mount_sized(cx, 900., 200., move |_, _| {
+            v_flex()
+                .child(strip(&said, "open").changes(3, 1, 2))
+                .child(strip(&said, "both").changes(3, 1, 2).views(0, |_, _, _| {}))
+                .child(OpenLine::new("line", None))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            for id in ["open", "both", "line"] {
+                assert_eq!(window.find(id).bounds().size.height, crate::BAR_HEIGHT, "{id}");
+            }
+        });
     }
 
     /// What can be done follows what there is: nothing to commit, no Commit;

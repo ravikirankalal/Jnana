@@ -66,6 +66,7 @@ use gpui_kit::{App, ClickEvent, SharedString, Window};
 // (or `jnana_ui::system::X`), never the group it lives in.
 pub use agent::*;
 pub use chrome::*;
+pub(crate) use chrome::bar_high;
 pub use marks::*;
 pub use rows::*;
 pub use tone::Tone;

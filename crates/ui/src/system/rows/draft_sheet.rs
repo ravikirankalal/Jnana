@@ -652,7 +652,7 @@ fn value(cell: &DraftCell, struck: bool, cx: &App) -> gpui_kit::Div {
         Value::Keys(primary, points_to) => h_flex()
             .gap_1()
             .items_center()
-            .children(primary.then(|| mark(true, AppIcon::PrimaryKey, hue(Accent::TabTable.color(cx)))))
+            .children(primary.then(|| mark(true, AppIcon::PrimaryKey, hue(Accent::PrimaryKey.color(cx)))))
             .children((!points_to.is_empty()).then(|| mark(true, AppIcon::ForeignKey, hue(Accent::ForeignKey.color(cx))))),
         Value::Words(v) => text(v),
         Value::Code(v) => text(v).font_family(theme.mono_font_family.clone()),
@@ -669,7 +669,7 @@ fn value(cell: &DraftCell, struck: bool, cx: &App) -> gpui_kit::Div {
             .border_color(theme.muted_foreground)
             .text_color(hue(theme.foreground))
             .children(on.then(|| Icon::new(AppIcon::Allowed).xsmall())),
-        Value::Key(on) => mark(*on, AppIcon::PrimaryKey, hue(Accent::TabTable.color(cx))),
+        Value::Key(on) => mark(*on, AppIcon::PrimaryKey, hue(Accent::PrimaryKey.color(cx))),
         Value::Target(v) if v.is_empty() => div(),
         Value::Target(v) => h_flex()
             .min_w_0()

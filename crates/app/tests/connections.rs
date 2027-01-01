@@ -536,11 +536,24 @@ fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
     let prod = add_prod(cx);
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: prod, schema: "public".into(), name: "orders".into() }, window, cx)));
-    ui.look(cx, |window, _| assert!(shown(window, "path-read-only"), "the quiet Read-only label"));
+    // The status bar says it after the name, in every tab kind; a table tab
+    // has no line of its own for it.
+    ui.look(cx, |window, _| {
+        let word = window.find("status-read-only");
+        assert_eq!(word.label(), Some("Read-only"));
+        // Where the state's own words say the name, the word stands alone.
+        if let Some(name) = window.try_find("status-connection-name") {
+            assert!(word.bounds().left() >= name.bounds().right(), "after the name: {:?} {:?}", name.bounds(), word.bounds());
+        }
+        assert!(window.try_find("path-read-only").is_none());
+    });
     let tab = ui.front(cx);
     let availability = tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_availability(cx));
     let availability = format!("{availability:?}");
     assert!(availability.starts_with("Disabled") && availability.contains("nfs-prod is read-only, so rows can’t be edited."), "{availability}");
+    // A query tab keeps its own word on the path line too.
+    ui.press(cx, "secondary-t");
+    ui.look(cx, |window, _| assert!(window.try_find("status-read-only").is_some() && window.try_find("path-read-only").is_some()));
 }
 
 #[gpui_kit::test]
@@ -963,8 +976,8 @@ fn the_headers_tooltip_goes_with_its_state(cx: &mut TestAppContext) {
 }
 
 /// An agent holds the connection in front while another waits for you: they
-/// share line 2, the agent's name giving way and "1 other needs you" whole,
-/// down to the narrowest panel.
+/// share line 2, the agent's mark alone (its name in the tooltip, never cut
+/// to a letter) and "1 other needs you" whole, down to the narrowest panel.
 #[gpui_kit::test]
 fn the_agents_name_never_covers_the_others_that_need_you(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -992,10 +1005,11 @@ fn the_agents_name_never_covers_the_others_that_need_you(cx: &mut TestAppContext
             let others = w.find("connection-header-others").bounds();
             assert_eq!(header.size.height, jnana_ui::BAR_HEIGHT * 2., "as high as two lines of a tab");
             assert!(others.right() <= header.right() && others.left() >= header.left(), "{width}: {others:?} in {header:?}");
+            assert!(w.try_find("connection-header-agent-name").is_none(), "{width}: no name cut short");
             if let Some(agent) = w.try_find("connection-header-agent") {
                 // What is drawn of it: the left part cuts off what sticks out.
                 let agent = agent.bounds().intersect(&w.find("connection-header-left").bounds());
-                assert!(agent.size.width >= gpui_kit::px(16.), "{width}: something of it always shows: {agent:?}");
+                assert!(agent.size.width >= gpui_kit::px(12.), "{width}: something of it always shows: {agent:?}");
                 assert!(agent.right() <= others.left() || agent.bottom() <= others.top(), "{width}: {agent:?} over {others:?}");
             }
             if width > 220. {

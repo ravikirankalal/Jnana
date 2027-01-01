@@ -40,8 +40,10 @@ struct Wanted {
     looked: usize,
 }
 
-/// What an open panel takes from the grid its rows were in to the next one.
+/// What an open panel, and the cell the keyboard is on, take from the grid
+/// their rows were in to the next one.
 pub(crate) struct Handover {
+    open: bool,
     wrap: bool,
     want: Option<Wanted>,
 }
@@ -286,13 +288,17 @@ impl ResultsGrid {
         cx.notify();
     }
 
-    /// What an open panel takes on to the grid that replaces this one (a
-    /// table query run again): how it reads, and the chosen cell told by its
-    /// row's key (`keys`: the key columns' names) and column. `None` while it
-    /// is closed.
-    pub(crate) fn whole_handover(table: &TableState<Self>, keys: &[String]) -> Option<Handover> {
+    /// What goes on to the grid that replaces this one (a table query run
+    /// again): how an open panel reads, and the chosen cell told by its row's
+    /// key (`keys`: the key columns' names) and column. `None` while the
+    /// panel is closed and the keyboard isn't in the rows (`keys_here`).
+    pub(crate) fn whole_handover(table: &TableState<Self>, keys: &[String], keys_here: bool) -> Option<Handover> {
         let grid = table.delegate();
-        let whole = grid.whole.as_ref().filter(|w| w.open)?;
+        let whole = grid.whole.as_ref();
+        let open = whole.is_some_and(|w| w.open);
+        if !open && !keys_here {
+            return None;
+        }
         let want = grid.whole_cell(table).and_then(|(row, col)| {
             let key = keys
                 .iter()
@@ -303,8 +309,8 @@ impl ResultsGrid {
             Some(Wanted { key, column: grid.columns.get(col)?.name.clone(), looked: 0 })
         });
         // One not yet found goes on to the next grid.
-        let want = want.or_else(|| whole.want.as_ref().map(|w| Wanted { key: w.key.clone(), column: w.column.clone(), looked: 0 }));
-        Some(Handover { wrap: whole.wrap, want })
+        let want = want.or_else(|| whole.and_then(|w| w.want.as_ref()).map(|w| Wanted { key: w.key.clone(), column: w.column.clone(), looked: 0 }));
+        Some(Handover { open, wrap: whole.is_none_or(|w| w.wrap), want })
     }
 
     pub(crate) fn take_over(table: &mut TableState<Self>, from: Handover, window: &mut Window, cx: &mut Context<TableState<Self>>) {
@@ -312,7 +318,7 @@ impl ResultsGrid {
             return;
         }
         let whole = table.delegate_mut().whole_mut(window, cx);
-        (whole.open, whole.wrap, whole.want) = (true, from.wrap, from.want);
+        (whole.open, whole.wrap, whole.want) = (from.open, from.wrap, from.want);
         cx.notify();
     }
 
@@ -385,10 +391,11 @@ impl ResultsGrid {
     /// Brings what the panel shows up to the chosen cell and its value, and
     /// says what to draw. `None` while it is closed.
     pub(crate) fn whole_view(table: &mut TableState<Self>, window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<WholeView> {
+        // The cell asked for across a re-run, panel open or not.
+        Self::find_wanted(table, cx);
         if !table.delegate().whole_open() {
             return None;
         }
-        Self::find_wanted(table, cx);
         let grid = table.delegate();
         let cell = grid.whole_cell(table);
         let whole = grid.whole.as_ref()?;

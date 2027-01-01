@@ -90,7 +90,7 @@ impl Workspace {
             let place = match (&terminal, &query) {
                 _ if keys.len() == 1 => String::new(),
                 (Some(t), _) => format!(" in {}", self.bar_title_of(t, cx)),
-                (None, Some(q)) => format!(" in {}", q.read(cx).title()),
+                (None, Some(q)) => format!(" in {}", self.query_tab_title(id, q, cx)),
                 (None, None) => String::new(),
             };
             let writes = ConnectionRegistry::global(cx).read(cx).txn(*key).filter(|x| !x.uncounted()).map(|x| x.writes.to_vec().len());
@@ -108,7 +108,7 @@ impl Workspace {
             let (_, kept) = t.uncommitted_changes(cx);
             if kept > 0 {
                 let verb = if kept == 1 { "hasn\u{2019}t run is" } else { "haven\u{2019}t run are" };
-                let words = format!("{} in {} that {verb} discarded", changes(kept), t.title());
+                let words = format!("{} in {} that {verb} discarded", changes(kept), self.query_tab_title(id, tab, cx));
                 stakes.push(Stake { mark: Mark::State(MarkKind::NotRun), words: words.into(), show: Some(Review::Query(tab.clone())) });
             }
         }
@@ -116,7 +116,7 @@ impl Workspace {
         for tab in &queries {
             // Tried once more first: a save that works now loses nothing.
             let failed = tab.update(cx, |t, cx| t.save_for_close(cx));
-            let title = tab.read(cx).title();
+            let title = self.query_tab_title(id, tab, cx);
             let words = match failed {
                 Some(reason) => format!("{title} couldn\u{2019}t be saved: {reason}. Its latest edits are lost"),
                 None if tab.read(cx).edits_unsavable(cx) => format!("Your edits to {title} are lost"),
@@ -126,7 +126,7 @@ impl Workspace {
         }
         // What runs stops.
         let mut running: Vec<(SharedString, Review)> =
-            queries.iter().filter(|q| q.read(cx).is_running()).map(|q| (q.read(cx).title(), Review::Query(q.clone()))).collect();
+            queries.iter().filter(|q| q.read(cx).is_running()).map(|q| (self.query_tab_title(id, q, cx), Review::Query(q.clone()))).collect();
         for t in terminals.iter().filter(|t| t.read(cx).is_running()) {
             running.push((self.bar_title_of(t, cx), Review::Terminal(t.clone())));
         }
@@ -160,7 +160,8 @@ impl Workspace {
             let words = format!("{agent}\u{2019}s {what} waiting for your answer won\u{2019}t run");
             stakes.push(Stake { mark: Mark::State(MarkKind::Waiting), words: words.into(), show: Some(review) });
         }
-        if let Some(hold) = crate::agents::hold_of(id, cx) {
+        // One that has left is not connected: closing takes nothing from it.
+        if let Some(hold) = crate::agents::hold_of(id, cx).filter(|h| h.left.is_none()) {
             let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
             stakes.push(Stake { words: format!("{agent} loses the connection").into(), mark: Mark::Agent(agent), show: None });
         }

@@ -133,19 +133,33 @@ impl ResultsGrid {
             (table.clone(), table.clone(), table.clone(), table.clone(), table.clone(), table.clone(), table.clone(), table.clone());
         around
             // Enter is the grid's: the field passes a plain one on to the
-            // platform, which types a newline over the selected value. ⌘↵
-            // goes on, to run the query.
+            // platform, which types a newline over the selected value.
+            //
+            // In the panel ↵ (and ⇧↵) is a new line and ⌘↵ keeps, running
+            // nothing. In a cell ↵ keeps and goes on, and ⌘↵ keeps and goes
+            // on to run the query, the keyboard on the cell.
             .capture_action(move |pressed: &Enter, window, cx| {
+                let (panel, breaks) = {
+                    let grid = enter.read(cx).delegate();
+                    (grid.typing_in_panel(), grid.enter_breaks())
+                };
                 if pressed.secondary {
-                    with(&enter, cx, |table, cx| {
-                        table.delegate_mut().commit_edit(cx);
-                        table.focus_handle(cx).focus(window, cx);
-                        cx.notify();
-                    });
+                    if panel {
+                        cx.stop_propagation();
+                    }
+                    if !(panel && pressed.shift) {
+                        with(&enter, cx, |table, cx| Self::keep_on_cell(table, window, cx));
+                    }
                 } else {
                     cx.stop_propagation();
                     let next = !pressed.shift;
-                    with(&enter, cx, |table, cx| Self::step_from_cell(table, next, window, cx));
+                    with(&enter, cx, |table, cx| match breaks {
+                        true => {
+                            let end = table.delegate().line_break();
+                            Self::add_breaking(table, end, window, cx);
+                        }
+                        false => Self::step_from_cell(table, next, window, cx),
+                    });
                 }
             })
             // The arrows leave a one-line field; in several lines they move
@@ -192,7 +206,10 @@ impl ResultsGrid {
             .capture_key_down(move |e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "enter" && e.keystroke.modifiers.alt {
                     cx.stop_propagation();
-                    with(&alt, cx, |table, cx| Self::add_breaking(table, "\n", window, cx));
+                    with(&alt, cx, |table, cx| {
+                        let end = table.delegate().line_break();
+                        Self::add_breaking(table, end, window, cx);
+                    });
                 }
             })
     }

@@ -427,7 +427,7 @@ impl Workspace {
                 )
                 .into_any_element();
         };
-        let titles: Vec<SharedString> = conn.all().map(|q| q.read(cx).title()).collect();
+        let titles: Vec<SharedString> = conn.all().map(|q| self.query_tab_title(conn.id, q, cx)).collect();
         // The row's one plan, over the bar's tabs, whatever their kind.
         let conn_id = conn.id;
         let bar = self.bar_tabs(conn_id);
@@ -450,8 +450,31 @@ impl Workspace {
                 let label = labels.get(&tab.entity_id()).cloned().unwrap_or_else(|| title.clone());
                 let table = tab.read(cx).home_target().cloned();
                 let file = tab.read(cx).file_path().map(jnana_scripts::display_path);
-                let tip: SharedString = match (&table, file) {
-                    (Some(t), _) => format!("{title}\n{} · table tab", t.schema()).into(),
+                // A table tab says the table on show and where it is, "orders
+                // in shop", in its tooltip and its name: no line in the tab
+                // does. A followed key shows another table than the title's
+                // first.
+                let placed: Option<SharedString> = tab.read(cx).table_target().map(|t| {
+                    let own = tab.read(cx).title();
+                    if own.as_ref() == t.name().as_ref() {
+                        format!("{own} in {}", t.schema()).into()
+                    } else {
+                        format!("{own}, {} in {}", t.name(), t.schema()).into()
+                    }
+                });
+                // Until the connection is open the status bar names no
+                // database, so the tooltip does.
+                let database = tab.read(cx).table_target().and_then(|t| {
+                    let connections = ConnectionRegistry::global(cx).read(cx);
+                    let closed = connections.status(conn.id) != ConnStatus::Connected;
+                    let database = connections.profile(conn.id).map(|p| p.database.clone())?;
+                    (closed && !database.is_empty() && !database.eq_ignore_ascii_case(t.schema())).then_some(database)
+                });
+                let tip: SharedString = match (&placed, file) {
+                    (Some(placed), _) => match &database {
+                        Some(database) => format!("{placed}, database {database}\nTable tab").into(),
+                        None => format!("{placed}\nTable tab").into(),
+                    },
                     (None, Some(path)) => format!("{title}\n{path}").into(),
                     (None, None) => format!("{title}\nQuery tab").into(),
                 };
@@ -462,8 +485,9 @@ impl Workspace {
                 let unsaved = tab.read(cx).is_unsaved(cx);
                 let close = tab.clone();
                 // Beside its schema tab, a table tab says which it is.
-                let said: SharedString = match &table {
-                    Some(target) if self.has_schema_tab(conn.id, target, cx) => format!("{title}, rows").into(),
+                let said: SharedString = match (&table, placed) {
+                    (Some(target), Some(placed)) if self.has_schema_tab(conn.id, target, cx) => format!("{placed}, rows").into(),
+                    (_, Some(placed)) => placed,
                     _ => title.clone(),
                 };
                 let front = !covered && ix == conn.front && conn.other_front.is_none();
@@ -696,7 +720,8 @@ impl Workspace {
                     let id = q.entity_id();
                     let t = q.read(cx);
                     let marked = t.is_running() || pinned_to(id) || t.is_unsaved(cx) || self.unseen.contains(&id);
-                    spec(t.title(), marked, px(0.), rem * QUERY_TAB_MENU_REMS)
+                    let title = conn.map_or_else(|| t.title(), |conn| self.query_tab_title(conn, q, cx));
+                    spec(title, marked, px(0.), rem * QUERY_TAB_MENU_REMS)
                 }
                 BarTab::Terminal(t) => {
                     // An agent's terminal also carries the bot after its icon;
@@ -717,6 +742,21 @@ impl Workspace {
             front_cap: rem * QUERY_TAB_FRONT_MAX_REMS,
         };
         tab_widths::plan(&specs, front, &limits, &label_width(window, cx))
+    }
+}
+
+impl Workspace {
+    /// What a query or table tab of `connection` is titled in the bar: its
+    /// own title, with the schema in front of a table's name while another
+    /// schema's table of that name is open beside it.
+    pub(super) fn query_tab_title(&self, connection: Uuid, tab: &Entity<QueryTab>, cx: &App) -> SharedString {
+        let read = tab.read(cx);
+        let title = read.title();
+        let Some(table) = read.home_target().filter(|t| t.name().as_ref() == title.as_ref()) else { return title };
+        let twin = self.conns.get(connection).is_some_and(|c| {
+            c.all().any(|other| other.read(cx).home_target().is_some_and(|o| o.name() == table.name() && o.schema() != table.schema()))
+        });
+        if twin { format!("{}.{title}", table.schema()).into() } else { title }
     }
 }
 

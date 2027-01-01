@@ -142,7 +142,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Board "bands-notes-segments": the hairline bands, the muted note and
     // the segmented choice.
     ("Band::header", &["filled", "tone", "words", "child"]),
-    ("Band::sub_header", &["filled", "tone", "words", "child"]),
+    ("Band::sub_header", &["filled", "tone", "words", "child", "as_bar"]),
     ("Band::footer", &["filled", "tone", "words", "child"]),
     ("Caption::new", &[]),
     ("ListRow::new", &["selected", "quiet_selection", "leading", "meta", "trailing", "depth", "on_click", "tone", "mono", "after_title", "editing", "tooltip", "summary", "heading", "aside", "summary_action"]),
@@ -191,11 +191,11 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "LogBlock::new",
         &[
             "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
-            "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "selected", "on_select", "offer", "action", "opens",
+            "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "first", "selected", "on_select", "offer", "action", "opens",
         ],
     ),
     // The parts a log block is drawn from, shared with the Terminal.
-    ("BlockFrame::new", &["selected", "on_select", "menu", "beside", "head", "content", "faded", "after"]),
+    ("BlockFrame::new", &["first", "selected", "on_select", "menu", "beside", "head", "content", "faded", "after"]),
     ("BlockHead::new", &["who", "name", "reason", "editing", "command", "time", "outcome", "second"]),
     ("BlockTime::finished", &["said", "tip"]),
     ("BlockTime::taken", &["said", "tip"]),

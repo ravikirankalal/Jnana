@@ -623,7 +623,7 @@ fn edit_rows_from_the_palette_leaves_the_keyboard_in_the_grid(cx: &mut TestAppCo
     ui.look(cx, |w, _| assert!(shown(w, "open-cell"), "Enter reaches the grid"));
 }
 
-/// Phase 36: the result's commands stand under the path row, on the result's
+/// Phase 36: the result's commands stand under the query line, on the result's
 /// tabs, and stay whole in a narrow window; a copy turns the button into a
 /// tick without growing it, and the words stand under the rows.
 #[gpui_kit::test]
@@ -636,10 +636,10 @@ fn a_table_tabs_commands_stand_on_the_results_tabs_and_do_not_grow(cx: &mut Test
         cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(width), gpui_kit::px(900.)));
         cx.run_until_parked();
         ui.look(cx, |w, _| {
-            let path = w.find("show-schema").bounds();
+            let line = w.find("table-query-bar").bounds();
             for id in ["edit-mode", "raw-results", "copy-results", "export"] {
                 let button = w.find(id).bounds();
-                assert!(button.top() >= path.bottom(), "{id} at {width}: under the path row");
+                assert!(button.top() >= line.bottom(), "{id} at {width}: under the query line");
                 assert!(button.right() <= gpui_kit::px(width), "{id} at {width}: in the window");
             }
         });

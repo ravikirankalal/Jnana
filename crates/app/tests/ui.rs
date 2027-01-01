@@ -605,7 +605,7 @@ fn a_table_tab_runs_its_table_query_when_it_opens(cx: &mut TestAppContext) {
     });
     let table_query = table_query(cx, &tab);
     assert_eq!(ui.run_requests(cx, &tab), vec![table_query], "the table query runs when the tab opens");
-    ui.look(cx, |w, _| assert!(shown(w, "path-table"), "the path bar ends with the table"));
+    ui.look(cx, |w, _| assert!(shown(w, "table-query-bar") && !shown(w, "path-bar"), "it starts with its query line"));
 
     // The SQL typed into the tab never changes what it is tied to.
     ui.type_text(cx, "SELECT 1 FROM customers");
@@ -615,9 +615,9 @@ fn a_table_tab_runs_its_table_query_when_it_opens(cx: &mut TestAppContext) {
     });
 }
 
-/// Run 8: a table tab's path is its table's own location (lab, not the
-/// session's public), with no session-schema button, and the session's
-/// schema stays as it was.
+/// Run 8: a table tab is placed by its table's own schema (lab, not the
+/// session's public), in its tab's name and the status bar, with no
+/// session-schema button, and the session's schema stays as it was.
 #[gpui_kit::test]
 fn a_table_tab_shows_its_table_s_schema_not_its_session_s(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -632,9 +632,8 @@ fn a_table_tab_shows_its_table_s_schema_not_its_session_s(cx: &mut TestAppContex
     let before = schema_of(cx);
     ui.open_table(cx, "lab", "cart_lines");
     ui.look(cx, |w, _| {
-        assert_eq!(w.find("path-schema").label(), Some("lab"), "the table's schema");
-        assert!(shown(w, "path-table"), "then the table");
-        assert!(!shown(w, "session-schema"), "no session-schema button on a table tab");
+        assert!(has_visible_label(w, "cart_lines in lab"), "the tab says where its table is");
+        assert!(!shown(w, "path-bar") && !shown(w, "session-schema"), "no path line, no session-schema button");
     });
     assert_eq!(schema_of(cx), before, "the session's schema is not switched");
 }
@@ -652,7 +651,7 @@ fn a_new_query_tab_is_an_empty_file_without_a_table_query(cx: &mut TestAppContex
     });
     assert!(ui.run_requests(cx, &tab).is_empty(), "nothing runs");
     ui.look(cx, |w, _| {
-        assert!(!shown(w, "path-table"), "no table in the path bar");
+        assert!(shown(w, "path-bar"), "a query tab keeps its path line");
         assert!(shown(w, "start-commands"));
     });
 }
@@ -688,7 +687,7 @@ fn the_front_table_tab_selects_its_table_in_the_sidebar_and_the_inspector(cx: &m
     assert_eq!(ui.revealed(cx), orders());
     assert_eq!(ui.inspected(cx), orders());
 
-    ui.click_label(cx, "customers");
+    ui.click_label(cx, "customers in public");
     assert_eq!(ui.front(cx), customers_tab);
     assert_eq!(ui.revealed(cx), customers_table());
 }
@@ -732,14 +731,14 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
 }
 
 /// Phase 22 (TT3): Open as query (the menus and the palette; no button in the
-/// path row) opens the table query in a new query tab on the same connection,
+/// tab) opens the table query in a new query tab on the same connection,
 /// not run; the table tab stays as it was.
 #[gpui_kit::test]
 fn open_as_query_opens_the_table_query_in_a_query_tab_not_run(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let table = ui.open_table(cx, "public", "orders");
     let sql = table_query(cx, &table);
-    ui.look(cx, |w, _| assert!(shown(w, "show-schema") && !shown(w, "open-as-query")));
+    ui.look(cx, |w, _| assert!(!shown(w, "show-schema") && !shown(w, "open-as-query")));
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::OpenAsQuery, window, cx)));
     let query = ui.front(cx);
@@ -764,56 +763,91 @@ fn copy_sql_in_a_table_tab_copies_its_table_query(cx: &mut TestAppContext) {
     assert_eq!(ui.clipboard(cx).as_deref(), Some(sql.as_str()));
 }
 
-/// Phase 22: a table tab has no editor, so its path row has no Run file or
-/// Explain; the query tab bar keeps the inspector toggle.
+/// Phase 22: a table tab has no editor, so no Run file or Explain; the query
+/// tab bar keeps the inspector toggle.
 #[gpui_kit::test]
-fn a_table_tab_s_path_row_has_no_editor_commands(cx: &mut TestAppContext) {
+fn a_table_tab_has_no_editor_commands(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.open_table(cx, "public", "orders");
     ui.look(cx, |w, _| {
-        let path = w.find("path-table").bounds();
+        let line = w.find("table-query-bar").bounds();
         assert!(!shown(w, "run-file"), "no Run file: nothing to run but the table query");
         assert!(!shown(w, "explain"), "no Explain");
         assert!(!shown(w, "cancel-run"), "no separate Cancel while nothing runs");
         let details = w.find("toggle-details").bounds();
-        assert!(details.bottom() <= path.top(), "the query tab bar keeps the inspector toggle");
+        assert!(details.bottom() <= line.top(), "the query tab bar keeps the inspector toggle");
     });
 }
 
 #[gpui_kit::test]
-fn the_inspector_sits_under_the_query_tab_bar_beside_the_path_bar(cx: &mut TestAppContext) {
+fn the_inspector_sits_under_the_query_tab_bar_beside_the_query_line(cx: &mut TestAppContext) {
     let ui = boot(cx);
     // Opening a table opens Table details.
     ui.open_table(cx, "public", "orders");
     ui.look(cx, |w, _| {
         let head = w.find("inspector-refresh").bounds();
-        let path = w.find("path-table").bounds();
+        let line = w.find("table-query-bar").bounds();
         let details = w.find("toggle-details").bounds();
-        assert!((head.center().y - path.center().y).abs() < gpui_kit::px(2.), "the inspector header is in line with the path bar");
+        assert!((head.center().y - line.center().y).abs() < gpui_kit::px(2.), "the inspector header is in line with the query line");
         assert!(head.top() > details.bottom(), "below the query tab bar");
     });
 }
 
-/// The smallest window with both side panels: the path's names keep their
-/// place, and nothing of the path lies under the editor's tools.
+/// With no path line, the table tab's query line and result strip are a bar
+/// each, and end where the connection's box does, loading, loaded and in a
+/// narrower window.
 #[gpui_kit::test]
-fn the_path_line_keeps_its_names_in_the_smallest_window(cx: &mut TestAppContext) {
+fn a_table_tab_s_lines_meet_the_connection_s_box(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    ui.open_table(cx, "public", "orders");
-    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(880.), gpui_kit::px(560.)));
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    let meet = |ui: &Ui, cx: &mut TestAppContext, when: &str| {
+        ui.look(cx, |w, _| {
+            let header = w.find("connection-header").bounds();
+            let line = w.find("table-query-bar").bounds();
+            let strip = w.find("output-kind-value").bounds();
+            assert_eq!(line.size.height, jnana_ui::BAR_HEIGHT, "{when}: {line:?}");
+            assert_eq!(strip.size.height, jnana_ui::BAR_HEIGHT, "{when}: {strip:?}");
+            assert_eq!(line.top(), header.top(), "{when}");
+            assert_eq!(strip.bottom(), header.bottom(), "{when}: the lines meet");
+        });
+    };
+    meet(&ui, cx, "before rows");
+    ui.replay_customers(cx, &tab);
+    meet(&ui, cx, "loaded");
+    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(1100.), gpui_kit::px(700.)));
     cx.run_until_parked();
     ui.look(cx, |_, _| {});
     cx.run_until_parked();
+    meet(&ui, cx, "narrower");
+    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(900.)));
+    cx.run_until_parked();
+
+    // Edit mode: its strip over the rows is a bar, the lines as they were.
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+    ui.look(cx, |w, _| assert_eq!(w.find("edit").bounds().size.height, jnana_ui::BAR_HEIGHT, "the edit strip"));
+    meet(&ui, cx, "editing");
+
+    // A load that failed says so where the rows were.
+    let failed = ui.open_table(cx, "public", "customers");
+    ui.settle_connection(cx);
+    ui.act(cx, |_, cx| failed.update(cx, |t, cx| t.simulate_never_sent(cx)));
+    ui.look(cx, |w, _| assert!(shown(w, "table-load-problem")));
+    meet(&ui, cx, "an error");
+
+    // A followed key brings the trail: one more bar over the query line,
+    // which then ends with the connection's box.
+    let target = jnana_query::TableTarget::new("public", "orders");
+    let filter = jnana_db::sql::Filter::new("id", "int4", jnana_db::sql::FilterOp::Eq, "1");
+    ui.act(cx, |window, cx| failed.update(cx, |t, cx| t.follow_to(target, vec![filter], "id = 1", window, cx)));
     ui.look(cx, |w, _| {
-        let bar = w.find("path-bar").bounds();
-        let end = w.find("show-schema").bounds();
-        let parts: Vec<_> = ["path-connection", "path-schema", "path-table"].iter().map(|id| w.find(*id).bounds()).collect();
-        for at in &parts {
-            assert!(at.size.width > gpui_kit::px(8.), "still to be seen: {parts:?}");
-            assert!(at.left() >= bar.left() && at.right() <= bar.right(), "inside the bar: {at:?} {bar:?}");
-            assert!(at.bottom() <= end.top() || at.right() <= end.left(), "not under the button: {at:?} {end:?}");
-        }
-        assert!(parts.windows(2).all(|two| two[0].right() <= two[1].left()), "in order: {parts:?}");
+        let header = w.find("connection-header").bounds();
+        let trail = w.find("table-trail").bounds();
+        let line = w.find("table-query-bar").bounds();
+        assert_eq!(trail.size.height, jnana_ui::BAR_HEIGHT, "{trail:?}");
+        assert_eq!(trail.top(), header.top());
+        assert_eq!(line.bottom(), header.bottom(), "the lines meet under the trail");
     });
 }
 
@@ -900,16 +934,13 @@ fn many_table_tabs_share_the_row_with_middle_shortened_labels(cx: &mut TestAppCo
     let front = ui.open_table(cx, "nfs", names[0]);
     assert_eq!(ui.title(cx, &front), names[0]);
     ui.look(cx, |w, _| {
-        // Each tab is labelled with its whole name for assistive technology
-        // (its tooltip shows it too); the row fits them all.
-        // The path line names the table in front too: its tab is the other.
-        let path = w.find("path-table").bounds();
-        let mut front: Vec<_> = w.find_all_by_label(names[0]).into_iter().filter(|e| e.visible() && e.bounds() != path).collect();
-        assert_eq!(front.len(), 1, "one tab labelled {}: {front:?}", names[0]);
-        let front_width = front.remove(0).bounds().size.width;
+        // Each tab is labelled with its whole name and its schema for
+        // assistive technology (its tooltip shows it too); the row fits
+        // them all.
+        let front_width = visible_label(w, &format!("{} in nfs", names[0])).bounds().size.width;
         let window_width = gpui_kit::px(1440.);
         for name in &names[1..] {
-            let tab = visible_label(w, name).bounds();
+            let tab = visible_label(w, &format!("{name} in nfs")).bounds();
             assert!(tab.right() <= window_width, "{name} is not pushed out of the row");
             assert!(tab.size.width < front_width, "{name} gives way to the tab in front");
             assert!(tab.size.width >= gpui_kit::px(90.), "{name} keeps a usable width: {:?}", tab.size.width);

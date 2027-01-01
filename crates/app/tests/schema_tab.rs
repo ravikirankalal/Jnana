@@ -37,6 +37,11 @@ fn front_schema(ui: &Ui, cx: &mut TestAppContext) -> Option<String> {
     ui.workspace.read_with(cx, |ws, cx| ws.front_schema().map(|t| t.read(cx).full_title().to_string()))
 }
 
+/// The command the tab's menu runs.
+fn show_schema(ui: &Ui, cx: &mut TestAppContext) {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ShowSchema, window, cx)));
+}
+
 fn schema_id(ui: &Ui, cx: &mut TestAppContext) -> EntityId {
     ui.workspace.read_with(cx, |ws, _| ws.front_schema().expect("a schema tab in front").entity_id())
 }
@@ -47,11 +52,11 @@ fn every_way_in_opens_the_one_tab_of_a_table(cx: &mut TestAppContext) {
     let orders = ui.open_table(cx, "public", "orders");
 
     // The table tab's "Show schema".
-    ui.click(cx, "show-schema");
+    show_schema(&ui, cx);
     assert_eq!(front_schema(&ui, cx).as_deref(), Some("orders, schema"));
     let first = schema_id(&ui, cx);
     assert!(ui.workspace.read_with(cx, |ws, _| ws.front_query()).is_none(), "no query tab is in front behind it");
-    assert!(ui.look(cx, |w, _| has_visible_label(w, "orders, rows")), "the table tab says which it is");
+    assert!(ui.look(cx, |w, _| has_visible_label(w, "orders in public, rows")), "the table tab says which it is");
 
     // Again, from the Database panel and from the palette: the same tab.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_table_tab(profile().id, "public".into(), "orders".into(), window, cx)));
@@ -135,7 +140,7 @@ fn show_rows_and_show_schema_go_back_and_forth_between_the_same_two_tabs(cx: &mu
     assert_eq!(ui.title(cx, &rows), "orders");
     let count = ui.tabs(cx).len();
 
-    ui.click(cx, "show-schema");
+    show_schema(&ui, cx);
     assert_eq!(schema_id(&ui, cx), schema);
     // Now it is open: brought forward, no second one.
     ui.click(cx, "schema-show-rows");
@@ -222,17 +227,9 @@ fn the_table_tabs_menu_shows_the_schema(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let orders = ui.open_table(cx, "public", "orders");
     ui.click(cx, gpui_kit::ElementId::from(("tab-menu", orders.entity_id().as_u64())));
-    // The path row's button has the same name: the menu's item is the other.
     ui.act(cx, |window, cx| {
         window.render_frame(cx);
-        let button = window.find("show-schema").bounds();
-        let item = window
-            .find_all_by_label("Show schema")
-            .into_iter()
-            .filter(|e| e.visible())
-            .map(|e| e.bounds().center())
-            .find(|at| !button.contains(at))
-            .expect("the menu's Show schema");
+        let item = visible_label(window, "Show schema").bounds().center();
         window.pointer_move(item, None, cx);
         window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
         window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
@@ -466,15 +463,6 @@ fn opened_from_the_panels_menu_after_its_filter_the_map_has_the_keyboard(cx: &mu
 }
 
 #[gpui_kit::test]
-fn opened_from_the_table_tabs_button_the_map_has_the_keyboard(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let fake = shop(&ui, cx);
-    ui.open_table(cx, "public", "orders");
-    ui.click(cx, "show-schema");
-    the_keys_reach_the_map(&ui, cx, &fake);
-}
-
-#[gpui_kit::test]
 fn opened_from_the_table_tabs_menu_the_map_has_the_keyboard(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let fake = shop(&ui, cx);
@@ -482,14 +470,7 @@ fn opened_from_the_table_tabs_menu_the_map_has_the_keyboard(cx: &mut TestAppCont
     ui.click(cx, gpui_kit::ElementId::from(("tab-menu", orders.entity_id().as_u64())));
     ui.act(cx, |window, cx| {
         window.render_frame(cx);
-        let button = window.find("show-schema").bounds();
-        let item = window
-            .find_all_by_label("Show schema")
-            .into_iter()
-            .filter(|e| e.visible())
-            .map(|e| e.bounds().center())
-            .find(|at| !button.contains(at))
-            .expect("the menu's Show schema");
+        let item = visible_label(window, "Show schema").bounds().center();
         window.pointer_move(item, None, cx);
         window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
         window.pointer_up(item, gpui_kit::MouseButton::Left, cx);

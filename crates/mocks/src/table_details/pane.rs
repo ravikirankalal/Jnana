@@ -486,7 +486,7 @@ impl Pane {
                 let id = self.part(&format!("key-{n}"));
                 let (icon, ink) = match key.group {
                     Group::LeadsTo | Group::PointsHere => (AppIcon::ForeignKey, Accent::ForeignKey.color(cx)),
-                    Group::Index if key.primary => (AppIcon::PrimaryKey, Accent::TabTable.color(cx)),
+                    Group::Index if key.primary => (AppIcon::PrimaryKey, Accent::PrimaryKey.color(cx)),
                     Group::Index => (AppIcon::Index, cx.theme().muted_foreground),
                     Group::Check => (AppIcon::Checks, cx.theme().muted_foreground),
                 };

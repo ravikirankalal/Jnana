@@ -17,10 +17,10 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rems,
 };
 
-use crate::system::{AgentTrigger, OnClick, Tone, words};
+use crate::system::{AgentTrigger, OnClick, Tone, bar_high, words};
 use crate::AgentChip;
 
 /// The strip after a release, in words.
@@ -108,7 +108,7 @@ impl RenderOnce for AgentStrip {
                 .test_support()
                 .flex_none()
                 .w_full()
-                .h(rems(2.1333))
+                .h(crate::BAR_HEIGHT)
                 .px_3()
                 .gap_2()
                 .items_center()
@@ -153,10 +153,10 @@ impl RenderOnce for AgentStrip {
                 .tooltip("Stop the agent's change. A statement already running is cancelled, which rolls the transaction back and keeps every value.")
                 .on_click(move |e, w, cx| on_click(e, w, cx))
         });
-        let first = h_flex()
+        // The hairline is the strip's: the first line makes up a bar with it.
+        let first = bar_high(h_flex())
             .w_full()
-            .min_h(rems(2.2667))
-            .py_1()
+            .min_h(crate::BAR_HEIGHT - px(1.))
             .gap_2()
             .items_center()
             // The agent's mark opens its AgentDetails, as in Activity.
@@ -196,6 +196,12 @@ mod tests {
 
     use super::*;
     use crate::system::harness;
+
+    #[gpui_kit::test]
+    fn one_line_of_it_is_a_bar_high(cx: &mut TestAppContext) {
+        let window = harness::mount_sized(cx, 900., 120., |_, _| AgentStrip::new("query-agent", "Qa32Bot", "is working in this tab.").into_any_element());
+        harness::look(cx, window, |window, _| assert_eq!(window.find("query-agent-strip").bounds().size.height, crate::BAR_HEIGHT));
+    }
 
     #[gpui_kit::test]
     fn it_names_the_agent_and_its_step(cx: &mut TestAppContext) {

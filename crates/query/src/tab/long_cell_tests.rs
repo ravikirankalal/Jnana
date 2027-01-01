@@ -23,6 +23,9 @@ const NOTE: usize = 5;
 
 const ROWS: usize = 60;
 
+/// ⌘↵ (Ctrl+Enter).
+const KEEP: &str = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+
 fn long() -> String {
     "a".repeat(300)
 }
@@ -218,7 +221,8 @@ fn one_key_adds_to_a_long_value_and_replaces_a_short_one(cx: &mut TestAppContext
     let (_table, controls, mut vcx) = editing(cx);
     open(&controls, &mut vcx, 0, NAME);
     type_in(&mut vcx, "z");
-    key(&mut vcx, "enter");
+    // In the panel ⌘↵ keeps; ↵ would be a new line.
+    key(&mut vcx, KEEP);
     assert_eq!(changes(&controls, &mut vcx), [format!("0 name={}z", long())]);
     open(&controls, &mut vcx, 2, NAME);
     type_in(&mut vcx, "z");
@@ -258,7 +262,7 @@ fn a_key_on_a_selected_cell_of_several_lines_replaces_it(cx: &mut TestAppContext
     });
     draw(&mut vcx);
     key(&mut vcx, "z");
-    key(&mut vcx, "enter");
+    key(&mut vcx, KEEP);
     assert_eq!(changes(&controls, &mut vcx), ["1 name=z"]);
 }
 

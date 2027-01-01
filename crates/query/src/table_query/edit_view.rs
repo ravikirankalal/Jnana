@@ -139,6 +139,15 @@ impl ResultsControls {
         let was: String = cell.was.clone().unwrap_or_else(|| "NULL".into());
         const KEYS: &str = "Tab right · ↵ below · Esc undo";
         const SHORT: &str = "Tab → · ↵ ↓ · Esc";
+        // In the panel ↵ is a new line, and ⌘↵ keeps.
+        if cell.enter_breaks {
+            let was = if cell.changed && !cell.new { "changed · " } else { "" };
+            let (keys, short) = match cfg!(target_os = "macos") {
+                true => ("↵ new line · ⌘↵ keep · Esc drop", "↵ line · ⌘↵ keep · Esc"),
+                false => ("Enter new line · Ctrl+Enter keep · Esc drop", "Enter line · Ctrl+Enter keep · Esc"),
+            };
+            return Some((format!("{was}{keys}"), short.to_string()));
+        }
         // In several lines Enter still moves on; a break is typed with Alt.
         if cell.lines {
             let alt = if cfg!(target_os = "macos") { "⌥↵" } else { "Alt+↵" };
@@ -390,7 +399,7 @@ impl ResultsControls {
                 BandAct::Reload => this.run_table(window, cx),
             }))
         });
-        let band = Band::sub_header("edit-band").tone(tone).words(words, detail.map(SharedString::from));
+        let band = Band::sub_header("edit-band").tone(tone).as_bar().words(words, detail.map(SharedString::from));
         Some(match button {
             Some(button) => band.child(button).into_any_element(),
             None => band.into_any_element(),

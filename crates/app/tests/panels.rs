@@ -201,7 +201,7 @@ fn a_connection_comes_back_as_it_was_closed(cx: &mut TestAppContext) {
     assert!(ui.front(cx).read_with(cx, |t, _| t.is_table_tab()), "its front tab");
     assert_eq!(panels(&ui, cx), (SidebarView::Scripts, true, false));
     // It is the user's own choice there: a click in the tab changes nothing.
-    ui.click(cx, "path-table");
+    ui.click(cx, "table-query-bar-sql");
     assert_eq!(panels(&ui, cx), (SidebarView::Scripts, true, false));
 }
 
@@ -238,14 +238,14 @@ fn the_connections_panel_is_no_connections_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn nothing_kept_but_a_blank_tab_or_reopening_off_opens_as_fresh(cx: &mut TestAppContext) {
+fn a_blank_tab_keeps_its_panels_and_reopening_off_opens_as_fresh(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     command(&ui, cx, ShellCommand::ShowScriptsView);
     command(&ui, cx, ShellCommand::ToggleSidebar);
     close(&ui, cx, id);
     open(&ui, cx, id);
-    assert_eq!(panels(&ui, cx), (SidebarView::Database, true, false), "only a blank tab was open");
+    assert_eq!(panels(&ui, cx), (SidebarView::Scripts, false, false), "a blank tab keeps its panels");
 
     ui.open_table(cx, "public", "orders");
     command(&ui, cx, ShellCommand::ShowScriptsView);
@@ -288,6 +288,17 @@ fn the_agent_page_the_user_chose_comes_back_without_an_agent(cx: &mut TestAppCon
     assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
 }
 
+/// A blank tab isn't saved; the panel beside it still comes back.
+#[gpui_kit::test]
+fn a_connection_with_only_a_blank_tab_keeps_its_panel(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    command(&ui, cx, ShellCommand::ShowScriptsView);
+    close(&ui, cx, id);
+    open(&ui, cx, id);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Scripts);
+}
+
 #[gpui_kit::test]
 fn an_agent_opening_a_connection_shows_its_tab_and_the_agent_page(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -316,7 +327,7 @@ fn a_panel_the_user_hid_stays_until_the_tab_changes(cx: &mut TestAppContext) {
     ui.open_table(cx, "public", "orders");
     command(&ui, cx, ShellCommand::ToggleSidebar);
     command(&ui, cx, ShellCommand::ToggleDetails);
-    ui.click(cx, "path-table");
+    ui.click(cx, "table-query-bar-sql");
     let (_, sidebar, details) = panels(&ui, cx);
     assert!(!sidebar && !details, "the same tab: hidden stays hidden");
     ui.open_table(cx, "public", "customers");
@@ -346,7 +357,7 @@ fn connections_chosen_by_hand_stays_while_on_the_tab(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.open_table(cx, "public", "orders");
     ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
-    ui.click(cx, "path-table");
+    ui.click(cx, "table-query-bar-sql");
     assert_eq!(panels(&ui, cx).0, SidebarView::Connections);
 }
 
@@ -362,7 +373,7 @@ fn an_agents_step_shows_the_agent_page_and_the_user_takes_the_panels_back(cx: &m
     assert_eq!(ui.front(cx), table);
     assert_eq!(panels(&ui, cx), (SidebarView::Agent, true, true));
     // The user acts there.
-    ui.click(cx, "path-table");
+    ui.click(cx, "table-query-bar-sql");
     assert_eq!(panels(&ui, cx), (SidebarView::Database, true, true));
     // A query tab.
     open_file(&ui, cx, "panels-agent.sql");

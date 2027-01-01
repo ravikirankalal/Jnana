@@ -74,7 +74,7 @@ impl Inspector {
 
     fn indexes(&self, d: &TableDetails, cx: &App) -> Vec<Key> {
         let muted = cx.theme().muted_foreground;
-        let primary = Accent::TabTable.color(cx);
+        let primary = Accent::PrimaryKey.color(cx);
         d.indexes
             .iter()
             .map(|index| {

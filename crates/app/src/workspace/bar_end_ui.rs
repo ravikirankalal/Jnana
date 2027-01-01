@@ -100,9 +100,10 @@ impl Workspace {
                 (AppIcon::Query, TabKind::Query)
             };
             // Beside its schema tab, a table tab says which it is.
+            let named = self.query_tab_title(conn.id, q, cx);
             let title = match t.home_target() {
-                Some(target) if self.has_schema_tab(conn.id, target, cx) => format!("{}, rows", t.title()).into(),
-                _ => t.title(),
+                Some(target) if self.has_schema_tab(conn.id, target, cx) => format!("{named}, rows").into(),
+                _ => named,
             };
             rows.push(ListRow {
                 title,
@@ -266,7 +267,7 @@ fn tab_list_menu(
     if rows.is_empty() && closed.is_empty() {
         return menu.item(PopupMenuItem::new(format!("No tab matches \u{201C}{query}\u{201D}")).disabled(true));
     }
-    for row in rows {
+    for (ix, row) in rows.into_iter().enumerate() {
         let ws = ws.clone();
         let pick = row.pick.clone();
         let shown = row.clone();
@@ -274,6 +275,9 @@ fn tab_list_menu(
             PopupMenuItem::element(move |_, cx| {
                 let r = &shown;
                 h_flex()
+                    .id(SharedString::from(format!("tab-list-row-{ix}")))
+                    .test_support()
+                    .aria_label(r.title.clone())
                     .w_full()
                     .min_w_0()
                     .gap(rems(0.5))

@@ -28,7 +28,7 @@ fn production() -> ConnectionProfile {
 }
 
 #[gpui_kit::test]
-fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut TestAppContext, next: &mut TestAppContext) {
+fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut TestAppContext, next: &mut TestAppContext, third: &mut TestAppContext) {
     let dir = config_dir().to_path_buf();
     let shop = profile().clone();
     let prod = production();
@@ -93,4 +93,12 @@ fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut Tes
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::ShowDatabaseView, window, cx)));
     let again = boot_bare(next, false);
     assert_eq!(again.workspace.read_with(next, panels), (SidebarView::Database, true, true));
+
+    // Only a blank tab was open: nothing of it is saved, its panel is.
+    for (line, view) in [("scripts", SidebarView::Scripts), ("agent-chosen", SidebarView::Agent)] {
+        let text = format!("front {id}\nconnection {id}\npanels {id} {line} 1 0\n", id = shop.id);
+        std::fs::write(dir.join(SESSION_FILE), text).unwrap();
+        let blank = boot_bare(third, false);
+        assert_eq!(blank.workspace.read_with(third, panels), (view, true, false), "{line}");
+    }
 }

@@ -177,6 +177,34 @@ fn the_x_is_reached_with_the_keyboard(cx: &mut TestAppContext) {
     assert!(!is_open(&ui, cx, id), "Enter closes, and does not open the selected row instead");
 }
 
+/// Two tables of one name are told apart by their schema, in the tab list
+/// and in what closing would cost.
+#[gpui_kit::test]
+fn two_tables_of_one_name_are_told_apart(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    for schema in ["public", "lab"] {
+        let tab = ui.open_table(cx, schema, "orders");
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        tab.update(cx, |t, cx| t.simulate_running(handle, false, cx));
+    }
+    ui.click(cx, "tab-list");
+    ui.look(cx, |w, _| {
+        for name in ["public.orders", "lab.orders"] {
+            assert!(has_visible_label(w, name), "{name} in the list");
+        }
+    });
+    ui.press(cx, "escape");
+    ask(&ui, cx, id);
+    ui.look(cx, |w, _| {
+        let lines: Vec<String> = (0..).map_while(|i| w.try_find(ElementId::Name(format!("close-line-{i}").into())).and_then(|e| e.value().map(str::to_string))).collect();
+        for name in ["public.orders", "lab.orders"] {
+            assert!(lines.contains(&format!("The query running in {name} stops")), "{lines:?}");
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn a_running_query_is_asked_about_and_shown(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -194,6 +222,42 @@ fn a_running_query_is_asked_about_and_shown(cx: &mut TestAppContext) {
     ask(&ui, cx, id);
     ui.click(cx, "close-go");
     assert!(!is_open(&ui, cx, id));
+}
+
+/// An agent that said goodbye loses nothing: no question.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agent_that_left_is_not_asked_about(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| {
+        jnana::agents::hold_for_test("Claude Code", id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    cx.update(jnana::agents::goodbye_for_test);
+    cx.run_until_parked();
+    ask(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "closed at once");
+}
+
+/// One that dropped without a goodbye still has its hold, and is not
+/// connected: no question.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agent_that_dropped_is_not_asked_about(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| {
+        jnana::agents::hold_for_test("Claude Code", id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    cx.update(jnana::agents::leave_for_test);
+    cx.run_until_parked();
+    assert!(cx.update(|cx| jnana::agents::holder(id, cx)).is_some(), "its hold is still there");
+    ask(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "closed at once");
 }
 
 #[cfg(unix)]

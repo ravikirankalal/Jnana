@@ -119,7 +119,7 @@ impl Ink {
             // A step on from the tying rows: lighter by night, darker by day.
             lit: if dark { theme.primary_hover } else { theme.primary_active },
             tie: if dark { (0.12, 0.12) } else { (0.06, 0.10) },
-            primary_key: Accent::TabTable.hex(dark),
+            primary_key: Accent::PrimaryKey.hex(dark),
             foreign_key: Accent::ForeignKey.hex(dark),
             ring: theme.ring,
         }
