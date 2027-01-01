@@ -126,13 +126,11 @@ kbd { padding: .1rem .45rem; border: 1px solid var(--rule); border-bottom-width:
 .go p { max-width: 21rem; font-size: 1rem; line-height: 1.5; }
 .own { margin-top: 1rem; font-size: 1rem; }
 .stage { margin-top: 1.5rem; }
-/* Rows of a table, one of them picked out, as a query does. */
-.rows { position: absolute; right: -4rem; top: 2.75rem; display: grid; gap: .9rem; width: 22rem; }
-.rows i { height: 2.1rem; border-radius: .5rem; background: var(--ink); opacity: .06; }
-.rows i:nth-child(2) { margin-left: 5rem; }
-.rows i:nth-child(3) { margin-left: 10rem; background: var(--green); opacity: 1; }
-.rows i:nth-child(4) { margin-left: 2.5rem; }
-.rows i:nth-child(5) { margin-left: 8rem; }
+/* Columns of a table on the slant of the mark's left face, the last of them
+   green as it is there. Sized in em, so a phone shows the same shape small. */
+.columns { position: absolute; right: 3.5em; top: 2.25em; display: flex; gap: .6em; transform: skewY(30deg); transform-origin: 0 0; }
+.columns i { width: 2.75em; height: 10.5em; border-radius: .3em; background: var(--ink); opacity: .06; }
+.columns i:last-child { background: var(--green); opacity: 1; }
 
 .screen { display: grid; align-content: center; padding: 4rem 0; }
 .feature { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 2rem 4rem; align-items: center; }
@@ -278,8 +276,13 @@ footer .last p:first-child { max-width: 58rem; color: var(--ink); font-size: 1.1
 @media (min-width: 62.01rem) {
   .screen, footer { min-height: min(100vh - var(--top), 60rem); }
 }
-@media (max-width: 78rem) {
-  .rows { display: none; }
+/* No room beside the words in between; on a phone the headline breaks after
+   "for you and", which leaves a corner free for them. */
+@media (min-width: 27.01rem) and (max-width: 78rem) {
+  .columns { display: none; }
+}
+@media (max-width: 27rem) {
+  .columns { right: 1.25rem; top: 4.9rem; font-size: .28rem; }
 }
 @media (max-width: 62rem) {
   .feature, .feature.flip, .feature.wide { grid-template-columns: minmax(0, 1fr); }

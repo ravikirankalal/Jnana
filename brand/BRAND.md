@@ -96,7 +96,7 @@ No hype words: blazing, seamless, magic, simply, just.
 ```html
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/applications/readme-header-dark.png">
-  <img alt="Jnana: a fast, native SQL client that shows you everything it does." src="brand/applications/readme-header-light.png" width="100%">
+  <img alt="Jnana: SQL client for you and your agents." src="brand/applications/readme-header-light.png" width="100%">
 </picture>
 ```
 

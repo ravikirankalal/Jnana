@@ -425,7 +425,8 @@ def build_web():
 
 
 # ---------------------------------------------------------------- 5. applications
-TAGLINE = "A fast, native SQL client that shows you everything it does."
+TAGLINE = "SQL client for you and your agents."
+ABOUT_LINE = "A fast, native SQL client that shows you everything it does."
 ENGINES = "PostgreSQL · MySQL / MariaDB · Oracle"
 
 
@@ -452,11 +453,10 @@ def build_social():
         b += mark(330, 320, 330, t["ink"], t["lit"])
         x = 560
         b += SEMI.path("Jnana", 132, x, 300, WORD_TRACK, t["ink"])
-        b += REG.path("A fast, native SQL client", 38, x + 4, 376, 0, t["ink"])
-        b += REG.path("that shows you everything it does.", 38, x + 4, 426, 0, t["ink"])
-        b += MONO.path(ENGINES, 22, x + 4, 496, 0, t["mutedFg"])
+        b += REG.path(TAGLINE, 38, x + 4, 376, 0, t["ink"])
+        b += MONO.path(ENGINES, 22, x + 4, 440, 0, t["mutedFg"])
         b += f'<rect x="0" y="{Hh - 10}" width="{W}" height="10" fill="{t["lit"]}"/>'
-        write(f"applications/social-preview-{sfx}.svg", svg(W, Hh, b, "Jnana social preview"))
+        write(f"applications/social-preview-{sfx}.svg", svg(W, Hh, b, "Jnana: " + TAGLINE))
         job(f"applications/social-preview-{sfx}.svg", f"applications/social-preview-{sfx}.png", W, Hh, False)
 
 
@@ -486,7 +486,7 @@ def build_about_and_first_run():
 <div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:400px;background:{t['surface']};border:1px solid {t['border']};border-radius:10px;padding:28px 28px 20px;box-shadow:0 12px 40px rgba(0,0,0,.18)">
 <div style="display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center">{m(72)}
 <div style="font-size:20px;font-weight:600;letter-spacing:-0.01em">Jnana</div>
-<div class="muted" style="max-width:300px">{TAGLINE}</div></div>
+<div class="muted" style="max-width:300px">{ABOUT_LINE}</div></div>
 <div style="margin-top:20px">{rows}</div>
 <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px"><span class="btn">Copy version info</span><span class="btn primary">Close</span></div></div>"""
         write(f"applications/.mock/about-{sfx}.html", mock_page(t, about, 720, 520))
