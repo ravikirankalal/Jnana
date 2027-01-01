@@ -272,7 +272,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ColumnRow::new", &["key", "leads_to", "action", "pinned", "selected", "on_click"]),
     ("ColumnsHeading::new", &["meta", "foldable"]),
     ("LeadsTo::new", &[]),
-    ("ObjectHead::new", &["meta", "choosing", "shortcut", "command"]),
+    ("ObjectHead::new", &["within", "choosing", "shortcut", "command"]),
     ("FindList::new", &["empty", "said", "scroll"]),
     ("ApplyBar::new", &["says", "ready", "nothing_yet", "loses_data", "running", "foot", "guard", "on_guard", "on_apply", "on_discard", "on_copy", "on_stop"]),
 ];

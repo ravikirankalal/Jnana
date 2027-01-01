@@ -215,21 +215,14 @@ impl Pane {
                 .child(Label::new("Details").id(self.part("title")).flex_1().text_sm().font_weight(FontWeight::SEMIBOLD))
                 .into_any_element();
         }
-        let own_tab = self.start.front == Front::Table(self.start.front.table()) && !self.kept;
-        let mut head = ObjectHead::new(self.part("head"), self.table.kind, self.table.name.clone(), cx.listener(|this, _, window, cx| {
+        ObjectHead::new(self.part("head"), self.table.kind, self.table.name.clone(), cx.listener(|this, _, window, cx| {
             let open = !this.choosing;
             this.open_list(open, window, cx)
         }))
-        .meta([self.table.schema])
-        .choosing(self.choosing);
-        if !own_tab {
-            head = head.command(IconButton::new(self.part("rows"), AppIcon::Table, "Open rows").on_click(|_, _, _| {}));
-        }
-        if self.table.kind == ObjectKind::Table {
-            head = head.command(IconButton::new(self.part("edit"), AppIcon::Write, "Edit schema").on_click(|_, _, _| {}));
-        }
-        head.command(IconButton::new(self.part("refresh"), AppIcon::Refresh, "Read the details again").loading(self.start.read == Read::Loading).on_click(|_, _, _| {}))
-            .into_any_element()
+        .within(self.table.schema)
+        .choosing(self.choosing)
+        .command(IconButton::in_bar(self.part("refresh"), AppIcon::Refresh, "Read the details again").loading(self.start.read == Read::Loading).on_click(|_, _, _| {}))
+        .into_any_element()
     }
 
     /// Why this table is shown, while it isn't simply the front tab's.

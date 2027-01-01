@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, div, rems,
 };
-use jnana_db::{ObjectKind, fmt};
+use jnana_db::fmt;
 use jnana_ui::AppIcon;
 use jnana_ui::intent::Intent;
 use jnana_ui::system::{Band, IconButton, MetaLine, ObjectHead};
@@ -22,7 +22,7 @@ use super::{Inspector, TableName};
 
 impl Inspector {
     pub(super) fn render_head(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some((connection, schema, name)) = self.object.clone() else {
+        let Some((_, schema, name)) = self.object.clone() else {
             return Band::header("inspector-header")
                 .child(Label::new("Details").id("inspector-title").flex_1().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD))
                 .into_any_element();
@@ -31,32 +31,18 @@ impl Inspector {
             true => this.close_chooser(window, cx),
             false => this.open_chooser(window, cx),
         });
-        let mut head = ObjectHead::new("inspector-header", self.kind, name.clone(), choose)
-            .meta([schema.clone()])
+        // Its rows and Edit schema are in the Database tree's menu, the
+        // palette and the tab's menu.
+        ObjectHead::new("inspector-header", self.kind, name, choose)
+            .within(schema)
             .choosing(self.chooser.open)
-            .shortcut(Box::new(jnana_ui::actions::ChooseDetailsTable));
-        // The rows of a table that isn't the tab in front.
-        if self.front_table != Some(TableName { schema: schema.clone(), name: name.clone() }) {
-            let (schema, name) = (schema.clone(), name.clone());
-            head = head.command(
-                IconButton::new("inspector-open-rows", AppIcon::Table, "Show rows").on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(Intent::OpenTable { connection, schema: schema.clone(), name: name.clone() })
-                })),
-            );
-        }
-        // Tables only: a view is a query.
-        if self.kind == ObjectKind::Table {
-            head = head.command(
-                IconButton::new("inspector-edit-schema", AppIcon::Write, "Edit schema")
-                    .on_click(cx.listener(|this, _, _, cx| this.edit_schema(None, cx))),
-            );
-        }
-        head.command(
-            IconButton::new("inspector-refresh", AppIcon::Refresh, "Read the details again from the server")
-                .loading(self.reading())
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-        )
-        .into_any_element()
+            .shortcut(Box::new(jnana_ui::actions::ChooseDetailsTable))
+            .command(
+                IconButton::in_bar("inspector-refresh", AppIcon::Refresh, "Read the details again from the server")
+                    .loading(self.reading())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .into_any_element()
     }
 
     /// Why this table is shown, while it isn't simply the front tab's.

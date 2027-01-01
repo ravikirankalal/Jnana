@@ -181,10 +181,11 @@ fn orders(columns: usize) -> TableDetails {
 fn a_chosen_table_stays_and_says_so_until_tabs_are_followed_again(cx: &mut TestAppContext) {
     let pane = boot(cx, &["orders", "customers"]);
     pane.sync(cx, None, "orders", Some("orders"));
-    assert!(!pane.there(cx, "inspector-why") && !pane.there(cx, "inspector-open-rows"), "plain: the front tab's own");
+    assert!(!pane.there(cx, "inspector-why"), "plain: the front tab's own");
     pane.sync(cx, Some("customers"), "orders", Some("orders"));
     assert_eq!(pane.said(cx, "inspector-why"), "Stays on customers. The tab in front is orders.");
-    assert!(pane.there(cx, "inspector-open-rows"));
+    // The head has its one command: rows and Edit schema are in the menus.
+    assert!(pane.there(cx, "inspector-refresh") && !pane.there(cx, "inspector-open-rows") && !pane.there(cx, "inspector-edit-schema"));
     assert!(pane.inspector.read_with(cx, |i, _| i.kept()));
     pane.click(cx, "inspector-follow");
     assert_eq!(pane.told(), vec![Intent::FollowTabs { connection: pane.id }]);
