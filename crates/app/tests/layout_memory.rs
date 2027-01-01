@@ -35,6 +35,30 @@ fn the_fold_of_all_columns_is_restored(first: &mut TestAppContext, second: &mut 
     assert!(second.update(|cx| PaneLayout::global(cx).is_all_columns_folded()));
 }
 
+/// The Agent icon is in the rail with no agent and no connection: it opens the
+/// empty state, which says how to connect one, a second click closes the
+/// panel, and the choice comes back after a restart.
+#[gpui_kit::test]
+fn the_agent_page_opens_with_no_agent_and_no_connection(first: &mut TestAppContext, second: &mut TestAppContext) {
+    use jnana::workspace::SidebarView;
+    let _layout = own_layout();
+    let ui = boot_bare(first, true);
+    let on = |ui: &Ui, cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible()));
+    ui.look(first, |w, _| assert!(shown(w, "rail-agent"), "there with no agent"));
+    ui.click(first, "rail-agent");
+    assert_eq!(on(&ui, first), (SidebarView::Agent, true));
+    ui.look(first, |w, _| {
+        assert!(w.try_find("agent-page").is_some() && w.try_find("agent-connect").is_some(), "the empty state, and the way to Preferences");
+    });
+    ui.click(first, "rail-agent");
+    assert!(!on(&ui, first).1, "a second click closes the panel");
+    ui.click(first, "rail-agent");
+
+    let next = boot_bare(second, false);
+    assert_eq!(on(&next, second), (SidebarView::Agent, true), "the choice comes back");
+    next.look(second, |w, _| assert!(w.try_find("agent-empty").is_some() || w.try_find("agent-connect").is_some()));
+}
+
 /// Left with no connection open, Jnana starts on Connections even when the
 /// sidebar was hidden.
 #[gpui_kit::test]

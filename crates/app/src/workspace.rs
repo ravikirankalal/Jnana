@@ -95,7 +95,7 @@ use jnana_ui::actions::{
     CancelRun, CloseTab, ExplainAnalyze, ExplainStatement,
     NavigateBack, NavigateForward, NewConnection, NewTab, OpenPalette, OpenPreferences,
     QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleDetails, ToggleSidebar,
-    ShowConnectionsView, ShowDatabaseView, ShowScriptsView, NewTableTab,
+    ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, NewTableTab,
 };
 use jnana_ui::{AppIcon, AppPrefs, IconButton, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -177,9 +177,8 @@ pub enum ShellCommand {
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
     ShowDatabaseView,
     ShowScriptsView,
-    /// Shows the Agent page of the connection in front, while an agent is
-    /// connected or worked there (the palette's "Show agent activity");
-    /// nothing otherwise.
+    /// Shows the Agent page (⌘⇧A, the palette's "Show agent activity"); with
+    /// no agent yet, and with no connection, its empty state.
     ShowAgentActivity,
     /// Reloads the sidebar view in front (⌘R, F5).
     RefreshSidebar,
@@ -325,10 +324,9 @@ pub struct Workspace {
     /// Connections an agent worked on where the user chose another sidebar view
     /// than the Agent page (which is shown there by default).
     agent_page_closed: std::collections::HashSet<Uuid>,
-    /// Board AG (AGL5): ⌘⇧A, the palette or a toast opened the Agent panel
-    /// before any agent connected this run: its empty state shows, with
-    /// the rail's icon (grey) while it is open.
-    agent_forced: bool,
+    /// Connections whose Agent page the user chose (not one that followed an
+    /// agent's work): it comes back with no agent too, after a restart also.
+    agent_chosen: std::collections::HashSet<Uuid>,
     /// Who was last followed by the side panels, and where
     /// (`panels_follow.rs`).
     panels: panels_follow::Following<EntityId>,
@@ -872,7 +870,7 @@ impl Workspace {
             scripts_view,
             sidebar_view: SidebarView::default(),
             agent_page_closed: Default::default(),
-            agent_forced: false,
+            agent_chosen: Default::default(),
             panels: Default::default(),
             panels_held: false,
             panel_states: HashMap::new(),
@@ -1101,7 +1099,6 @@ impl Workspace {
         let worked = front.filter(|c| agent_ui::agent_worked_here(*c, cx));
         match worked {
             Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
-            _ if self.sidebar_view == SidebarView::Agent && !self.agent_forced && !front.is_some_and(|c| agent_ui::agent_page_here(c, cx)) => SidebarView::Database,
             _ => self.sidebar_view,
         }
     }
@@ -1212,6 +1209,7 @@ impl Workspace {
         self.sync_active(window, cx);
         // The last one: the start view, with the Connections panel beside it.
         if in_panel || self.conns.tabs().is_empty() {
+            PaneLayout::update(cx, |layout| layout.set_agent_page(false));
             self.sidebar_view = SidebarView::Connections;
             self.show_sidebar = true;
             self.connections_page.update(cx, |page, cx| page.refresh(cx));
@@ -1460,8 +1458,15 @@ impl Workspace {
             self.keep_view(front, cx);
         }
         self.sidebar_view = view;
-        if view != SidebarView::Agent {
-            self.agent_forced = false;
+        // The user's own choice; the Connections panel is no connection's.
+        if view != SidebarView::Connections {
+            PaneLayout::update(cx, |layout| layout.set_agent_page(view == SidebarView::Agent));
+            if let Some(c) = self.conns.active_id() {
+                match view {
+                    SidebarView::Agent => self.agent_chosen.insert(c),
+                    _ => self.agent_chosen.remove(&c),
+                };
+            }
         }
         if let Some(c) = self.conns.active_id().filter(|c| agent_ui::agent_page_here(*c, cx)) {
             if view == SidebarView::Agent {

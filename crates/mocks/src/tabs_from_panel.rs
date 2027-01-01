@@ -221,6 +221,7 @@ fn rail(id: &str, open: bool, cx: &App) -> AnyElement {
         .child(IconButton::in_rail(key(id, "rail-connections"), AppIcon::Connections, "Connections"))
         .child(IconButton::in_rail(key(id, "rail-database"), AppIcon::Database, "Database").pressed(open))
         .child(IconButton::in_rail(key(id, "rail-scripts"), AppIcon::Scripts, "Scripts"))
+        .child(IconButton::in_rail(key(id, "rail-agent"), AppIcon::Agent, "Agent"))
         .into_any_element()
 }
 

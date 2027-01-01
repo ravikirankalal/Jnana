@@ -52,7 +52,12 @@ pub struct SavedPanels {
     pub view: SidebarView,
     pub sidebar: bool,
     pub details: bool,
+    /// The Agent page was the user's choice, not one that followed an agent.
+    pub chosen: bool,
 }
+
+/// The `panels` line's word for the Agent page the user chose.
+const AGENT_CHOSEN: &str = "agent-chosen";
 
 /// The `panels` line's word for each view.
 const VIEWS: [(&str, SidebarView); 3] = [
@@ -63,16 +68,20 @@ const VIEWS: [(&str, SidebarView); 3] = [
 
 impl SavedPanels {
     fn to_words(self) -> String {
-        let view = VIEWS.iter().find(|(_, v)| *v == self.view).map_or("database", |(word, _)| *word);
+        let view = match self.view {
+            SidebarView::Agent if self.chosen => AGENT_CHOSEN,
+            view => VIEWS.iter().find(|(_, v)| *v == view).map_or("database", |(word, _)| *word),
+        };
         format!("{view} {} {}", u8::from(self.sidebar), u8::from(self.details))
     }
 
     fn from_words(words: &str) -> Option<Self> {
         let mut words = words.split_whitespace();
         let word = words.next()?;
-        let view = VIEWS.iter().find(|(w, _)| *w == word)?.1;
+        let chosen = word == AGENT_CHOSEN;
+        let view = if chosen { SidebarView::Agent } else { VIEWS.iter().find(|(w, _)| *w == word)?.1 };
         let (sidebar, details) = (words.next()? == "1", words.next()? == "1");
-        Some(Self { view, sidebar, details })
+        Some(Self { view, sidebar, details, chosen })
     }
 }
 
@@ -1008,7 +1017,7 @@ mod tests {
                 front: Some(1),
                 ended: Ended::Closed,
             }],
-            panels: vec![(open, SavedPanels { view: SidebarView::Scripts, sidebar: false, details: true }), (closed, SavedPanels { view: SidebarView::Agent, sidebar: true, details: false })],
+            panels: vec![(open, SavedPanels { view: SidebarView::Scripts, sidebar: false, details: true, chosen: false }), (closed, SavedPanels { view: SidebarView::Agent, sidebar: true, details: false, chosen: true })],
         };
         assert_eq!(SessionFile::parse(&file.to_text()), file);
 

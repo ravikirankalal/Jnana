@@ -1884,15 +1884,15 @@ fn show_agent_activity_and_a_block_label_open_the_agent_page(cx: &mut TestAppCon
     ui.press(cx, "secondary-shift-d");
     run(&ui, cx);
     // Board AG (AGL5, AGL10): it always opens, its empty state before any
-    // agent connected, with the rail's icon while it is open.
+    // agent connected; the rail's icon is always there.
     assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Agent, "always opens");
     ui.look(cx, |w, _| {
-        assert!(shown(w, "rail-agent"), "the rail's icon shows while the panel is open");
+        assert!(shown(w, "rail-agent"));
         assert!(w.elements().iter().any(|e| e.label() == Some("No agent has connected yet")), "the empty state");
     });
     ui.press(cx, "secondary-shift-d");
     assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Database);
-    ui.look(cx, |w, _| assert!(!shown(w, "rail-agent"), "no agent yet: no rail icon once it closed"));
+    ui.look(cx, |w, _| assert!(shown(w, "rail-agent"), "the icon stays with no agent"));
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| {
             s.set_agent(id, "Claude Code", cx);

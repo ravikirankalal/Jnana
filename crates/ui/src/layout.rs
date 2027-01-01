@@ -63,6 +63,9 @@ pub struct PaneLayout {
     frequent_folded: bool,
     /// Its "All columns" are folded, likewise.
     all_columns_folded: bool,
+    /// The Agent page was the panel last chosen: with no connection open it
+    /// is what comes back.
+    agent_page: bool,
 }
 
 impl Default for PaneLayout {
@@ -81,6 +84,7 @@ impl Default for PaneLayout {
             draft_split: None,
             frequent_folded: false,
             all_columns_folded: false,
+            agent_page: false,
         }
     }
 }
@@ -218,6 +222,14 @@ impl PaneLayout {
 
     pub fn set_all_columns_folded(&mut self, folded: bool) {
         self.all_columns_folded = folded;
+    }
+
+    pub fn is_agent_page(&self) -> bool {
+        self.agent_page
+    }
+
+    pub fn set_agent_page(&mut self, chosen: bool) {
+        self.agent_page = chosen;
     }
 
     pub fn is_page_panel_visible(&self) -> bool {

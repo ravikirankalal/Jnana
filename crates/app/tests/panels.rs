@@ -277,7 +277,7 @@ fn each_open_connection_keeps_its_own_panels(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_agent_page_is_not_brought_back_without_an_agent(cx: &mut TestAppContext) {
+fn the_agent_page_the_user_chose_comes_back_without_an_agent(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     ui.open_table(cx, "public", "orders");
@@ -285,7 +285,7 @@ fn the_agent_page_is_not_brought_back_without_an_agent(cx: &mut TestAppContext) 
     assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
     close(&ui, cx, id);
     open(&ui, cx, id);
-    assert_eq!(panels(&ui, cx).0, SidebarView::Database);
+    assert_eq!(panels(&ui, cx).0, SidebarView::Agent);
 }
 
 #[gpui_kit::test]

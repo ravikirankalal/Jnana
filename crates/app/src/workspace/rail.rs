@@ -65,8 +65,8 @@ impl Workspace {
     }
 
     /// The view rail at the window's left edge: Connections, Database and
-    /// Scripts, at the same places whether the panel is open or not, then the
-    /// Agent page's icon once it is here, and About Jnana at the foot.
+    /// Scripts and Agent, at the same places whether the panel is open or
+    /// not, and About Jnana at the foot.
     /// Clicking the view in front again hides the sidebar.
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -110,20 +110,12 @@ impl Workspace {
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
-            // The Agent page: once an agent has connected this run, on every
-            // connection, for the rest of the run (board AG); before that,
-            // while ⌘⇧A shows its empty state (AGL5).
-            .when(self.agent_panel_here(cx), |d| {
-                let selected = visible && shown == SidebarView::Agent;
-                // Blue while an agent is connected, like the status bar's line.
-                let connected = crate::agents::any_connected(cx);
-                d.child(
-                    IconButton::in_rail("rail-agent", AppIcon::Agent, "Agent")
-                        .when(connected, |b| b.tone(jnana_ui::Tone::Agent))
-                        .pressed(selected)
-                        .on_click(cx.listener(|this, _, _, cx| this.rail_click(SidebarView::Agent, cx))),
-                )
-            })
+            // The Agent page's icon, always (the user): grey with no agent,
+            // blue while one is connected, like the status bar's line.
+            .child(
+                button("rail-agent", AppIcon::Agent, "Agent", SidebarView::Agent, Box::new(ShowAgentActivity))
+                    .when(crate::agents::any_connected(cx), |b| b.tone(jnana_ui::Tone::Agent)),
+            )
             .child(div().flex_1())
             .child(about)
             .into_any_element()
@@ -135,10 +127,11 @@ impl Workspace {
     pub(super) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let view = self.drawn_sidebar_view(cx);
-        if view == SidebarView::Agent
-            && let Some(connection) = self.conns.active_id().filter(|_| self.agent_panel_here(cx))
-        {
-            return self.render_agent_page(connection, cx);
+        if view == SidebarView::Agent {
+            return match self.conns.active_id() {
+                Some(connection) => self.render_agent_page(connection, cx),
+                None => self.render_agent_page_unconnected(cx),
+            };
         }
         if view == SidebarView::Connections {
             // The page shows which connections have tabs, in tab order.
