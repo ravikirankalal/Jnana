@@ -193,7 +193,7 @@ impl ResultsControls {
         if typing_first {
             counts.edits = 1;
         }
-        let act =|act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+        let act = |act:fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let me = me.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| _ = me.update(cx, |this, cx| act(this, window, cx))
         };
