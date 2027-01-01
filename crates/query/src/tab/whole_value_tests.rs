@@ -665,7 +665,9 @@ fn a_run_started_again_while_away_keeps_the_keyboard_and_the_cell(cx: &mut TestA
     answer_late(&tab, &mut vcx);
     key(&mut vcx, KEEP);
     let was = vcx.update(|window, cx| window.focused(cx).expect("the tab's"));
-    vcx.update(|window, cx| cx.focus_handle().focus(window, cx));
+    // Kept: a handle let go at once leaves the window with no focus at all.
+    let elsewhere = vcx.update(|_, cx| cx.focus_handle());
+    vcx.update(|window, cx| elsewhere.focus(window, cx));
     draw(&mut vcx);
     run_again(&tab, &mut vcx);
     arrive(&mut vcx);
