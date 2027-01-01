@@ -385,7 +385,7 @@ fn enter_keeps_a_long_number_as_in_its_cell(cx: &mut TestAppContext) {
     open(&controls, &mut vcx, 2, 4);
     let digits = "7".repeat(90);
     type_in(&mut vcx, &digits);
-    key(&mut vcx, KEEP);
+    key(&mut vcx, "enter");
     open(&controls, &mut vcx, 2, 4);
     assert!(header_keys(&mut vcx).contains("keep"), "{}", header_keys(&mut vcx));
     assert!(!header_keys(&mut vcx).contains("new line"));
