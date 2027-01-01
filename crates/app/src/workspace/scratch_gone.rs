@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::{AppContext as _, Context, Entity, SharedString, Task, Window};
+use gpui_kit::{AppContext as _, Context, Entity, Focusable as _, SharedString, Task, Window};
 use jnana_query::QueryTab;
 use uuid::Uuid;
 
@@ -99,6 +99,10 @@ impl Workspace {
         let blank = tab.read(cx).file_path().is_none() && tab.read(cx).sql(cx).is_empty();
         let active = self.conns.active_id();
         let was_shown = self.active_tab() == Some(&tab);
+        // Noted before anything goes: a tab in front need not have the
+        // keyboard (a side panel's filter may).
+        let had_keyboard = tab.read(cx).editor().focus_handle(cx).is_focused(window) || tab.focus_handle(cx).contains_focused(window, cx);
+        let nobody = window.focused(cx).is_none();
         let Some((front, other)) = self.conns.get(id).map(|c| (c.front_query().cloned(), c.other_front)) else { return };
         let Some(at) = self.bar_tabs(id).iter().position(|t| t.entity_id() == tab.entity_id()) else { return };
         let file = new.is_file().then(|| {
@@ -136,7 +140,7 @@ impl Workspace {
         if let Some(active) = active {
             self.conns.activate(active);
         }
-        if was_shown && gone {
+        if gone && (had_keyboard || (was_shown && nobody)) {
             self.focus_front(window, cx);
         }
         self.sync_open_tables(cx);

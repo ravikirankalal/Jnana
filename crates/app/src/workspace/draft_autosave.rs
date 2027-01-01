@@ -10,6 +10,7 @@
 //! script (the query tab).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Context, Entity};
 use jnana_query::QueryTab;
@@ -17,6 +18,9 @@ use jnana_scripts::Autosaver;
 
 use super::Workspace;
 use crate::restore;
+
+/// How long after a draft couldn't be written (a full disk) it is tried again.
+const RETRY: Duration = Duration::from_secs(30);
 
 impl Workspace {
     /// Follows `tab`'s editor, to keep its draft.
@@ -34,6 +38,11 @@ impl Workspace {
     /// Writes `tab`'s draft after the autosave pause, unless that is already
     /// due or on its way.
     fn draft_soon(&mut self, tab: &Entity<QueryTab>, cx: &mut Context<Self>) {
+        self.draft_after(tab, Autosaver::DELAY, cx);
+    }
+
+    /// [`Self::draft_soon`], after `wait`.
+    fn draft_after(&mut self, tab: &Entity<QueryTab>, wait: Duration, cx: &mut Context<Self>) {
         let t = tab.read(cx);
         if t.is_table_tab() || t.file_path().is_some() {
             return;
@@ -43,7 +52,7 @@ impl Workspace {
         if !self.drafts_due.insert(id) {
             return;
         }
-        let pause = cx.background_executor().timer(Autosaver::DELAY);
+        let pause = cx.background_executor().timer(wait);
         let tab = tab.downgrade();
         cx.spawn(async move |this, cx| {
             pause.await;
@@ -99,7 +108,13 @@ impl Workspace {
                 match written {
                     Ok(Some(path)) => this.take_draft(tab.as_ref(), before, path, cx),
                     Ok(None) => {}
-                    Err(e) => return log::warn!("couldn’t keep an untitled tab’s text: {e}"),
+                    Err(e) => {
+                        log::warn!("couldn’t keep an untitled tab’s text: {e}");
+                        if let Some(tab) = tab {
+                            this.draft_after(&tab, RETRY, cx);
+                        }
+                        return;
+                    }
                 }
                 // Typed on while it was written.
                 if let Some(tab) = tab

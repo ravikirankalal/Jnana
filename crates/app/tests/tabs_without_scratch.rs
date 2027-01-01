@@ -359,6 +359,40 @@ fn what_is_typed_while_the_move_runs_keeps_the_keyboard(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn a_filled_tab_leaves_the_keyboard_in_a_panels_filter(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let old = old_folder();
+    let scratch = old.join(format!("{id}.sql"));
+    std::fs::write(&scratch, "select 'kept';").unwrap();
+    // The connection comes back with the Scripts panel, as it was closed.
+    ui.click(cx, "rail-scripts");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_close(cx);
+
+    let session = SavedSession { connections: vec![SavedConnection { id, tabs: vec![SavedTab::File(scratch)] }], front: Some(id) };
+    // The move has yet to run: nothing here lets it.
+    cx.update_window(ui.window, |_, window, cx| {
+        ui.workspace.update(cx, |ws, cx| {
+            ws.move_scratch_files(&old, window, cx).detach();
+            ws.restore_session(session, window, cx);
+        })
+    })
+    .expect("window is open");
+    let filter = ui.look(cx, |w, cx| {
+        w.click("scripts-filter", cx);
+        w.render_frame(cx);
+        w.focused(cx)
+    });
+    assert!(filter.is_some());
+    cx.run_until_parked();
+
+    assert!(file_of(cx, &ui.front(cx)).is_some(), "the script is in the waiting tab's place");
+    assert_eq!(ui.tabs(cx).len(), 1);
+    assert_eq!(ui.look(cx, |w, cx| w.focused(cx)), filter, "the keyboard stays in the filter");
+}
+
+#[gpui_kit::test]
 fn a_restored_connection_with_only_a_schema_tab_shows_it(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
