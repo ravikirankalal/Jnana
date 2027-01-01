@@ -257,10 +257,10 @@ impl ResultsGrid {
     }
 
     /// Whether ↵ in the open field is a new line: in the panel, for a value
-    /// that can hold one (a number, a date or true/false can't).
+    /// that can hold one (a number, a date, true/false or bytes can't).
     pub(crate) fn enter_breaks(&self) -> bool {
         self.editor.as_ref().is_some_and(|e| {
-            e.panel && !matches!(self.columns[e.cell.1].kind, ValueKind::Number | ValueKind::Temporal | ValueKind::Bool)
+            e.panel && !matches!(self.columns[e.cell.1].kind, ValueKind::Number | ValueKind::Temporal | ValueKind::Bool | ValueKind::Binary)
         })
     }
 
