@@ -703,7 +703,14 @@ fn connection_name(name: &str, env: Option<Environment>, short: bool, cx: &App) 
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
         )
         .when_some(env, |line, e| {
-            line.child(div().flex_none().text_color(jnana_ui::environment_color(e, cx.theme())).child(jnana_ui::environment_word(e, short)))
+            line.child(
+                div()
+                    .id("status-connection-env")
+                    .test_support()
+                    .flex_none()
+                    .text_color(jnana_ui::environment_color(e, cx.theme()))
+                    .child(jnana_ui::environment_word(e, short)),
+            )
         })
         .into_any_element()
 }

@@ -55,7 +55,7 @@ fn choose(table: &Entity<TableState<ResultsGrid>>, vcx: &mut VisualTestContext, 
 fn context(vcx: &mut VisualTestContext) -> Option<String> {
     vcx.update(|window, cx| {
         window.render_frame(cx);
-        window.try_find("whole-value-context").and_then(|e| e.label().map(str::to_string))
+        window.try_find("whole-value-context").and_then(|e| e.label().or_else(|| e.value()).map(str::to_string))
     })
 }
 

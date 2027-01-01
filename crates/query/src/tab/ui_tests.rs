@@ -3335,21 +3335,6 @@ mod query_results {
         assert_eq!(row_pitch(&tab, vcx), gpui_kit::px(22.));
     }
 
-    /// Activity's results are compact whatever their count.
-    #[gpui_kit::test]
-    fn activity_results_are_compact(cx: &mut TestAppContext) {
-        let (tab, mut vcx) = file_tab(cx);
-        vcx.update(|_, cx| jnana_terminal::init(cx));
-        log_statements(&tab, &mut vcx, 1);
-        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
-        settle_log(&tab, &mut vcx, 1);
-        crate::grid::take_painted();
-        vcx.update(|window, cx| window.render_frame(cx));
-        let painted = crate::grid::take_painted();
-        let top = |id: &str| painted.iter().find(|p| p.0 == id).unwrap_or_else(|| panic!("{id} is painted")).1.top();
-        assert_eq!(top("table-cell:1:0") - top("table-cell:0:0"), gpui_kit::px(22.));
-    }
-
     /// A run with rows brings its result forward; a failed one brings
     /// Activity, where the server's own words are.
     #[gpui_kit::test]

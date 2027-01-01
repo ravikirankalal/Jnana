@@ -897,7 +897,7 @@ impl TerminalTab {
     pub fn persons_change_open(&self) -> bool {
         // A simulated terminal (headless tests) has no session to say: any
         // block of the person's in its open transaction.
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(feature = "test-support")]
         if self.simulated.is_some() {
             return self.simulated_txn_open && self.blocks.iter().any(|b| b.run_by != block::RunBy::Agent);
         }

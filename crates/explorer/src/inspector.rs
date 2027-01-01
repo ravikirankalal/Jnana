@@ -780,10 +780,11 @@ impl Render for Inspector {
         let head = self.render_head(cx);
         let why = self.render_why(cx);
         let tabs = (self.object.is_some() && !self.gone(cx)).then(|| self.render_places(cx));
+        let has_content = content.is_some();
         // The tabs (the filter's field is in their row) over what is on show.
         let body = v_flex().flex_1().min_h_0().w_full().children(tabs).child(v_flex().flex_1().min_h_0().w_full().children(message).children(content));
         let body = self.walked(body, cx);
-        let foot = content.is_some().then(|| self.render_foot(cx)).flatten();
+        let foot = has_content.then(|| self.render_foot(cx)).flatten();
         let list = self.chooser.open.then(|| self.render_chooser(cx));
         let theme = cx.theme();
         let (bg, fg) = (theme.sidebar, theme.sidebar_foreground);

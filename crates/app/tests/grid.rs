@@ -283,7 +283,8 @@ fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
             w.find_all_by_role(gpui_kit::Role::MenuItem).iter().filter_map(|e| e.label().map(str::to_string)).collect();
         assert_eq!(items.first().map(String::as_str), Some("Filter by this value"), "{items:?}");
         assert_eq!(items.get(1).map(String::as_str), Some("Exclude this value"), "{items:?}");
-        assert_eq!(items.get(2).map(String::as_str), Some("Copy value"), "{items:?}");
+        assert_eq!(items.get(2).map(String::as_str), Some("Show whole value"), "{items:?}");
+        assert_eq!(items.get(3).map(String::as_str), Some("Copy value"), "{items:?}");
     });
     ui.click_label(cx, "Filter by this value");
     cx.run_until_parked();
