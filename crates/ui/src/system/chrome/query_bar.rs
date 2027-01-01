@@ -290,7 +290,8 @@ impl RenderOnce for QueryBar {
             .id(part("query"))
             .test_support()
             .w_full()
-            .h(crate::BAR_HEIGHT)
+            // With the block's hairline under it, the height of every bar.
+            .h(crate::BAR_HEIGHT - px(1.))
             .gap_1p5()
             .pl_2()
             .pr(rems(0.4))
@@ -400,7 +401,7 @@ mod tests {
         harness::look(cx, window, |window, _| {
             for id in ["short", "long"] {
                 let line = at(window, id, "query");
-                assert_eq!(line.size.height, crate::BAR_HEIGHT);
+                assert_eq!(window.find(SharedString::from(id)).bounds().size.height, crate::BAR_HEIGHT, "{id}: a bar like the others");
                 let parts = ["views", "sql", "filter", "limit", "run"].map(|part| at(window, id, part));
                 assert!(parts.windows(2).all(|two| two[0].right() <= two[1].left()), "{id}: {parts:?}");
                 assert!(parts.iter().all(|p| p.top() >= line.top() && p.bottom() <= line.bottom()), "{id}: one line");

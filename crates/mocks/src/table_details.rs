@@ -29,6 +29,7 @@ use crate::{Board, EntryPoint};
 
 mod data;
 mod pane;
+pub mod places;
 
 use pane::{Front, Pane, Place, Read, Start};
 
