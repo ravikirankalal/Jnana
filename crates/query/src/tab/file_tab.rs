@@ -26,7 +26,14 @@ impl QueryTab {
     /// the note "public.orders not found, opened as a query tab". A file that
     /// cannot be read opens an empty tab that says why, tied to no file.
     pub fn open_file(path: PathBuf, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let text = match jnana_scripts::read_script(&path) {
+        let read = jnana_scripts::read_script(&path);
+        Self::open_read(path, read, connection, window, cx)
+    }
+
+    /// [`Self::open_file`] with the file already read (away from the window's
+    /// thread, for a folder that is slow).
+    pub fn open_read(path: PathBuf, read: std::io::Result<String>, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let text = match read {
             Ok(text) => text,
             Err(e) => {
                 let mut this = Self::new(Some(connection), String::new(), false, window, cx);

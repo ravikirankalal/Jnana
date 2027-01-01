@@ -95,8 +95,7 @@ impl Workspace {
                 if before.as_ref().is_some_and(kept) {
                     return std::io::Result::Ok(None);
                 }
-                let path = restore::drafts::write_in(&dir, &text, name.as_deref())?;
-                restore::drafts::set_number(&path, number).map(|()| Some(path))
+                restore::drafts::write_in(&dir, &text, name.as_deref(), Some(number)).map(Some)
             }
         });
         let tab = tab.downgrade();

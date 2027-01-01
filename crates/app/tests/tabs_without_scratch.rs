@@ -108,6 +108,7 @@ fn a_move_that_fails_keeps_the_old_file_says_so_and_is_tried_again(cx: &mut Test
     let said = move_files(&ui, cx, &old).join(" ");
     assert_eq!(read(&mine).as_deref(), Some("select 'mine';"), "kept");
     assert!(said.contains("is kept as it was") && said.contains("tries again"), "{said}");
+    assert!(said.contains(PROFILE_NAME) && !said.contains(&profile().id.to_string()), "by the connection's name: {said}");
 
     let root = config_dir().join(format!("Jnana-{}", Uuid::new_v4()));
     ui.act(cx, |_, cx| jnana_scripts::Scripts::global(cx).update(cx, |s, cx| s.set_root(Some(root), cx)));
@@ -190,9 +191,12 @@ fn a_closed_first_tab_comes_back_where_it_stood(cx: &mut TestAppContext) {
     ui.press(cx, "secondary-w");
     ui.confirm_close(cx);
     ui.press(cx, "secondary-shift-t");
+    // First in the bar (the strip itself keeps the order tabs were added).
+    let order = ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids());
     let tabs = ui.tabs(cx);
     assert_eq!(tabs.len(), 2);
-    assert!(tabs[0].read_with(cx, |t, cx| t.sql(cx).contains("'first'")), "first again");
+    let first_in_bar = tabs.iter().find(|t| Some(&t.entity_id()) == order.first()).expect("the bar's first tab");
+    assert!(first_in_bar.read_with(cx, |t, cx| t.sql(cx).contains("'first'")), "first again");
 }
 
 #[gpui_kit::test]
@@ -243,6 +247,33 @@ fn an_agent_that_asks_for_the_scratch_tab_is_told_what_to_use(cx: &mut TestAppCo
         assert!(said.contains("no scratch tab any more"), "{said}");
     }
     assert_eq!(ui.tabs(cx).len(), before, "no other tab in its place");
+}
+
+#[gpui_kit::test]
+fn the_scripts_panel_follows_the_move(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    // Listed, and empty, before the move.
+    ui.click(cx, "rail-scripts");
+    let old = old_folder();
+    std::fs::write(old.join(format!("{}.sql", profile().id)), "select 'kept';").unwrap();
+    move_files(&ui, cx, &old);
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "scratch.sql"), "without a refresh"));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agent_that_asks_for_a_deleted_connections_scratch_is_told_where_it_is(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let old = old_folder();
+    let doomed = old.join("Doomed scratch.sql");
+    std::fs::write(&doomed, "select 'doomed';").unwrap();
+    move_files(&ui, cx, &old);
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| jnana::agents::hold_for_test("Claude Code", id, cx));
+
+    let said = ask(&ui, cx, serde_json::json!({ "path": doomed.display().to_string(), "reason": "Look" }));
+    assert!(said.contains("Doomed scratch.sql") && said.contains("File"), "{said}");
 }
 
 #[gpui_kit::test]
@@ -315,7 +346,8 @@ fn a_restored_tab_waits_for_the_move_and_takes_its_place(cx: &mut TestAppContext
     let tabs = ui.tabs(cx);
     let files: Vec<_> = order.iter().filter_map(|id| tabs.iter().find(|t| t.entity_id() == *id)).map(|t| file_of(cx, t)).collect();
     assert_eq!(files, vec![Some(folder.join("scratch.sql")), Some(other.clone())], "in its place");
-    assert_eq!(file_of(cx, &ui.front(cx)), Some(other), "the front tab stays");
+    let front = ui.front(cx);
+    assert_eq!(file_of(cx, &front), Some(other), "the front tab stays");
 }
 
 #[gpui_kit::test]
@@ -387,7 +419,8 @@ fn a_filled_tab_leaves_the_keyboard_in_a_panels_filter(cx: &mut TestAppContext) 
     assert!(filter.is_some());
     cx.run_until_parked();
 
-    assert!(file_of(cx, &ui.front(cx)).is_some(), "the script is in the waiting tab's place");
+    let front = ui.front(cx);
+    assert!(file_of(cx, &front).is_some(), "the script is in the waiting tab's place");
     assert_eq!(ui.tabs(cx).len(), 1);
     assert_eq!(ui.look(cx, |w, cx| w.focused(cx)), filter, "the keyboard stays in the filter");
 }

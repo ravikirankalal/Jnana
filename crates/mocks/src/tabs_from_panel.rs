@@ -349,8 +349,8 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::*;
 

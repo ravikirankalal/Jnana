@@ -41,8 +41,8 @@ pub struct Outcome {
     pub moved: Vec<PathBuf>,
     /// Files whose connection is gone, now in the scripts folder itself.
     pub unowned: Vec<PathBuf>,
-    /// Files left where they were, and why.
-    pub failed: Vec<(PathBuf, String)>,
+    /// What was left where it was (named as the person knows it), and why.
+    pub failed: Vec<(String, String)>,
 }
 
 /// A move ready to run away from the window's thread.
@@ -60,6 +60,8 @@ struct Planned {
     folder: PathBuf,
     stem: String,
     owned: bool,
+    /// What the person knows it by.
+    named: String,
 }
 
 /// The move `dir` calls for; `None` when there is nothing in it to move.
@@ -71,7 +73,7 @@ pub fn job(dir: &Path, cx: &App) -> Option<Job> {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
         Err(e) => {
-            job.out.failed.push((dir.to_path_buf(), jnana_ui::io_words(&e).to_string()));
+            job.out.failed.push(("The old scratch folder".into(), jnana_ui::io_words(&e).to_string()));
             return Some(job);
         }
     };
@@ -128,7 +130,7 @@ impl Job {
                     carry(file, &aside, self.unread.as_deref(), &mut self.out);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => self.out.failed.push((file.old.clone(), jnana_ui::io_words(&e).to_string())),
+                Err(e) => self.out.failed.push((file.named.clone(), jnana_ui::io_words(&e).to_string())),
             }
         }
         self.out
@@ -167,16 +169,19 @@ fn carry(file: &Planned, aside: &Path, unread: Option<&str>, out: &mut Outcome) 
 /// Gives a file that can't be moved its name back, never over a newer one,
 /// and notes why.
 fn keep(file: &Planned, aside: &Path, why: String, out: &mut Outcome) -> bool {
-    let back = match std::fs::hard_link(aside, &file.old) {
+    match std::fs::hard_link(aside, &file.old) {
         Ok(()) => {
             let _ = std::fs::remove_file(aside);
-            true
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+        // It stays aside; the next start takes it from there.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         // No links on this file system.
-        Err(_) => !file.old.exists() && std::fs::rename(aside, &file.old).is_ok(),
-    };
-    out.failed.push((if back { file.old.clone() } else { aside.to_path_buf() }, why));
+        Err(_) if !file.old.exists() => {
+            let _ = std::fs::rename(aside, &file.old);
+        }
+        Err(_) => {}
+    }
+    out.failed.push((file.named.clone(), why));
     false
 }
 
@@ -187,16 +192,17 @@ fn destination(old: PathBuf, cx: &App) -> Planned {
     let root = crate::scripts::jnana_root(cx);
     let Ok(id) = Uuid::parse_str(&stem) else {
         // Kept from a deleted connection: "shop scratch.sql" keeps its name.
-        return Planned { old, folder: root, stem, owned: false };
+        let named = format!("“{stem}”");
+        return Planned { old, folder: root, stem, owned: false, named };
     };
     let profiles = ProfileStore::global(cx).read(cx);
     // A copy merged away went into another connection.
     let id = profiles.resolve(id);
-    let (folder, owned) = match profiles.profile(id) {
-        Some(_) => (crate::scripts::jnana_folder(id, cx), true),
-        None => (root, false),
+    let (folder, owned, named) = match profiles.profile(id) {
+        Some(p) => (crate::scripts::jnana_folder(id, cx), true, format!("The scratch text of {}", p.display_name())),
+        None => (root, false, "The scratch text of a connection no longer here".to_string()),
     };
-    Planned { old, folder, stem: "scratch".into(), owned }
+    Planned { old, folder, stem: "scratch".into(), owned, named }
 }
 
 /// `<folder>/<stem>.sql`, or `<stem> 2.sql` and on. A file that already holds

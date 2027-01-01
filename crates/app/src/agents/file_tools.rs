@@ -129,15 +129,35 @@ fn scratch_asked(named: &str, cx: &gpui_kit::App) -> Option<AgentError> {
     };
     let profiles = jnana_connections::ProfileStore::global(cx).read(cx);
     let mut scripts: Vec<(String, String)> = Vec::new();
+    // Of connections no longer here: in the Jnana folder itself.
+    let mut gone: Option<std::path::PathBuf> = None;
     for (old, new) in crate::scratch_move::moved(&old_dir) {
-        let Some(id) = old.file_stem().and_then(|s| s.to_str()).and_then(|s| Uuid::parse_str(s).ok()) else { continue };
-        let Some(connection) = profiles.profile(profiles.resolve(id)).map(|p| p.display_name()) else { continue };
+        let stem = old.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = Uuid::parse_str(&stem).ok();
+        let Some(connection) = id.and_then(|id| profiles.profile(profiles.resolve(id))).map(|p| p.display_name()) else {
+            // A deleted connection's file kept its name ("Doomed scratch").
+            let asked = if old_file { old == path } else { id.is_none() && lower == stem.to_lowercase() };
+            if asked && new.is_file() {
+                gone = Some(new);
+            }
+            continue;
+        };
         let asked = if old_file { old == path } else { lower == "scratch" || lower == format!("{} scratch", connection.to_lowercase()) };
         let Some(file) = new.file_name().and_then(|n| n.to_str()).filter(|_| asked && new.is_file()) else { continue };
         let script = (connection, file.to_string());
         if !scripts.contains(&script) {
             scripts.push(script);
         }
+    }
+    if let Some(new) = gone {
+        let file = new.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Some(err(
+            Code::NoFile,
+            format!(
+                "Jnana has no scratch tab any more. That connection is gone; its text is now in \"{file}\" in the Jnana folder ({}). No connection's files include it: the user can open it with File › Open.",
+                crate::scripts::display_path(&new)
+            ),
+        ));
     }
     let became = match scripts.as_slice() {
         [] => "Call open_file with no path for a new untitled tab.".to_string(),

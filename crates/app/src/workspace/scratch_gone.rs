@@ -19,7 +19,6 @@ use crate::scratch_move::{self, Outcome};
 use crate::scripts;
 
 struct MovedToast;
-struct NotMovedToast;
 struct StillMovingToast;
 
 /// How long a move may take before the person is told it is still going.
@@ -51,27 +50,59 @@ impl Workspace {
 
     fn scratch_moved(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
         self.scratch_moving -= 1;
-        if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
-            for new in outcome.moved.iter().chain(&outcome.unowned) {
-                scripts.update(cx, |s, cx| s.use_folder(new, cx));
-            }
+        // The Scripts panel lists the new files at once.
+        for new in outcome.moved.iter().chain(&outcome.unowned) {
+            jnana_scripts::note_written(new, cx);
         }
-        // One by one: a session saved in between still names the rest.
-        while self.scratch_moving == 0 && !self.scratch_waiting.is_empty() {
-            let (tab, old) = self.scratch_waiting.remove(0);
-            self.fill_waiting(tab, &old, window, cx);
+        if self.scratch_moving == 0 {
+            self.read_waiting(window, cx);
         }
         let moved = moved_words(&outcome);
         let failed = failed_words(&outcome);
         let said: Vec<String> = moved.iter().chain(failed.iter()).cloned().collect();
-        if let Some(words) = moved {
-            window.push_notification(toast::<MovedToast>("The scratch tab is gone", words, NotificationType::Info), cx);
-        }
-        if let Some(words) = failed {
-            window.push_notification(toast::<NotMovedToast>("A scratch file couldn’t be moved", words, NotificationType::Warning), cx);
+        // One notice for both, so neither covers the other.
+        let (title, kind) = match (&moved, &failed) {
+            (_, None) => ("The scratch tab is gone", NotificationType::Info),
+            (None, Some(_)) => ("A scratch file couldn’t be moved", NotificationType::Warning),
+            (Some(_), Some(_)) => ("The scratch tab is gone; one file couldn’t be moved", NotificationType::Warning),
+        };
+        if !said.is_empty() {
+            window.push_notification(toast::<MovedToast>(title, said.join(" "), kind), cx);
         }
         cx.notify();
         said
+    }
+
+    /// Reads the waiting tabs' scripts away from the window's thread (their
+    /// folder may be slow), then fills each.
+    fn read_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let waiting: Vec<PathBuf> = self.scratch_waiting.iter().map(|(_, old)| old.clone()).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let reading = cx.background_spawn(async move {
+            waiting
+                .into_iter()
+                .map(|old| {
+                    let new = scratch_move::now(&old);
+                    let read = new.is_file().then(|| jnana_scripts::read_script(&new));
+                    (old, new, read)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // One by one: a session saved in between still names the rest.
+                for (old, new, read) in read {
+                    if let Some(at) = this.scratch_waiting.iter().position(|(_, waiting)| *waiting == old) {
+                        let (tab, _) = this.scratch_waiting.remove(at);
+                        this.fill_waiting(tab, &new, read, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// A tab for a session's old file `old`, held until the move is done.
@@ -87,15 +118,15 @@ impl Workspace {
         tab.read(cx).sql(cx).is_empty().then(|| old.clone())
     }
 
-    /// Puts the script `old` became where its waiting tab stands, moving
+    /// Puts the script at `new` (`read`: its text, `None` when there is no
+    /// file) where the waiting tab `tab` stands, moving
     /// neither the front tab, the current connection nor the keyboard (unless
     /// the tab it was in goes). What was typed in the waiting tab meanwhile
     /// stays there, and the script opens beside it, as it does beside a tab
     /// an agent holds.
-    fn fill_waiting(&mut self, tab: Entity<QueryTab>, old: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn fill_waiting(&mut self, tab: Entity<QueryTab>, new: &Path, read: Option<std::io::Result<String>>, window: &mut Window, cx: &mut Context<Self>) {
         // Closed while it waited.
         let Some((id, _)) = self.conns.locate(&tab) else { return };
-        let new = scratch_move::now(old);
         let blank = tab.read(cx).file_path().is_none() && tab.read(cx).sql(cx).is_empty();
         let active = self.conns.active_id();
         let was_shown = self.active_tab() == Some(&tab);
@@ -105,8 +136,8 @@ impl Workspace {
         let nobody = window.focused(cx).is_none();
         let Some((front, other)) = self.conns.get(id).map(|c| (c.front_query().cloned(), c.other_front)) else { return };
         let Some(at) = self.bar_tabs(id).iter().position(|t| t.entity_id() == tab.entity_id()) else { return };
-        let file = new.is_file().then(|| {
-            let file = scripts::open_file_tab(&new, id, window, cx);
+        let file = read.map(|read| {
+            let file = scripts::open_read_tab(new, read, id, window, cx);
             let held = self.held.contains(&id);
             file.update(cx, |q, cx| {
                 q.set_held(held, cx);
@@ -168,6 +199,6 @@ fn moved_words(outcome: &Outcome) -> Option<String> {
 }
 
 fn failed_words(outcome: &Outcome) -> Option<String> {
-    let said: Vec<String> = outcome.failed.iter().map(|(path, why)| format!("{} is kept as it was: {why}.", scripts::display_path(path))).collect();
+    let said: Vec<String> = outcome.failed.iter().map(|(what, why)| format!("{what} is kept as it was: {why}.")).collect();
     (!said.is_empty()).then(|| format!("{} Jnana tries again at the next start.", said.join(" ")))
 }

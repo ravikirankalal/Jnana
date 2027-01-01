@@ -109,6 +109,15 @@ pub fn open_file_tab(path: &Path, connection: Uuid, window: &mut Window, cx: &mu
     cx.new(|cx| QueryTab::open_file(path, connection, window, cx))
 }
 
+/// [`open_file_tab`] with the file already read.
+pub(crate) fn open_read_tab(path: &Path, read: std::io::Result<String>, connection: Uuid, window: &mut Window, cx: &mut App) -> Entity<QueryTab> {
+    let path = path.to_path_buf();
+    if let Some(scripts) = Scripts::try_global(cx) {
+        scripts.update(cx, |s, cx| s.use_folder(&path, cx));
+    }
+    cx.new(|cx| QueryTab::open_read(path, read, connection, window, cx))
+}
+
 /// The file the tab shows, if it has one.
 pub fn tab_file(tab: &Entity<QueryTab>, cx: &App) -> Option<PathBuf> {
     tab.read(cx).file_path().map(Path::to_path_buf)
