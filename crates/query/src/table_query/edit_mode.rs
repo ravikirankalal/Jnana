@@ -313,7 +313,7 @@ impl ResultsControls {
             } else if t.delegate().is_typing() {
                 // A column half out of view comes in whole, so the open cell
                 // and what is typed into it are inside the grid.
-                t.scroll_to_col(col, cx);
+                ResultsGrid::show_column(t, col, cx);
             }
             cx.notify();
         });

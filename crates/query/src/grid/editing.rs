@@ -270,7 +270,7 @@ impl ResultsGrid {
         }
         table.set_selected_cell(row, col, cx);
         table.scroll_to_row(row, cx);
-        table.scroll_to_col(col, cx);
+        Self::show_column(table, col, cx);
         if long {
             table.focus_handle(cx).focus(window, cx);
         }
@@ -354,7 +354,7 @@ impl ResultsGrid {
     }
 
     /// [`Self::current_value`], not copied.
-    fn current_ref(&self, row: usize, col: usize) -> Option<&str> {
+    pub(super) fn current_ref(&self, row: usize, col: usize) -> Option<&str> {
         match self.mark(row, col).and_then(|m| m.typed.as_ref()) {
             Some(typed) => typed.as_deref(),
             None => self.cell(row, col),

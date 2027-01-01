@@ -192,7 +192,7 @@ impl ResultsControls {
                 let col = column.and_then(|c| delegate.table_col(c)).unwrap_or(delegate.lead());
                 t.set_selected_cell(view, col, cx);
                 t.scroll_to_row(view, cx);
-                t.scroll_to_col(col, cx);
+                ResultsGrid::show_column(t, col, cx);
                 t.focus_handle(cx).focus(window, cx);
                 cx.notify();
             });

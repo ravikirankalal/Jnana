@@ -5,6 +5,9 @@
 //! Not here: typing into a cell itself (`long_cell_tests`, `edit_tests`), the
 //! panel's and the value's look (`jnana_ui::system`).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::table::TableState;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
@@ -147,6 +150,17 @@ fn escape_in_the_panel_takes_the_typing_back_and_another_cell_keeps_it(cx: &mut 
 /// edited), its rows "1, `note`" and "2, two". Table columns after the row
 /// numbers (and the ticks): id, note.
 fn table_tab(cx: &mut TestAppContext, note: String, read_only: bool) -> (Entity<QueryTab>, Entity<ResultsControls>, VisualTestContext) {
+    table_tab_moving(cx, note, read_only, Default::default())
+}
+
+/// [`table_tab`]; once `moved` is set, a run of the table query finds "2,
+/// two" under the key 7.
+fn table_tab_moving(
+    cx: &mut TestAppContext,
+    note: String,
+    read_only: bool,
+    moved: Rc<Cell<bool>>,
+) -> (Entity<QueryTab>, Entity<ResultsControls>, VisualTestContext) {
     setup(cx);
     let mut profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
     profile.read_only = read_only;
@@ -158,7 +172,8 @@ fn table_tab(cx: &mut TestAppContext, note: String, read_only: bool) -> (Entity<
                 cx.new(|cx| {
                     let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
                     tab.simulate(std::rc::Rc::new(move |script: &str, _, _| {
-                        let data: &[&[Option<&str>]] = &[&[Some("1"), Some(note.as_str())], &[Some("2"), Some("two")]];
+                        let second = if moved.get() { "7" } else { "2" };
+                        let data: &[&[Option<&str>]] = &[&[Some("1"), Some(note.as_str())], &[Some(second), Some("two")]];
                         Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("note", "text")], data, false)))
                     }));
                     tab
@@ -274,6 +289,61 @@ fn a_read_only_table_says_so_under_the_value(cx: &mut TestAppContext) {
         window.find("whole-value-value-note").label().unwrap_or_default().to_string()
     });
     assert!(note.contains("read-only"), "{note}");
+}
+
+/// The row chosen is gone from the new result (its key is another now): the
+/// panel stays and no other row is taken for it.
+#[gpui_kit::test]
+fn a_rerun_without_the_row_chooses_nothing(cx: &mut TestAppContext) {
+    let moved = Rc::new(Cell::new(false));
+    let (tab, _controls, mut vcx) = table_tab_moving(cx, "n".repeat(100), false, moved.clone());
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 1, 3);
+    key(&mut vcx, "shift-enter");
+    assert_eq!(context(&mut vcx).as_deref(), Some("text · 3 characters"));
+    moved.set(true);
+    run_again(&tab, &mut vcx);
+    let table = grid(&tab, &mut vcx);
+    assert_eq!(table.read_with(&vcx, |t, _| t.selected_cell()), None);
+    assert!(table.read_with(&vcx, |t, _| t.delegate().whole_open()), "still open");
+    assert_eq!(read(&table, &mut vcx), "");
+}
+
+#[gpui_kit::test]
+fn all_of_a_cut_value_selected_and_copied_is_the_whole_value(cx: &mut TestAppContext) {
+    let long = format!("{}END", "a".repeat(262_144));
+    let (tab, _controls, mut vcx) = table_tab(cx, long.clone(), true);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 2);
+    key(&mut vcx, "shift-enter");
+    assert!(!read(&table, &mut vcx).ends_with("END"), "only its start is shown");
+    // ↵ puts the keyboard into the value.
+    key(&mut vcx, "enter");
+    let secondary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    key(&mut vcx, &format!("{secondary}-a"));
+    key(&mut vcx, &format!("{secondary}-c"));
+    let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied, Some(long));
+}
+
+/// A double click on a pinned column leaves the others scrolled where they
+/// are.
+#[gpui_kit::test]
+fn a_double_click_on_a_pinned_column_keeps_the_others_in_place(cx: &mut TestAppContext) {
+    let (table, controls, mut vcx) = editing(cx);
+    draw(&mut vcx);
+    // `qty`, the third column of the result.
+    table.update(&mut vcx, |t, cx| ResultsGrid::change_pins(t, cx, |g| g.toggle_pin(2)));
+    draw(&mut vcx);
+    table.update(&mut vcx, |t, cx| t.scroll_to_col(5, cx));
+    draw(&mut vcx);
+    let offset = |vcx: &mut VisualTestContext| table.read_with(vcx, |t, _| t.horizontal_scroll_handle.offset().x);
+    let before = offset(&mut vcx);
+    assert!(before < px(0.), "scrolled: {before:?}");
+    // Pinned, it is the first after the row numbers and ticks.
+    open(&controls, &mut vcx, 2, 2);
+    assert!(table.read_with(&vcx, |t, _| t.delegate().is_typing()));
+    assert_eq!(offset(&mut vcx), before);
 }
 
 /// A value typed in the panel doesn't close when its row scrolls away.

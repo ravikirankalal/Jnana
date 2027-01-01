@@ -172,17 +172,21 @@ impl ResultsGrid {
             .and_then(|c| grid.table_col(c))
             .or_else(|| table.selected_cell().map(|(_, c)| c).filter(|c| *c >= lead))
             .unwrap_or(lead);
-        // A pinned column is in view already; asking the table for it would
-        // scroll the others back to the first.
-        let pinned = grid.data_col(col).is_some_and(|c| grid.is_pinned(c));
         table.set_selected_cell(view, col, cx);
         // Leaves a row that is wholly in view where it is.
         table.vertical_scroll_handle.scroll_to_item(view, ScrollStrategy::Center);
-        if !pinned {
-            table.scroll_to_col(col, cx);
-        }
+        Self::show_column(table, col, cx);
         table.focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    /// Brings table column `col` into view. A pinned one is in view already:
+    /// asking the table for it would scroll the others back to the first.
+    pub(crate) fn show_column(table: &mut TableState<Self>, col: usize, cx: &mut Context<TableState<Self>>) {
+        let grid = table.delegate();
+        if !grid.data_col(col).is_some_and(|c| grid.is_pinned(c)) {
+            table.scroll_to_col(col, cx);
+        }
     }
 
     /// Moves the keyboard here from `from` when this grid is next drawn, if

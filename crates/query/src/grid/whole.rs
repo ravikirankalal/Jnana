@@ -36,6 +36,8 @@ pub(super) struct Whole {
 struct Wanted {
     key: Vec<(String, Option<Box<str>>)>,
     column: String,
+    /// Data rows already looked at, as they arrive.
+    looked: usize,
 }
 
 /// What an open panel takes from the grid its rows were in to the next one.
@@ -294,13 +296,14 @@ impl ResultsGrid {
         let want = grid.whole_cell(table).and_then(|(row, col)| {
             let key = keys
                 .iter()
-                .map(|name| Some((name.clone(), grid.cell(row, grid.column_index(name)?).map(Into::into))))
+                // The key as it is changed now: two rows may have swapped.
+                .map(|name| Some((name.clone(), grid.current_ref(row, grid.column_index(name)?).map(Into::into))))
                 .collect::<Option<Vec<_>>>()
                 .filter(|key| !key.is_empty())?;
-            Some(Wanted { key, column: grid.columns.get(col)?.name.clone() })
+            Some(Wanted { key, column: grid.columns.get(col)?.name.clone(), looked: 0 })
         });
         // One not yet found goes on to the next grid.
-        let want = want.or_else(|| whole.want.as_ref().map(|w| Wanted { key: w.key.clone(), column: w.column.clone() }));
+        let want = want.or_else(|| whole.want.as_ref().map(|w| Wanted { key: w.key.clone(), column: w.column.clone(), looked: 0 }));
         Some(Handover { wrap: whole.wrap, want })
     }
 
@@ -319,23 +322,37 @@ impl ResultsGrid {
         let grid = table.delegate();
         let Some(want) = grid.whole.as_ref().and_then(|w| w.want.as_ref()) else { return };
         let chosen = table.selected_cell().is_some();
+        // Only the rows that came since the last look.
+        let rows = grid.cells.len() / grid.columns.len().max(1);
+        let mut looked = want.looked.min(rows);
         let found = (!chosen).then(|| {
             let col = grid.table_col(grid.column_index(&want.column)?)?;
             let keys = want.key.iter().map(|(name, value)| Some((grid.column_index(name)?, value.as_deref()))).collect::<Option<Vec<_>>>()?;
-            let row = (0..grid.row_count())
-                .find(|&row| grid.data_row(row).is_some_and(|r| keys.iter().all(|&(c, value)| grid.cell(r, c) == value)))?;
-            Some((row, col))
+            while looked < rows {
+                let row = looked;
+                looked += 1;
+                if keys.iter().all(|&(c, value)| grid.current_ref(row, c) == value)
+                    && let Some(shown) = grid.view_row(row)
+                {
+                    return Some((shown, col));
+                }
+            }
+            None
         });
         let found = found.flatten();
         // With every row here and none of them it, there is nothing to wait for.
         let over = chosen || found.is_some() || (grid.fetch != Fetch::Arriving && grid.row_count() > 0);
-        if over && let Some(whole) = table.delegate_mut().whole.as_mut() {
-            whole.want = None;
+        if let Some(whole) = table.delegate_mut().whole.as_mut() {
+            if over {
+                whole.want = None;
+            } else if let Some(want) = whole.want.as_mut() {
+                want.looked = looked;
+            }
         }
         if let Some((row, col)) = found {
             table.set_selected_cell(row, col, cx);
             table.scroll_to_row(row, cx);
-            table.scroll_to_col(col, cx);
+            Self::show_column(table, col, cx);
         }
     }
 
