@@ -984,15 +984,17 @@ fn the_agents_name_never_covers_the_others_that_need_you(cx: &mut TestAppContext
     cx.run_until_parked();
 
     let mut whole = Vec::new();
-    for width in [340., 260., 230., 188.] {
+    for width in [340., 280., 260., 230., 188.] {
         cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(width))));
         cx.run_until_parked();
         ui.look(cx, |w, _| {
             let header = w.find("connection-header").bounds();
             let others = w.find("connection-header-others").bounds();
+            assert_eq!(header.size.height, jnana_ui::BAR_HEIGHT * 2., "as high as two lines of a tab");
             assert!(others.right() <= header.right() && others.left() >= header.left(), "{width}: {others:?} in {header:?}");
             if let Some(agent) = w.try_find("connection-header-agent") {
                 let agent = agent.bounds();
+                assert!(agent.size.width >= gpui_kit::px(60.), "{width}: its dot is never alone: {agent:?}");
                 assert!(agent.right() <= others.left() || agent.bottom() <= others.top(), "{width}: {agent:?} over {others:?}");
             }
             if width > 220. {

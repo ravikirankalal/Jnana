@@ -576,6 +576,8 @@ impl Workspace {
             .aria_label(group_label)
             .flex_none()
             .w_full()
+            // As high as two lines of a tab, so that the lines under both meet.
+            .min_h(jnana_ui::BAR_HEIGHT * 2.)
             .items_center()
             .px(rems(0.5))
             .pt(rems(0.375))
@@ -862,8 +864,9 @@ impl Workspace {
                 .test_support()
                 .aria_label(SharedString::from(format!("{agent} holds this connection")))
                 // Short of room its name is cut, never drawn over what
-                // stands beside it.
-                .min_w_0()
+                // stands beside it, and never down to its dot alone: the
+                // words before it give way first.
+                .map(|d| if narrow { d.flex_none() } else { d.min_w(rems(4.5)) })
                 .overflow_hidden()
                 .items_center()
                 .gap(rems(0.25))
@@ -905,7 +908,7 @@ impl Workspace {
             // line before its words are broken.
             .when(whole, |d| d.flex_wrap())
             // The left gives way; "1 other needs you" beside it stays whole.
-            .child(h_flex().min_w_0().overflow_hidden().map(|d| if whole { d.flex_auto() } else { d.flex_1() }).items_center().child(div().min_w_0().child(first)).children(agent_part))
+            .child(h_flex().min_w_0().overflow_hidden().map(|d| if whole { d.flex_auto() } else { d.flex_1() }).items_center().child(div().min_w_0().overflow_hidden().child(first)).children(agent_part))
             .children(release)
             .children(others_button)
             .into_any_element()

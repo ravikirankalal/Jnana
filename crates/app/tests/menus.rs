@@ -50,7 +50,7 @@ const WITHOUT_A_CONNECTION: &[&str] = &[
     "About Jnana", "Check for Updates\u{2026}", "Preferences\u{2026}", "Hide Jnana", "Hide Others", "Show All", "Quit Jnana",
     "New Connection\u{2026}", "Close Window",
     "Undo", "Redo", "Cut", "Copy", "Paste", "Select All",
-    "Command Palette\u{2026}", "Queries", "Toggle Sidebar", "Connections", "Database", "Scripts",
+    "Command Palette\u{2026}", "Queries", "Toggle Sidebar", "Connections", "Database", "Scripts", "Agent Activity",
     "System", "Light", "Dark", "Enter Full Screen",
     "Minimize", "Zoom", "Switch Connection\u{2026}",
     "Keyboard Shortcuts", "Release Notes", "Report a Problem\u{2026}",
