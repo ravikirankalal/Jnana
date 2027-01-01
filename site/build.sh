@@ -103,6 +103,8 @@ GREEN=brand/icons/variants/green
 cp brand/web/apple-touch-icon.png "$OUT/brand/"
 cp "$GREEN/jnana.svg" "$OUT/brand/icon.svg"
 for size in 32 256 512; do cp "$GREEN/png/jnana-$size.png" "$OUT/brand/icon-$size.png"; done
+# What a shared link shows: the dark one holds on a light page and a dark one.
+cp brand/applications/social-preview-dark.png "$OUT/brand/social-preview.png"
 
 # The app's own fonts, cut to the letters a page needs, with their licences.
 cp site/fonts/*.woff2 "$OUT/fonts/"

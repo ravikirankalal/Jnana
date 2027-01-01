@@ -227,7 +227,7 @@ a{{color:var(--lit)}}
 {pair('<img src="applications/readme-header-light.png" alt="Jnana README header, light">', '<img src="applications/readme-header-dark.png" alt="Jnana README header, dark">')}
 <pre>&lt;picture&gt;
   &lt;source media="(prefers-color-scheme: dark)" srcset="brand/applications/readme-header-dark.png"&gt;
-  &lt;img alt="Jnana: a fast, native SQL client that shows you everything it does." src="brand/applications/readme-header-light.png" width="100%"&gt;
+  &lt;img alt="Jnana: SQL client for you and your agents." src="brand/applications/readme-header-light.png" width="100%"&gt;
 &lt;/picture&gt;</pre>
 <h3>GitHub social preview, 1280 × 640</h3>
 {pair('<img src="applications/social-preview-light.png" alt="Social preview, light">', '<img src="applications/social-preview-dark.png" alt="Social preview, dark">')}
@@ -374,7 +374,7 @@ No hype words: blazing, seamless, magic, simply, just.
 ```html
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/applications/readme-header-dark.png">
-  <img alt="Jnana: a fast, native SQL client that shows you everything it does." src="brand/applications/readme-header-light.png" width="100%">
+  <img alt="Jnana: SQL client for you and your agents." src="brand/applications/readme-header-light.png" width="100%">
 </picture>
 ```
 
