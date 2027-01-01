@@ -72,11 +72,16 @@ pub struct Line {
     /// drawn in place of that result's lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawn: Option<Box<Drawn>>,
+    /// The result row this line prints (0-based, in result order), as the
+    /// client printed it; `None` for other lines, and in blocks saved before
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
 }
 
 impl Line {
     pub fn new(kind: LineKind, text: impl Into<String>) -> Self {
-        Self { kind, text: text.into(), link: None, look: Look::Plain, spans: Vec::new(), shown_only: false, drawn: None }
+        Self { kind, text: text.into(), link: None, look: Look::Plain, spans: Vec::new(), shown_only: false, drawn: None, row: None }
     }
 
     pub fn out(text: impl Into<String>) -> Self {
@@ -1096,6 +1101,28 @@ impl Block {
     /// block shows no result table.
     pub fn data_rows(&self) -> Vec<usize> {
         Self::data_rows_in(&self.lines)
+    }
+
+    /// The lines of each of the first result's rows among `lines` (the
+    /// block's or those it shows), in row order: a value of several lines is
+    /// still one row. Lines that name no row (a block saved before they did)
+    /// count a row each, as [`Self::data_rows`] finds them.
+    pub fn row_lines_in<L: std::borrow::Borrow<Line>>(lines: &[L]) -> Vec<Vec<usize>> {
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        for (ix, l) in lines.iter().map(std::borrow::Borrow::borrow).enumerate() {
+            match l.row {
+                Some(r) if r == rows.len() => rows.push(vec![ix]),
+                Some(r) if r + 1 == rows.len() => rows[r].push(ix),
+                // The next result's rows.
+                Some(_) => break,
+                None if !rows.is_empty() && l.kind == LineKind::Muted => break,
+                None => {}
+            }
+        }
+        if rows.is_empty() {
+            return Self::data_rows_in(lines).into_iter().map(|ix| vec![ix]).collect();
+        }
+        rows
     }
 
     /// [`Self::data_rows`] of `lines`, the block's or those it shows.

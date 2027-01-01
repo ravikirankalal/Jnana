@@ -590,13 +590,9 @@ impl TerminalTab {
         // A limited result under the bar (phase 25): Raw shows its first ten
         // lines, then the "Show all" line stands for the rest.
         let more_hidden = self.rows_hidden(block);
-        // Expanded past the grid's limit: the printed stand-in stops at the
-        // same row, under the same "not shown" line.
-        let limit = if more_hidden.is_some() {
-            Some(result_grid::RESULT_ROWS)
-        } else {
-            self.rows_cut(block).map(|_| result_grid::SHOW_ALL_LIMIT)
-        };
+        // Behind "Show all", or expanded past the grid's limit: the result's
+        // own line says the rest, not "Show more".
+        let limited = more_hidden.is_some() || self.rows_cut(block).is_some();
         let tab = cx.weak_entity();
         // NULLs and the table's rules in the line-number grey (6).
         let faint = |_: Faint| HighlightStyle { color: Some(rule_color(theme)), ..Default::default() };
@@ -610,14 +606,14 @@ impl TerminalTab {
         let has_bar = self.result_bar_shown(block, cx);
         let mounted = self.grids.get(&block.id).filter(|_| has_bar && block.show_as == block::ShowAs::Grid);
         // The lines as drawn (a long value cut), and only those in sight.
-        let printed = block.shown_lines(if mounted.is_some() { 0 } else { limit.map_or(block.shown, |l| l.min(block.shown)) });
-        // Behind "Show more": none where the result's own line says the rest.
-        let hidden = if limit.is_some() { 0 } else { printed.total.saturating_sub(printed.lines.len()) };
+        let printed = block.shown_lines(if mounted.is_some() { 0 } else { self.printed_limit(block) });
+        // Behind "Show more".
+        let hidden = if limited { 0 } else { printed.total.saturating_sub(printed.lines.len()) };
         let marked: std::collections::HashSet<usize> = if block.highlight.is_empty() {
             Default::default()
         } else {
-            let rows = block::Block::data_rows_in(&printed.lines);
-            block.highlight.iter().filter_map(|r| rows.get(*r).copied()).collect()
+            let rows = block::Block::row_lines_in(&printed.lines);
+            block.highlight.iter().filter_map(|r| rows.get(*r)).flatten().copied().collect()
         };
         let lap_began = lap_start();
         let widest = block.widest(&printed.lines);

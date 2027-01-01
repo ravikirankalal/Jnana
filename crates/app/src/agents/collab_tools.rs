@@ -848,8 +848,14 @@ fn annotate(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Re
     };
     let (rows, note) = rows_and_note(args)?;
     let by = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "Agent".into());
-    cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, &by, cx))).map_err(tab_refusal)?;
-    Ok(json!({ "ok": true }))
+    let unlit = cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, &by, cx))).map_err(tab_refusal)?;
+    let mut out = json!({ "ok": true });
+    // Kept, but not in the user's sight: the answer says so.
+    if let Some((rows, why)) = unlit {
+        out["not_shown"] = json!(rows);
+        out["why_not_shown"] = json!(why);
+    }
+    Ok(out)
 }
 
 /// `annotate`'s rows to highlight and note: one of them at least.
@@ -945,7 +951,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "annotate",
-            "description": "Highlights rows of a block's result and/or adds your note under it, for the user to read: your runs or the user's, in your terminals or the user's (pass terminal). rows are 0-based in result order.",
+            "description": "Highlights rows of a block's result and/or adds your note under it, for the user to read: your runs or the user's, in your terminals or the user's (pass terminal). rows are 0-based in result order. Highlighted rows the user can't see lit now are listed as not_shown, with why.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

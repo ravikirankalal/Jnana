@@ -148,7 +148,7 @@ fn a_transaction_s_blocks_keep_how_it_ended() {
 #[test]
 fn data_rows_skip_headings_rules_and_footer() {
     let mut b = Block::new(1, "shop=>".into(), "SELECT".into());
-    let out = |t: &str| Line { kind: LineKind::Out, text: t.into(), link: None, look: Look::Plain, spans: vec![], shown_only: false, drawn: None };
+    let out = |t: &str| Line { kind: LineKind::Out, text: t.into(), link: None, look: Look::Plain, spans: vec![], shown_only: false, drawn: None, row: None };
     b.lines = vec![out(" a | b"), Line { look: Look::HeaderRule, ..out("---+---") }, out(" 1 | x"), out(" 2 | y"), out("(2 rows)")].into();
     assert_eq!(b.data_rows(), vec![2, 3]);
     let border = |t: &str| Line { look: Look::Border, ..out(t) };

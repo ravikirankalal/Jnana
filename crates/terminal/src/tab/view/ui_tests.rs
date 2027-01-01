@@ -1010,6 +1010,29 @@ fn a_sqlplus_value_that_starts_with_a_bar_hides_no_row(cx: &mut TestAppContext) 
     }
 }
 
+/// An agent's row numbers are the result's rows, whatever lines they print
+/// on, and a row nothing on screen lights is told as not shown.
+#[gpui_kit::test]
+fn an_agents_rows_are_the_results_rows_and_unseen_ones_are_told(cx: &mut TestAppContext) {
+    let (_, tab) = open_tab(cx);
+    let mut rows: Vec<[String; 2]> = vec![["0".into(), "one\ntwo\nthree".into()]];
+    rows.extend((1..=20).map(|i| [i.to_string(), format!("v{i}")]));
+    let id = push_table(cx, &tab, jnana_db::Engine::Postgres, ["id", "v"], &rows);
+    let lit = |cx: &mut TestAppContext, row: usize| -> Vec<String> {
+        tab.read_with(cx, |t, _| {
+            let shown = t.blocks[0].shown_lines(usize::MAX);
+            let rows = Block::row_lines_in(&shown.lines);
+            rows[row].iter().map(|&l| shown.lines[l].text.clone()).collect()
+        })
+    };
+    assert_eq!(lit(cx, 0).len(), 3, "a value of three lines is one row");
+    assert!(lit(cx, 1)[0].contains("v1"), "{:?}", lit(cx, 1));
+    let unlit = |cx: &mut TestAppContext, rows: Vec<usize>| tab.update(cx, |t, cx| t.annotate(id, Some(rows), None, "Bot", cx)).expect("rows of the result");
+    assert_eq!(unlit(cx, vec![1]), None, "on screen");
+    assert_eq!(unlit(cx, vec![1, 15]).map(|(rows, _)| rows), Some(vec![15]), "behind Show all");
+    assert!(tab.update(cx, |t, cx| t.annotate(id, Some(vec![21]), None, "Bot", cx)).is_err(), "21 rows: 0 to 20");
+}
+
 /// Wide letters beside a long value are drawn once, in their place.
 #[gpui_kit::test]
 fn wide_letters_beside_a_long_value_are_drawn_once(cx: &mut TestAppContext) {

@@ -401,10 +401,10 @@ impl TerminalTab {
             lines.extend(block_lines(formatted, failed));
             // A value too long to draw: the client prints the result once
             // more with it cut, for the block to draw in place of these.
-            if let Some((short, cut)) = self.console.format_drawn(r, expanded) {
+            if let Some((short, first_cut)) = self.console.format_drawn(r, expanded) {
                 let whole = lines.len() - first;
                 if let Some(line) = lines.get_mut(first) {
-                    line.drawn = Some(Box::new(block::Drawn { whole, lines: block_lines(short, failed), cut }));
+                    line.drawn = Some(Box::new(block::Drawn { whole, lines: block_lines(short, failed), first_cut }));
                 }
             }
             if failed {

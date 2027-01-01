@@ -54,6 +54,35 @@ impl TerminalTab {
         REVEAL.hidden(rows, self.expanded_blocks.contains(&block.id)).filter(|_| shows_rows && !block.is_running())
     }
 
+    /// How many of its printed lines a block shows: its page, ten behind
+    /// "Show all", or up to where the grid stops.
+    pub(in crate::tab) fn printed_limit(&self, block: &Block) -> usize {
+        let most = if self.rows_hidden(block).is_some() {
+            RESULT_ROWS
+        } else if self.rows_cut(block).is_some() {
+            SHOW_ALL_LIMIT
+        } else {
+            usize::MAX
+        };
+        block.shown.min(most)
+    }
+
+    /// The highlighted rows nothing on screen lights now, and why: the agent
+    /// is told, never that the user sees what they don't.
+    pub(in crate::tab) fn unlit_rows(&self, block: &Block, cx: &App) -> Option<(Vec<usize>, &'static str)> {
+        let all = |why: &'static str| Some((block.highlight.clone(), why)).filter(|(rows, _)| !rows.is_empty());
+        match block.show_as {
+            ShowAs::Table => {}
+            ShowAs::Grid if !cx.has_global::<ResultGridFactory>() => {}
+            ShowAs::Grid => return all("the result shows as a grid, which draws no highlight; they light when it shows as the client's print (show_as \"table\")"),
+            _ => return all("the result shows in another form, which draws no highlight; they light when it shows as the client's print (show_as \"table\")"),
+        }
+        let shown = block.shown_lines(self.printed_limit(block));
+        let lit = Block::row_lines_in(&shown.lines).len();
+        let rows: Vec<usize> = block.highlight.iter().copied().filter(|r| *r >= lit).collect();
+        (!rows.is_empty()).then_some((rows, "the block shows only its first lines; these light when the user opens the rest (Show all, Show more)"))
+    }
+
     /// What the "Show all" line says (its text, then its accessible label).
     /// The grid draws at most [`SHOW_ALL_LIMIT`] rows, so a Grid result of
     /// more says exactly that and names the rows it will not draw; every

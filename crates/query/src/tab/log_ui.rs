@@ -107,7 +107,7 @@ fn say_not_shown(told: Option<String>, window: &mut Window, cx: &mut App) {
 /// count these rows only.
 fn printed(result: &KeptResult, rows: usize, cx: &App) -> Vec<SharedString> {
     let engine = result.source.engine;
-    let cells = result.cells[..rows * result.columns.len()].iter().map(|v| v.as_deref().map(|v| drawn_value(v).into())).collect();
+    let cells = result.cells[..rows * result.columns.len()].iter().map(|v| v.as_deref().map(|v| drawn_value(v).0.into())).collect();
     let statement = StatementResult {
         sql: result.source.sql.clone(),
         outcome: Outcome::Rows(ResultSet { columns: result.columns.clone(), cells, truncated: false }),

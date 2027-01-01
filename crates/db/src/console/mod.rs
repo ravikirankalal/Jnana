@@ -729,25 +729,21 @@ impl Console {
     /// [`Self::format_lines`] as a block draws it, when a value of the rows
     /// is not drawn as it is: the client's own print of the values through
     /// [`drawn_value`], so widths, headings and rules are those of what is
-    /// drawn, and every row is there. `None` when every value is drawn whole.
-    /// The flag says a value was cut (a tab drawn as "→" alone is not).
-    pub fn format_drawn(&self, result: &StatementResult, expanded: bool) -> Option<(Vec<FormattedLine>, bool)> {
+    /// drawn, and every row is there.
+    /// With it, the first line that holds a cut value. The shape (`\x`, `\G`)
+    /// is the one the whole values get. `None` too when no value is cut, tabs
+    /// or not: a tab is swapped where its line is drawn.
+    pub fn format_drawn(&self, result: &StatementResult, expanded: bool) -> Option<(Vec<FormattedLine>, usize)> {
+        /// Marks a cut end until the lines are made, as wide as the "…" it
+        /// stands for and as many bytes, so no "…" of the value is taken
+        /// for one.
+        const CUT: char = '\u{E000}';
         let Outcome::Rows(rows) = &result.outcome else { return None };
-        if rows.cells.iter().flatten().all(|v| matches!(drawn_value(v), std::borrow::Cow::Borrowed(_))) {
+        if !rows.cells.iter().flatten().any(|v| lines::cut_value(v, CUT).1) {
             return None;
         }
-        let mut cut = false;
-        let cells = rows
-            .cells
-            .iter()
-            .map(|v| {
-                v.as_deref().map(|v| {
-                    let shown = drawn_value(v);
-                    cut |= shown.ends_with('…') && !v.ends_with('…');
-                    Box::from(shown.as_ref())
-                })
-            })
-            .collect();
+        let vertical = self.formatter().prints_vertical(rows, expanded);
+        let cells = rows.cells.iter().map(|v| v.as_deref().map(|v| Box::from(lines::cut_value(v, CUT).0.replace('\t', "→").as_str()))).collect();
         let short = StatementResult {
             sql: result.sql.clone(),
             outcome: Outcome::Rows(ResultSet { columns: rows.columns.clone(), cells, truncated: rows.truncated }),
@@ -758,7 +754,15 @@ impl Console {
             warnings: result.warnings,
             sent: result.sent.clone(),
         };
-        Some((self.format_lines(&short, expanded), cut))
+        let mut first = None;
+        let mut printed = self.format_lines(&short, vertical);
+        for (ix, line) in printed.iter_mut().enumerate() {
+            if line.text.contains(CUT) {
+                line.text = line.text.replace(CUT, "…");
+                first.get_or_insert(ix);
+            }
+        }
+        Some((printed, first.unwrap_or(0)))
     }
 
     /// The line a finished data load prints: psql `COPY 3`, mysql `Query
