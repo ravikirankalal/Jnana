@@ -217,11 +217,15 @@ impl QueryTab {
         let gutter = self.render_gutter(window, cx);
         let ghost = self.render_ghost(window, cx);
         let suggestion_list = self.render_suggestion_list(window, cx);
-        // Narrow, the note after a run takes a row under the code instead of
-        // floating over it.
-        let note = self.render_name_note(cx);
+        // Narrow, or with Find in the corner, the note after a run takes a row
+        // under the code instead of floating over it.
+        let finding = self.is_find_open(cx);
         let narrow = self.editor_narrow;
-        let (over, under) = if narrow { (None, note) } else { (note, None) };
+        let under_code = narrow || finding;
+        let note = self.render_name_note(under_code, cx);
+        let (over, under) = if under_code { (None, note) } else { (note, None) };
+        // Gone while Find stands in their corner.
+        let corner = if finding { Vec::new() } else { self.render_editor_tools(over, ghost.is_some(), window, cx) };
         let measured = cx.entity().downgrade();
         let editor = v_flex()
             .size_full()
@@ -252,9 +256,10 @@ impl QueryTab {
                 .children(self.render_agent_bars(cx))
                 // Grey text at the caret (phase 13).
                 .children(ghost)
+                // Format, Wrap and Find in the corner, the note after a run
+                // left of them.
+                .children(corner)
                 .children(suggestion_list)
-                // The note after a run floats over the editor's top right.
-                .children(over)
                 .on_prepaint(move |bounds, window, cx| {
                     let now = bounds.size.width < rems(names_ui::FLOATS_FROM).to_pixels(window.rem_size());
                     if now != narrow {
@@ -333,6 +338,13 @@ impl QueryTab {
             .on_action(cx.listener(|this, _: &jnana_ui::actions::FindInSql, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(Self::on_copy_results))
             .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
+            // ⇧↵ in a grid, the palette and the View menu.
+            .on_action(cx.listener(|this, _: &ShowWholeValue, window, cx| {
+                if let Some(table) = this.front_table() {
+                    table.update(cx, |t, cx| ResultsGrid::toggle_whole(t, window, cx));
+                }
+                cx.notify();
+            }))
             .size_full()
             .bg(theme.background)
             .map(|this| match (panel, dock) {

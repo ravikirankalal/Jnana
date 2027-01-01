@@ -26,7 +26,8 @@
 //! tabs over the lower one's sheets (`SheetTabs`); the head of a panel about
 //! one table, which chooses another (`ObjectHead`), and the field over a long
 //! list that it opens (`FindList`); and what stands in the title bar before
-//! its tabs, as wide as the left panel under it (`BarStart`).
+//! its tabs, as wide as the left panel under it (`BarStart`); and the commands
+//! in an editor's corner while the keyboard is in it (`EditorTools`).
 //!
 //! Not here: what a bar or panel shows (`rows/`, `agent/`), or a mark drawn
 //! on a control (`marks/`).
@@ -47,6 +48,7 @@ mod draft_split;
 mod draft_status;
 mod edge_jumps;
 mod edit_strip;
+mod editor_tools;
 mod find_list;
 mod folder_picker;
 mod hidden_tabs_chip;
@@ -82,6 +84,7 @@ pub use draft_split::{DraftShare, DraftSplit};
 pub use draft_status::DraftStatus;
 pub use edge_jumps::{Edge, EdgeJumps, EdgeTrack};
 pub use edit_strip::{CommitGuard, EditStrip, OpenLine};
+pub use editor_tools::EditorTools;
 pub use find_list::FindList;
 pub use folder_picker::{FolderPicker, FolderRow, open_folder_picker};
 pub use hidden_tabs_chip::{HiddenTabsChip, StripSide, hidden_tabs};

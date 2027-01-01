@@ -96,7 +96,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "table_query",
-            "description": "Filters, sorts and limits a table tab with its own table query (the user sees the filter pills change), runs it and returns the first rows (max_rows, default 50) as table_read does. Omitted parts stay as they are; filters [] clears the filters and keeps the sort. contains, not_contains, starts_with and ends_with ignore case. Uncommitted changes are kept: each follows its row by primary key, so row numbers may move, and one the query no longer returns stays uncommitted. With an edit's statement on its way it waits for that first. While the user is typing in a cell it waits for them to leave it. Throws tab_changed if the filter, sort or limit changed since you looked.",
+            "description": "Filters, sorts and limits a table tab with its own table query (the user sees the query and the Filter button's count change), runs it and returns the first rows (max_rows, default 50) as table_read does. Omitted parts stay as they are; filters [] clears the filters and keeps the sort. contains, not_contains, starts_with and ends_with ignore case. Uncommitted changes are kept: each follows its row by primary key, so row numbers may move, and one the query no longer returns stays uncommitted. With an edit's statement on its way it waits for that first. While the user is typing in a cell it waits for them to leave it. Throws tab_changed if the filter, sort or limit changed since you looked.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "filters": { "type": "array", "items": { "type": "object", "properties": {

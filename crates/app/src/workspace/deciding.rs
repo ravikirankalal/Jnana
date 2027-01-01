@@ -51,8 +51,6 @@ impl Workspace {
         // menu let a run through).
         let shell = if ws.switcher.is_some() {
             Some("the connection menu")
-        } else if ws.rail_header_open {
-            Some("the connection popover")
         } else if ws.release_confirm.is_some() {
             Some("the Release question")
         } else if ws.update_popover {

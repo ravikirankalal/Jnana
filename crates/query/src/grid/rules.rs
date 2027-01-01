@@ -7,6 +7,7 @@
 
 use jnana_db::Engine;
 
+use super::excerpt::excerpt;
 use super::*;
 
 /// The kind of value a column's type takes.
@@ -62,7 +63,7 @@ fn misfit(column: &str, rule: ColumnRule, value: Option<&str>) -> Option<String>
             (said || word == "1" || word == "0", "is true or false")
         }
     };
-    (!fits).then(|| format!("{column} {needs}: “{value}” won’t commit"))
+    (!fits).then(|| format!("{column} {needs}: “{}” won’t commit", excerpt(value)))
 }
 
 impl ResultsGrid {
@@ -70,6 +71,10 @@ impl ResultsGrid {
     pub(crate) fn set_rules(&mut self, rules: Vec<ColumnRule>) {
         if let Some(edit) = self.edit.as_mut() {
             edit.rules = rules;
+        }
+        // An open cell is judged again.
+        if let Some(editor) = self.editor.as_mut() {
+            editor.read.misfit = Default::default();
         }
     }
 

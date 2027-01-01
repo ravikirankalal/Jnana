@@ -11,9 +11,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
@@ -23,9 +22,9 @@ use jnana_db::ObjectKind;
 use jnana_ui::AppIcon;
 use jnana_ui::system::{
     Band, ColumnKey, ColumnRow, ColumnsHeading, EmptyState, ErrorNote, ExactText, FactList, FindList, IconButton, LeadsTo, ListRow, LoadingRow, MarkColumn, MetaLine,
-    ObjectHead, ObjectMark, StatusDot, Tone,
+    ObjectHead, ObjectMark, SheetTab, SheetTabs, StatusDot, Tone,
 };
-use jnana_ui::Accent;
+use jnana_ui::{Accent, PanelFilter};
 
 use super::data::{self, ARCHIVED, Group, LISTED, Listed, SCHEMAS, Table};
 
@@ -44,7 +43,7 @@ pub(super) enum Front {
 }
 
 impl Front {
-    fn table(self) -> &'static str {
+    pub(super) fn table(self) -> &'static str {
         match self {
             Self::Table(name) | Self::Query(name) => name,
         }
@@ -105,12 +104,13 @@ pub(super) struct Pane {
     /// Just copied: a column's name, or all of them ("").
     copied: Option<SharedString>,
     find: Entity<InputState>,
+    filter: Entity<PanelFilter>,
     choose: Entity<InputState>,
     choosing: bool,
     /// The lit table, by its place among the tables listed.
     lit: usize,
     scroll: UniformListScrollHandle,
-    _heard: [Subscription; 2],
+    _heard: [Subscription; 3],
 }
 
 /// A column line in sight, and whether it stands in the upper section.
@@ -132,7 +132,9 @@ impl Pane {
         let table = data::table(start.shown);
         let find = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder(&table)).default_value(start.find));
         let choose = cx.new(|cx| InputState::new(window, cx).placeholder("Find a table or view").default_value(start.choosing.unwrap_or_default()));
+        let filter = cx.new(|cx| PanelFilter::new(find.clone(), window, cx));
         let heard = [
+            cx.observe(&filter, |_, _, cx| cx.notify()),
             cx.subscribe(&find, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&choose, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -151,6 +153,7 @@ impl Pane {
             pins: start.pinned.iter().map(|name| SharedString::from(*name)).collect(),
             copied: None,
             find,
+            filter,
             choose,
             choosing: start.choosing.is_some(),
             lit: 0,
@@ -168,16 +171,17 @@ impl Pane {
         self.table = data::table(name);
         self.kept = name != self.start.front.table();
         self.start.read = Read::Shown;
-        self.start.place = Place::Columns;
+        // The place chosen stays; a view has no keys to stay on.
+        if self.table.kind == ObjectKind::View && self.start.place == Place::Keys {
+            self.start.place = Place::Columns;
+        }
         self.selected = None;
         self.pins.clear();
         self.copied = None;
         self.choosing = false;
         let placeholder = placeholder(&self.table);
-        self.find.update(cx, |find, cx| {
-            find.set_value("", window, cx);
-            find.set_placeholder(placeholder, window, cx);
-        });
+        self.filter.update(cx, |f, cx| f.clear(window, cx));
+        self.find.update(cx, |find, cx| find.set_placeholder(placeholder, window, cx));
         cx.notify();
     }
 
@@ -210,54 +214,47 @@ impl Pane {
     // --- the head -----------------------------------------------------------
 
     fn head(&self, cx: &mut Context<Self>) -> AnyElement {
-        let close = IconButton::new(self.part("close"), AppIcon::Close, "Close details").on_click(|_, _, _| {});
         if self.start.read == Read::Nothing {
             return Band::header(self.part("head"))
                 .child(Label::new("Details").id(self.part("title")).flex_1().text_sm().font_weight(FontWeight::SEMIBOLD))
-                .child(close)
                 .into_any_element();
         }
-        let own_tab = self.start.front == Front::Table(self.start.front.table()) && !self.kept;
-        let mut head = ObjectHead::new(self.part("head"), self.table.kind, self.table.name.clone(), cx.listener(|this, _, window, cx| {
+        let all = self.copied.as_ref().is_some_and(|name| name.is_empty());
+        let copy_all = IconButton::in_bar(self.part("copy-all"), if all { AppIcon::Copied } else { AppIcon::Copy }, if all { "Copied all names" } else { "Copy all column names" })
+            .tone(if all { Tone::Success } else { Tone::Normal })
+            .on_click(cx.listener(|this, _, _, cx| this.copy(None, cx)));
+        ObjectHead::new(self.part("head"), self.table.kind, self.table.name.clone(), cx.listener(|this, _, window, cx| {
             let open = !this.choosing;
             this.open_list(open, window, cx)
         }))
-        .meta([self.table.schema])
-        .choosing(self.choosing);
-        if !own_tab {
-            head = head.command(IconButton::new(self.part("rows"), AppIcon::Table, "Open rows").on_click(|_, _, _| {}));
-        }
-        if self.table.kind == ObjectKind::Table {
-            head = head.command(IconButton::new(self.part("edit"), AppIcon::Write, "Edit schema").on_click(|_, _, _| {}));
-        }
-        head.command(IconButton::new(self.part("refresh"), AppIcon::Refresh, "Read the details again").loading(self.start.read == Read::Loading).on_click(|_, _, _| {}))
-            .command(close)
-            .into_any_element()
+        .within(self.table.schema)
+        .choosing(self.choosing)
+        .command(copy_all)
+        .command(IconButton::in_bar(self.part("refresh"), AppIcon::Refresh, "Read the details again").loading(self.start.read == Read::Loading).on_click(|_, _, _| {}))
+        .into_any_element()
     }
 
     /// Why this table is shown, while it isn't simply the front tab's.
     fn why(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.start.read == Read::Nothing {
+        if self.start.read == Read::Nothing || !self.kept {
             return None;
         }
         let name = &self.table.name;
-        let words = match (self.kept, self.start.front) {
-            (true, Front::Table(front)) => format!("Stays on {name}. The tab in front is {front}."),
-            (true, Front::Query(_)) => format!("Stays on {name}, whatever tab is in front."),
-            (false, Front::Query(from)) => format!("From tab {from}, the last table tab you used"),
-            (false, Front::Table(_)) => return None,
+        let words = match self.start.front {
+            Front::Table(front) => format!("Stays on {name}. The tab in front is {front}."),
+            Front::Query(_) => format!("Stays on {name}, whatever tab is in front."),
         };
-        let button = Button::new(self.part("why-do")).ghost().xsmall().text_color(cx.theme().link);
-        let button = if self.kept {
-            button.label("Follow tabs").on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)))
-        } else {
-            button.label("Go to tab").on_click(|_, _, _| {})
-        };
-        let icon = self.kept.then(|| div().flex_none().child(Icon::new(AppIcon::Pin).xsmall()));
+        let button = Button::new(self.part("why-do"))
+            .ghost()
+            .xsmall()
+            .text_color(cx.theme().link)
+            .label("Follow tabs")
+            .on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)));
+        let pin = div().flex_none().child(Icon::new(AppIcon::Pin).xsmall());
         Some(
             Band::sub_header(self.part("why"))
                 .filled()
-                .child(h_flex().flex_1().min_w_0().gap_1p5().children(icon).child(Label::new(words).id(self.part("why-words")).min_w_0().truncate().text_xs()))
+                .child(h_flex().flex_1().min_w_0().gap_1p5().child(pin).child(Label::new(words).id(self.part("why-words")).min_w_0().truncate().text_xs()))
                 .child(button)
                 .into_any_element(),
         )
@@ -270,24 +267,27 @@ impl Pane {
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
         let places = self.places();
         let selected = places.iter().position(|(place, ..)| *place == self.start.place).unwrap_or(0);
         let order: Vec<Place> = places.iter().map(|(place, ..)| *place).collect();
-        TabBar::new(self.part("tabs"))
-            .w_full()
-            .small()
-            .selected_index(selected)
-            .children(places.into_iter().map(|(_, label, count)| {
-                Tab::new().small().label(label).children(count.map(|n| div().ml(rems(0.375)).text_xs().text_color(muted).child(n.to_string())))
-            }))
-            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                if let Some(place) = order.get(*ix) {
-                    this.start.place = *place;
-                }
-                cx.notify();
-            }))
-            .into_any_element()
+        let choose = cx.listener(move |this, ix: &usize, window, cx| {
+            if let Some(place) = order.get(*ix) {
+                this.start.place = *place;
+                this.filter.update(cx, |f, cx| f.clear(window, cx));
+            }
+            cx.notify();
+        });
+        let tabs = places
+            .into_iter()
+            .fold(SheetTabs::new(self.part("tabs"), selected, move |n, window, cx| choose(&n, window, cx)).in_panel(), |tabs, (place, label, count)| {
+                let tab = SheetTab::place(label).count(count);
+                tabs.tab(if place == Place::Keys { tab.short("Keys") } else { tab })
+            });
+        match self.start.place {
+            Place::Columns => tabs.filter(&self.filter),
+            _ => tabs,
+        }
+        .into_any_element()
     }
 
     // --- columns ------------------------------------------------------------
@@ -384,25 +384,8 @@ impl Pane {
     }
 
     fn columns(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let muted = cx.theme().muted_foreground;
         let count = self.table.columns.len();
-        let all = self.copied.as_ref().is_some_and(|name| name.is_empty());
-        let copy_all = IconButton::in_bar(self.part("copy-all"), if all { AppIcon::Copied } else { AppIcon::Copy }, if all { "Copied all names" } else { "Copy all column names" })
-            .tone(if all { Tone::Success } else { Tone::Normal })
-            .on_click(cx.listener(|this, _, _, cx| this.copy(None, cx)));
-        let search = Icon::new(AppIcon::Search).xsmall().text_color(muted);
-        let find = div().flex_1().min_w_0().child(Input::new(&self.find).small().prefix(search).cleanable(true));
-        let bar = h_flex()
-            .flex_none()
-            .w_full()
-            .h(rems(2.4))
-            .px(rems(0.375))
-            .gap_1()
-            .border_b_1()
-            .border_color(border)
-            .child(find)
-            .child(copy_all);
         let lines = self.lines(cx).len();
         let list = if lines == 0 && !self.typed(cx).is_empty() {
             Label::new(format!("No column’s name has “{}” in it.", self.find.read(cx).value())).id(self.part("no-column")).p_3().text_xs().text_color(muted).into_any_element()
@@ -428,7 +411,8 @@ impl Pane {
                 .pt_1()
                 .child(
                     v_flex()
-                        .flex_none()
+                        .min_h_0()
+                        .overflow_hidden()
                         .w_full()
                         .max_h(relative(0.45))
                         .child(often)
@@ -438,7 +422,10 @@ impl Pane {
                 .child(div().flex_1().min_h(rems(7.)).w_full().child(list))
                 .into_any_element()
         };
-        v_flex().flex_1().min_h_0().child(bar).child(content).children(self.in_hand(cx)).into_any_element()
+        // As the app: the list gives way, nothing is drawn over what stands
+        // under it.
+        let content = v_flex().flex_1().min_h(rems(4.)).w_full().overflow_hidden().child(content);
+        v_flex().flex_1().min_h_0().overflow_hidden().child(content).children(self.in_hand(cx)).into_any_element()
     }
 
     fn fold_all(&mut self, folded: bool, cx: &mut Context<Self>) {
@@ -466,8 +453,9 @@ impl Pane {
         Some(
             v_flex()
                 .id(self.part("in-hand"))
+                .overflow_y_scroll()
                 .test_support()
-                .flex_none()
+                .min_h_0()
                 .w_full()
                 .px(rems(0.75))
                 .py_2()

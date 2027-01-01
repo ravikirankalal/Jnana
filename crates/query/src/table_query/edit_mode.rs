@@ -251,7 +251,10 @@ impl ResultsControls {
         // Edit mode is on: the grid takes the rule too.
         if let Some(grid) = self.grid() {
             let rules = self.column_rules(grid.read(cx).delegate());
-            grid.update(cx, |t, _| t.delegate_mut().set_rules(rules));
+            grid.update(cx, |t, cx| {
+                t.delegate_mut().set_rules(rules);
+                cx.notify();
+            });
         }
     }
 

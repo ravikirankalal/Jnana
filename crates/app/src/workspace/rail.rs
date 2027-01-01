@@ -64,16 +64,14 @@ impl Workspace {
         }));
     }
 
-    /// The view rail at the window's left edge: Database and Scripts.
+    /// The view rail at the window's left edge: Connections, Database and
+    /// Scripts, at the same places whether the panel is open or not, then the
+    /// Agent page's icon once it is here, and About Jnana at the foot.
     /// Clicking the view in front again hides the sidebar.
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let shown = self.drawn_sidebar_view(cx);
         let visible = self.sidebar_drawn();
-        // With the panel hidden (⌘B), the rail keeps the connection's engine
-        // mark over the views, its state dot overlapping (decision 15); a
-        // click opens the header as a popover.
-        let connection_mark = if visible { None } else { self.render_rail_connection(cx) };
         // Phase 21 (decision 12): icons (`RAIL_ICON`) in 36px buttons, on the
         // rail's centre line.
         let button = |id: &'static str, icon: AppIcon, label: &'static str, view: SidebarView, action: Box<dyn gpui_kit::Action>| {
@@ -109,7 +107,6 @@ impl Workspace {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
-            .children(connection_mark)
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))

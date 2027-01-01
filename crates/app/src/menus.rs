@@ -94,6 +94,7 @@ pub fn menus_naming(theme: ThemeMode, full_screen: bool, panel: Option<SharedStr
             I::action("Maximize Results Panel", MaximizeOutput),
             I::action("Dock Results Panel Right or Bottom", DockOutput),
             I::action("Raw Results", ToggleRawResults),
+            I::action("Show Whole Value", ShowWholeValue),
             I::action("Follow Foreign Key", FollowForeignKey),
             I::action(details, ToggleDetails),
             I::action("Choose a Table for the Details\u{2026}", ChooseDetailsTable),

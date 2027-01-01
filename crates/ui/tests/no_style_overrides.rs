@@ -81,7 +81,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Phase 22 (DS22): the table tab's bars, headers and docked panel.
     (
         "IconButton::in_bar",
-        &["primary", "primary_on", "dot", "dot_says", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "tone", "named", "loading", "on_menu_open_change"],
+        &["primary", "primary_on", "dot", "dot_says", "shortcut", "disabled_because", "count", "tooltip", "pressed", "expanded", "on_click", "selected", "dropdown_menu", "dropdown_menu_with_anchor", "tone", "named", "loading", "on_menu_open_change", "track_focus"],
     ),
     (
         "IconButton::in_title_bar",
@@ -94,14 +94,15 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "IconButton::labelled",
         &[
             "primary", "tone", "pressed", "selected", "expanded", "disabled_because", "tooltip", "shortcut", "on_click", "dropdown_menu", "dropdown_menu_with_anchor",
-            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge", "under_way",
+            "on_menu_open_change", "loading", "named", "tooltip_lines", "keep_focus_in_place", "outline", "badge", "under_way", "count", "track_focus",
         ],
     ),
     ("IconButton::in_rail", &["tone", "pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
     ("IconButton::brand_in_rail", &["pressed", "selected", "disabled_because", "tooltip", "shortcut", "on_click", "named"]),
-    ("CountBadge::new", &["in_row"]),
+    ("CountBadge::new", &[]),
     ("ColumnHeader::new", &["points_to", "pin", "sort", "filter", "menu", "grouped", "revealed", "menu_open", "plain", "focus"]),
-    ("DockedPanel::new", &["context", "focus", "on_close", "child"]),
+    ("DockedPanel::new", &["context", "action", "hint", "focus", "on_close", "child"]),
+    ("WholeValue::new", &["code", "typing", "changed", "agent", "wrong", "note", "offer"]),
     ("docked_split", &["panel"]),
     ("ViewRow::new", &["time", "current", "selected", "on_click"]),
     ("ViewsHeading::new", &["only_current"]),
@@ -217,7 +218,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ResultItem::new", &["whole", "rows", "more", "agent", "edits", "as_of", "closable"]),
     ("ResultItem::view", &["rows"]),
     // Board "table-query-bar".
-    ("QueryBar::new", &["expand", "views", "condition", "add", "limit", "on_clear", "run", "last_run", "elsewhere"]),
+    ("QueryBar::new", &["expand", "views", "filter", "limit", "run", "last_run", "elsewhere"]),
+    ("SetLine::new", &["chip"]),
     // Board "saved-rows".
     ("SavedMark::bar", &[]),
     ("SavedMark::cell", &["numeric"]),
@@ -235,7 +237,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("DiffTable::new", &["row", "on_undo", "on_cell"]),
     ("DiffRow::new", &["by", "also", "failed", "undo_label"]),
     // Board "cell-editing".
-    ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer"]),
+    ("OpenCell::new", &["numeric", "changed", "agent", "wrong", "offer", "tall", "leftward", "upward"]),
     // Board "foreign-keys".
     ("Trail::new", &["stop"]),
     ("TrailStop::new", &["rows"]),
@@ -247,8 +249,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     // Board "edit-schema".
     ("DraftSheet::new", &["numbered", "roomy", "gives_way", "nothing", "keeps", "selected","open", "beneath", "add", "menu", "on_cell", "on_undo", "on_drop_line", "on_add", "on_move"]),
     ("DraftSplit::new", &[]),
-    ("SheetTabs::new", &["tab", "add"]),
-    ("SheetTab::new", &["hue", "changed", "refused"]),
+    ("SheetTabs::new", &["tab", "in_panel", "add", "filter"]),
+    ("SheetTab::new", &["hue", "changed", "refused", "count", "short"]),
+    ("SheetTab::place", &["count", "short", "changed", "refused"]),
+    ("EditorTools::new", &["reached", "tool", "note"]),
     ("TypeMark::new", &[]),
     ("DraftCell::name", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
     ("DraftCell::data_type", &["was", "refused", "wrong", "will_be_refused", "if_empty"]),
@@ -270,7 +274,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("ColumnRow::new", &["key", "leads_to", "action", "pinned", "selected", "on_click"]),
     ("ColumnsHeading::new", &["meta", "foldable"]),
     ("LeadsTo::new", &[]),
-    ("ObjectHead::new", &["meta", "choosing", "shortcut", "command"]),
+    ("ObjectHead::new", &["within", "choosing", "shortcut", "command"]),
     ("FindList::new", &["empty", "said", "scroll"]),
     ("ApplyBar::new", &["says", "ready", "nothing_yet", "loses_data", "running", "foot", "guard", "on_guard", "on_apply", "on_discard", "on_copy", "on_stop"]),
 ];

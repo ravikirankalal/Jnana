@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, MouseButton, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, MouseButton, ScrollDelta, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, point, px,
+    size,
 };
 use jnana_connections::{ConnectionRegistry, ProfileStore, StatementLog};
 use jnana_db::{ColumnInfo, ConnectionProfile, ConstraintInfo, ConstraintKind, DbObject, DetailsPart, Engine, FakeMeta, ObjectKind, TableDetails};
@@ -119,7 +120,6 @@ impl Pane {
             connection: self.id,
             chosen: chosen.map(named),
             followed: Some(named(followed)),
-            from_tab: None,
             front_table: front.map(named),
             open: front.map(named).into_iter().collect(),
         };
@@ -182,10 +182,11 @@ fn orders(columns: usize) -> TableDetails {
 fn a_chosen_table_stays_and_says_so_until_tabs_are_followed_again(cx: &mut TestAppContext) {
     let pane = boot(cx, &["orders", "customers"]);
     pane.sync(cx, None, "orders", Some("orders"));
-    assert!(!pane.there(cx, "inspector-why") && !pane.there(cx, "inspector-open-rows"), "plain: the front tab's own");
+    assert!(!pane.there(cx, "inspector-why"), "plain: the front tab's own");
     pane.sync(cx, Some("customers"), "orders", Some("orders"));
     assert_eq!(pane.said(cx, "inspector-why"), "Stays on customers. The tab in front is orders.");
-    assert!(pane.there(cx, "inspector-open-rows"));
+    // The head has its one command: rows and Edit schema are in the menus.
+    assert!(pane.there(cx, "inspector-refresh") && !pane.there(cx, "inspector-open-rows") && !pane.there(cx, "inspector-edit-schema"));
     assert!(pane.inspector.read_with(cx, |i, _| i.kept()));
     pane.click(cx, "inspector-follow");
     assert_eq!(pane.told(), vec![Intent::FollowTabs { connection: pane.id }]);
@@ -258,7 +259,7 @@ fn a_failed_read_says_what_and_tries_again(cx: &mut TestAppContext) {
 fn with_no_connection_the_panel_offers_to_connect(cx: &mut TestAppContext) {
     let pane = boot(cx, &["orders"]);
     let elsewhere = Uuid::new_v4();
-    let context = DetailsContext { connection: elsewhere, chosen: None, followed: Some(named("orders")), from_tab: None, front_table: None, open: Vec::new() };
+    let context = DetailsContext { connection: elsewhere, chosen: None, followed: Some(named("orders")), front_table: None, open: Vec::new() };
     cx.update(|cx| pane.inspector.update(cx, |i, cx| i.sync(Some(context), cx)));
     pane.click(cx, "inspector-connect");
     assert_eq!(pane.told(), vec![Intent::OpenConnection(elsewhere)]);
@@ -310,7 +311,7 @@ fn all_columns_folds_and_both_headings_stay_in_sight(cx: &mut TestAppContext) {
     assert!(pane.there(cx, "inspector-used-c7"), "Frequently used stays");
     assert_eq!(pane.told(), vec![Intent::FoldAllColumns(true)]);
     // While something is typed there are no sections and no folds.
-    pane.click(cx, "inspector-find");
+    pane.click(cx, "inspector-places-filter");
     pane.act(cx, |window, cx| window.input("c19", cx));
     assert!(pane.there(cx, "inspector-col-c19"), "a filter shows hits though folded");
     assert!(!pane.there(cx, "inspector-all") && !pane.there(cx, "inspector-often"));
@@ -386,9 +387,95 @@ fn a_table_of_few_columns_ignores_the_folds(cx: &mut TestAppContext) {
     assert!(pane.there(cx, "inspector-col-c2"));
     assert!(!pane.there(cx, "inspector-often") && !pane.there(cx, "inspector-all"));
     // The filter is there all the same.
-    pane.click(cx, "inspector-find");
+    pane.click(cx, "inspector-places-filter");
     pane.act(cx, |window, cx| window.input("c1", cx));
     assert!(pane.there(cx, "inspector-col-c1") && !pane.there(cx, "inspector-col-c2"));
+}
+
+/// The columns' filter stands behind the button at the tabs' end: the field
+/// takes the tabs' row, with the keyboard; the button, Esc and ⌘F; another
+/// table closes it.
+#[gpui_kit::test]
+fn the_filter_opens_in_the_tabs_row_and_closes_again(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders", "customers"]);
+    pane.loaded(cx, orders(3));
+    let open = |cx: &mut TestAppContext| pane.there(cx, "inspector-places-field");
+    let all = |cx: &mut TestAppContext| (0..3).all(|n| pane.there(cx, &format!("inspector-col-c{n}")));
+    assert!(!open(cx) && pane.there(cx, "inspector-places-tab-0"), "no field until it is asked for");
+
+    pane.click(cx, "inspector-places-filter");
+    assert!(open(cx) && !pane.there(cx, "inspector-places-tab-0"), "in the tabs' place");
+    pane.act(cx, |window, cx| window.input("c1", cx));
+    assert!(pane.there(cx, "inspector-col-c1") && !pane.there(cx, "inspector-col-c2"));
+    pane.click(cx, "inspector-places-filter");
+    assert!(!open(cx) && all(cx), "a second press, and every column is back");
+
+    pane.click(cx, "inspector-places-filter");
+    pane.act(cx, |window, cx| window.input("c1", cx));
+    pane.press(cx, "escape");
+    assert!(!open(cx) && all(cx), "Esc");
+
+    // The keyboard is in the panel now: ⌘F opens it there.
+    pane.press(cx, "secondary-f");
+    assert!(open(cx), "⌘F");
+    pane.act(cx, |window, cx| window.input("c1", cx));
+    pane.loaded(cx, TableDetails::empty("public", "customers", ObjectKind::Table));
+    assert!(!open(cx), "another table");
+
+    // Nothing to filter on the other places.
+    pane.click(cx, "inspector-places-tab-2");
+    assert!(!pane.there(cx, "inspector-places-filter"));
+}
+
+/// The names of the panel's places, as a screen reader says them.
+fn places(pane: &Pane, cx: &mut TestAppContext) -> Vec<String> {
+    let mut said = Vec::new();
+    pane.act(cx, |window, _| {
+        said = window.find_all_by_role(gpui_kit::Role::Tab).iter().filter_map(|tab| tab.label().map(str::to_string)).collect();
+    });
+    said
+}
+
+#[gpui_kit::test]
+fn the_chosen_place_stays_when_another_table_comes(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders", "customers", "paid"]);
+    let on = |cx: &mut TestAppContext| pane.inspector.read_with(cx, |i, _| i.shown().0);
+    pane.loaded(cx, orders(2));
+    assert_eq!(places(&pane, cx), ["Columns", "Keys & indexes, 0", "DDL"]);
+    pane.click(cx, "inspector-places-tab-1");
+    assert_eq!(on(cx), "keys");
+    pane.loaded(cx, TableDetails::empty("public", "customers", ObjectKind::Table));
+    assert_eq!(on(cx), "keys", "another table, the same place");
+    // A view has no keys: its columns, until a table comes.
+    pane.loaded(cx, TableDetails::empty("public", "paid", ObjectKind::View));
+    assert_eq!(on(cx), "columns");
+    assert_eq!(places(&pane, cx), ["Columns", "DDL"]);
+    pane.loaded(cx, orders(2));
+    assert_eq!(on(cx), "keys");
+}
+
+/// A low window, many columns and a chosen one with much to say: the list
+/// gives way, and nothing is drawn over the chosen column or the foot.
+#[gpui_kit::test]
+fn in_a_low_window_the_list_gives_way_to_what_stands_under_it(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    let mut details = orders(60);
+    details.columns[0].comment = Some("Who ordered, and when. ".repeat(30));
+    details.comment = Some("One line per order".into());
+    details.row_estimate = Some(12_000);
+    details.size_bytes = Some(2_400_000);
+    pane.loaded(cx, details);
+    pane.click(cx, "inspector-col-c0-name");
+    VisualTestContext::from_window(pane.window, cx).simulate_resize(size(px(390.), px(360.)));
+    cx.run_until_parked();
+    pane.act(cx, |window, _| {
+        let bounds = |id: &'static str| window.find(id).bounds();
+        let (list, chosen, foot) = (bounds("inspector-columns-room"), bounds("inspector-in-hand"), bounds("inspector-table-comment"));
+        assert!(list.size.height > px(0.), "{list:?}");
+        assert!(list.bottom() <= chosen.top(), "the list ends above the chosen column: {list:?} {chosen:?}");
+        assert!(chosen.bottom() <= foot.top(), "the chosen column ends above the foot: {chosen:?} {foot:?}");
+        assert!(foot.bottom() <= px(360.), "the foot is on screen: {foot:?}");
+    });
 }
 
 #[gpui_kit::test]

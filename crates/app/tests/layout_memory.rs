@@ -70,7 +70,7 @@ fn dock_side_and_inspector_are_restored_by_a_new_workspace(first: &mut TestAppCo
     assert_eq!(second.update(|cx| PaneLayout::global(cx).output_dock()), OutputDock::Right);
     assert!(next.workspace.read_with(second, |ws, _| ws.is_inspector_visible()));
     next.look(second, |w, _| {
-        assert!(shown(w, "inspector-close"), "the inspector is open again");
+        assert!(shown(w, "inspector"), "the inspector is open again");
         let right = w.find("panel-options").bounds();
         assert!(right.top() < bottom.top(), "the output panel is beside the editor again: {right:?} vs {bottom:?}");
     });
@@ -78,7 +78,7 @@ fn dock_side_and_inspector_are_restored_by_a_new_workspace(first: &mut TestAppCo
     // Negative: putting it back is saved too.
     next.click(second, "panel-options");
     next.click_label(second, "Bottom");
-    next.click(second, "inspector-close");
+    next.press(second, "secondary-i");
     let saved = std::fs::read_to_string(config_dir().join("layout.json")).expect("the layout is saved");
     assert!(saved.contains("\"output_dock\": \"bottom\"") && saved.contains("\"inspector_visible\": false"), "{saved}");
 }

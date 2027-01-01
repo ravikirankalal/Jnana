@@ -31,6 +31,7 @@
 //! - reorder: a large result's sort and find, off the window's thread
 //! - rules: what each column can take, told before anything is sent
 //! - open: drawing the cell being typed into, and its keys
+//! - whole: the panel's state and what it shows of the chosen cell's value
 //! - field: the open cell's field, of one line or of several that keep breaks
 //! - saved: what an edit that ran does to the rows, and what is kept of them
 //! - tab_edit: Tab, Enter and the arrows from the cell being typed into
@@ -87,6 +88,7 @@ mod delegate;
 pub(crate) use delegate::drawn_parts;
 mod editing;
 mod edits;
+mod excerpt;
 mod field;
 use field::Field;
 mod header;
@@ -103,9 +105,12 @@ mod rows;
 mod rules;
 pub(crate) use rules::{ColumnRule, Takes};
 mod saved;
+mod sight;
 mod still;
 mod tab_edit;
 mod temporal;
+mod whole;
+pub(crate) use whole::{ValueShown, WholeView};
 #[cfg(test)]
 pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers, widths as column_widths};
@@ -230,6 +235,12 @@ pub struct ResultsGrid {
     /// a key pressed on a focused grid that is in no frame yet reaches
     /// nothing.
     keys_from: Option<gpui_kit::FocusHandle>,
+    /// Where the grid stood when it was last drawn: an open cell's field
+    /// stays inside it.
+    pub(crate) viewport: Rc<std::cell::Cell<Option<gpui_kit::Bounds<Pixels>>>>,
+    /// The cell that closed because it went out of sight, while the
+    /// selection is still on it.
+    left_behind: Option<sight::LeftBehind>,
     /// View row → data row: the rows shown, in the order shown.
     order: Arc<Vec<usize>>,
     /// The local sort (regular tabs, or without a handler).
@@ -278,6 +289,12 @@ pub struct ResultsGrid {
     sorts_done: usize,
     edit: Option<GridEdits>,
     editor: Option<CellEditor>,
+    /// The panel with the chosen cell's whole value, once asked for.
+    whole: Option<Box<whole::Whole>>,
+    /// Whether the panel can be docked under this grid.
+    paneled: bool,
+    /// Why the rows can't be edited, for a value read in the panel.
+    value_note: Option<SharedString>,
     /// What is kept of the rows edits changed in this grid.
     saved: SavedRows,
     /// The rows edit mode added.
@@ -377,11 +394,16 @@ impl ResultsGrid {
             unsorted: false,
             behind: false,
             keys_from: None,
+            viewport: Rc::default(),
+            left_behind: None,
             reordered_at: None,
             #[cfg(test)]
             sorts_done: 0,
             edit: None,
             editor: None,
+            whole: None,
+            paneled: true,
+            value_note: None,
             saved: SavedRows::default(),
             added: NewRows::default(),
             temporal: Default::default(),

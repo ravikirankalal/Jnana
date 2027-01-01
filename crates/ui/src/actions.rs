@@ -27,6 +27,9 @@ actions!(
         CloseWindow,
         CopyCell,
         CopyRow,
+        /// Open or close the panel with the selected cell's whole value
+        /// (⇧↵ in a grid).
+        ShowWholeValue,
         DeleteRows,
         EditCell,
         SetCellNull,
@@ -234,9 +237,12 @@ pub const DRAFT_BOX_CONTEXT: &str = "DraftBox";
 
 /// Key context of the Agent panel (phase 21b: its ⌘F opens the list filter).
 pub const AGENT_PANEL_CONTEXT: &str = "AgentPanel";
-/// The left panels whose ⌘F opens their filter (phase 21b): Connections
-/// (explorer connections.rs), Database (explorer lib.rs), Scripts, Agent.
-const PANEL_FILTER_SCOPES: [&str; 4] = ["ConnectionsPage", "ExplorerTree", "ScriptsTree", AGENT_PANEL_CONTEXT];
+/// Key context of Table details: its ⌘F opens the columns' filter.
+pub const DETAILS_PANEL_CONTEXT: &str = "TableDetails";
+/// The panels whose ⌘F opens their filter (phase 21b): Connections
+/// (explorer connections.rs), Database (explorer lib.rs), Scripts, Agent,
+/// and Table details (explorer inspector.rs).
+const PANEL_FILTER_SCOPES: [&str; 5] = ["ConnectionsPage", "ExplorerTree", "ScriptsTree", AGENT_PANEL_CONTEXT, DETAILS_PANEL_CONTEXT];
 /// The open filter field: after the kit Input's own ⌘F (Search), so it wins.
 const PANEL_FILTER_FIELD: &str = "PanelFilter > Input";
 
@@ -343,6 +349,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // the grid), and set NULL.
         key_binding("enter", Box::new(EditCell), Some(RESULTS_CONTEXT), cx),
         key_binding("f2", Box::new(EditCell), Some(RESULTS_CONTEXT), cx),
+        // The selected cell's whole value, in the panel under the rows
+        // (board `whole-value`); in an open cell ⇧↵ is still the cell above.
+        key_binding("shift-enter", Box::new(ShowWholeValue), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-n", Box::new(SetCellNull), Some(RESULTS_CONTEXT), cx),
         // Edit mode: undo what is open over the selected cell (in an open
         // cell the field's own ⌘Z answers first).
@@ -493,6 +502,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Maximize results panel", Box::new(MaximizeOutput), None),
         ("Dock results panel right or bottom", Box::new(DockOutput), None),
         ("Show activity", Box::new(ToggleActivity), None),
+        ("Show whole value", Box::new(ShowWholeValue), Some(RESULTS_CONTEXT)),
         ("Copy value", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Delete rows (edit mode)", Box::new(DeleteRows), Some(RESULTS_CONTEXT)),
         ("Edit the selected cell (edit mode)", Box::new(EditCell), Some(RESULTS_CONTEXT)),
