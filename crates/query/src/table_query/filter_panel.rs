@@ -42,6 +42,8 @@ pub struct FilterPanel {
     next_id: usize,
     problem: Option<SharedString>,
     focus: Option<gpui_kit::FocusHandle>,
+    /// Why there are no columns, when the table's load failed.
+    failed: Option<SharedString>,
 }
 
 impl EventEmitter<FilterPanelEvent> for FilterPanel {}
@@ -60,10 +62,35 @@ impl FilterPanel {
             }
         }
         let add = add.and_then(|name| self.column(name)).map(|c| c.name.clone());
-        if add.is_some() || self.conditions.is_empty() {
+        // With no columns known yet there is nothing to make a condition on:
+        // one comes with them ([`Self::arrive`]).
+        if !self.columns.is_empty() && (add.is_some() || self.conditions.is_empty()) {
             self.add_condition(add, window, cx);
         }
         cx.notify();
+    }
+
+    /// The columns of the rows that came. An `open` panel that had none to
+    /// offer starts its first condition; the rows there already keep what was
+    /// typed in them.
+    pub(super) fn arrive(&mut self, columns: Vec<Column>, engine: Option<jnana_db::Engine>, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let waited = self.columns.is_empty() && !columns.is_empty();
+        self.columns = columns;
+        self.engine = engine;
+        self.failed = None;
+        if open && waited && self.conditions.is_empty() {
+            self.add_condition(None, window, cx);
+        }
+        // An open popover looks its conditions' columns up again.
+        cx.notify();
+    }
+
+    /// The table's load failed with `why` (`None`: it didn't).
+    pub(super) fn set_failed(&mut self, why: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.failed != why {
+            self.failed = why;
+            cx.notify();
+        }
     }
 
     fn column(&self, name: &str) -> Option<&Column> {
@@ -336,6 +363,11 @@ impl Render for FilterPanel {
                     .child("these conditions"),
             )
             .child(rows)
+            // No columns to offer: why, in place of a condition on nothing.
+            .when(self.columns.is_empty(), |this| {
+                let said = self.failed.clone().unwrap_or_else(|| "The columns aren’t known yet.".into());
+                this.child(div().id("filter-no-columns").test_support().aria_label(said.clone()).max_w(rems(24.)).text_xs().text_color(theme.muted_foreground).child(said))
+            })
             .when_some(self.problem.clone(), |this, problem| {
                 this.child(div().id("filter-problem").text_xs().text_color(theme.danger).child(problem))
             })
@@ -346,6 +378,7 @@ impl Render for FilterPanel {
                     .items_center()
                     .child(
                         jnana_ui::IconButton::labelled("add-condition", AppIcon::Add, "Add condition")
+                            .when(self.columns.is_empty(), |b| b.disabled_because("no columns to filter yet"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.add_condition(None, window, cx);
                                 cx.notify();
@@ -369,6 +402,36 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
 
     use super::*;
+
+    /// Opened before any rows: it says the columns aren't known, marks nothing
+    /// as missing, and takes them when they come, keeping what was typed.
+    #[gpui_kit::test]
+    fn the_columns_are_taken_when_they_come(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (handle, panel) = cx.update(|cx| gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| FilterPanel::default()))).expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let columns = || vec![Column::new("id", "int4"), Column::new("email", "text")];
+        let found = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                (window.try_find("filter-no-columns").is_some(), window.try_find(("filter-value", 1usize)).is_some(), window.try_find(("filter-gone", 1usize)).is_some())
+            })
+        };
+        panel.update_in(&mut vcx, |panel, window, cx| panel.load(&[], false, None, window, cx));
+        assert_eq!(found(&mut vcx), (true, false, false), "no condition on nothing");
+        panel.update_in(&mut vcx, |panel, window, cx| panel.arrive(columns(), None, true, window, cx));
+        assert_eq!(found(&mut vcx), (false, true, false), "the first condition, on the first column");
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.input("7", cx);
+        });
+        vcx.run_until_parked();
+        // The rows come again: what was typed stays.
+        panel.update_in(&mut vcx, |panel, window, cx| panel.arrive(columns(), None, true, window, cx));
+        let typed = panel.read_with(&vcx, |panel, cx| panel.collect(cx).expect("a condition").pop().map(|f| (f.column, f.value)));
+        assert_eq!(typed, Some(("id".to_string(), "7".to_string())));
+    }
 
     /// A grouped table's results hold the grouped column and the count only:
     /// a condition already applied still works and says nothing; one not yet

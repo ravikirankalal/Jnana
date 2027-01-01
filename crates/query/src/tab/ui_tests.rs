@@ -2519,6 +2519,22 @@ mod table_tab_states {
         assert_eq!(tab.read_with(&vcx, |t, _| t.waiting_for()), Some(id), "still waiting");
     }
 
+    /// A load that failed gave no columns: Filter's popover says why, with no
+    /// condition and no "Not in these results".
+    #[gpui_kit::test]
+    fn filter_says_why_there_are_no_columns_after_a_failed_load(cx: &mut TestAppContext) {
+        let (tab, _, mut vcx) = table_tab(cx, std::rc::Rc::new(|script: &str, _, _| Some(Gated::Ran(failed(0, script, "ERROR: permission denied for table users")))));
+        let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+        controls.update_in(&mut vcx, |c, window, cx| c.open_filters(None, window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let said = window.find("filter-no-columns").label().unwrap_or_default().to_string();
+            assert!(said.contains("ERROR: permission denied for table users"), "{said}");
+            assert!(window.try_find(("filter-gone", 1usize)).is_none() && window.try_find(("filter-value", 1usize)).is_none());
+        });
+    }
+
     /// The query line's words and Run's, as drawn.
     fn query_block(vcx: &mut VisualTestContext) -> (String, String) {
         vcx.update(|window, cx| {

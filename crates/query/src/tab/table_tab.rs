@@ -146,9 +146,12 @@ impl QueryTab {
             None => body,
         };
         let running = self.running.is_some();
-        let load_failed = self.load_problem().is_some();
+        let failed = self.load_problem().map(|problem| {
+            let why = problem.error.as_deref().and_then(|error| error.lines().next());
+            gpui_kit::SharedString::from(why.map_or_else(|| problem.title.clone(), |why| format!("{}: {why}", problem.title)))
+        });
         let last_run = self.last_run_words();
-        let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(load_failed, last_run, cx));
+        let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(failed, last_run, cx));
         let commands = self.front_commands(cx);
         let tabs = self.result_tabs(commands, cx);
         let trail = self.render_trail(cx);

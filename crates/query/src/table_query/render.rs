@@ -67,12 +67,14 @@ impl ResultsControls {
     }
 
     /// A table tab's query block, above its output tabs: `None` in a query
-    /// tab. `load_failed`: what the query says was not loaded (Run keeps its
-    /// dot); `last_run`: how the last run ended, when it did not come back
+    /// tab. `failed`: why the table did not load, when it didn't (Run keeps
+    /// its dot, Filter says it); `last_run`: how the last run ended, when it did not come back
     /// whole, which the dot then says for the query it ran.
-    pub fn render_query_block(&mut self, load_failed: bool, last_run: Option<&'static str>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_query_block(&mut self, failed: Option<SharedString>, last_run: Option<&'static str>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sql = self.shown_sql(cx)?;
-        let pending = load_failed || self.is_query_pending();
+        let pending = failed.is_some() || self.is_query_pending();
+        // Filter's popover says why it has no columns.
+        self.filters.update(cx, |panel, cx| panel.set_failed(failed, cx));
         let current = self.query.limit;
         let me = cx.entity().downgrade();
         let pick = me.clone();
