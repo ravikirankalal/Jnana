@@ -14,6 +14,12 @@ impl QueryTab {
         self.title.clone()
     }
 
+    /// Whether there is something to look at beside the text: a run's
+    /// results, or an agent's strip.
+    pub fn shows_something(&self) -> bool {
+        !self.outputs.is_empty() || self.agent_strip.is_some() || self.agent_untitled
+    }
+
     /// Whether the grid holds changes that aren't committed.
     pub fn has_unapplied_edits(&self, cx: &App) -> bool {
         self.results_ui.read(cx).has_pending_changes(cx)

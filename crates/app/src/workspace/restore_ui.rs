@@ -42,6 +42,7 @@ pub(crate) fn reopens_tabs(cx: &App) -> bool {
 }
 
 /// A restored tab: a query tab, or another kind by its entity id.
+#[derive(Clone)]
 enum Made {
     Query(Entity<QueryTab>),
     Other(u64),
@@ -258,10 +259,16 @@ impl Workspace {
         };
         let mut any = false;
         let mut front_tab: Option<Made> = None;
+        let mut first: Option<Made> = None;
         for (ix, tab) in saved.tabs.iter().enumerate() {
             let made = match tab {
                 // A session from an earlier version may name a scratch file:
-                // it comes back as the script it became, in its place.
+                // it comes back as the script it became, in its place; while
+                // the move runs, a tab waits there for it.
+                SavedTab::File(path) if self.scratch_moving > 0 && crate::scratch_move::is_old(path) => {
+                    let query = self.waiting_tab(id, path.clone(), window, cx);
+                    Some(Made::Query(self.restore_query(id, query, window, cx)))
+                }
                 SavedTab::File(path) => {
                     let path = crate::scratch_move::now(path);
                     path.is_file().then(|| {
@@ -346,6 +353,9 @@ impl Workspace {
                 }
             };
             any |= made.is_some();
+            if first.is_none() {
+                first = made.clone();
+            }
             if front == Some(ix) {
                 front_tab = made;
             }
@@ -355,6 +365,12 @@ impl Workspace {
         if !any && self.bar_tabs(id).is_empty() {
             let query = cx.new(|cx| QueryTab::new(Some(id), String::new(), false, window, cx));
             self.restore_query(id, query, window, cx);
+        }
+        // The front one didn't come back (a blank tab isn't kept) and no
+        // query tab is there to show: the first that did, never "No open
+        // query tabs" beside open tabs.
+        if front_tab.is_none() && self.conns.get(id).is_some_and(|c| c.all().next().is_none()) {
+            front_tab = first;
         }
         match front_tab {
             Some(Made::Query(q)) => {
@@ -386,7 +402,7 @@ impl Workspace {
         tab.update(cx, |q, cx| q.restore_number(number, cx));
     }
 
-    fn restore_query(&mut self, id: Uuid, query: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) -> Entity<QueryTab> {
+    pub(super) fn restore_query(&mut self, id: Uuid, query: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) -> Entity<QueryTab> {
         query.update(cx, |q, cx| {
             q.set_held(true, cx);
             q.run_when_shown();
@@ -656,6 +672,9 @@ impl Workspace {
                 Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string(), state })
             } else if let Some(path) = scripts::tab_file(q, cx) {
                 Some(SavedTab::File(path))
+            } else if let Some(old) = self.waits_for(q, cx) {
+                // Still named by its old file: the next launch finds it.
+                Some(SavedTab::File(old))
             } else {
                 // Written on closing or when Jnana last began to quit (14l),
                 // or the draft it came back from.

@@ -43,6 +43,7 @@ mod connection;
 mod deciding;
 mod details_choice;
 mod disconnect_ui;
+mod draft_autosave;
 mod edit_ui;
 mod files;
 mod header_ui;
@@ -456,8 +457,15 @@ pub struct Workspace {
     /// Closed connections and the tabs they had (14l): opening one again
     /// brings them back. Kept in session.txt.
     remembered: Vec<crate::restore::Remembered>,
-    /// Untitled tabs' drafts written when Jnana last began to quit (14l).
+    /// Untitled tabs' drafts (14l), written as they type, on closing their
+    /// connection and on quitting.
     leave_drafts: HashMap<EntityId, std::path::PathBuf>,
+    /// Untitled tabs whose draft is about to be written.
+    drafts_due: HashSet<EntityId>,
+    /// Moves of old scratch files still running, and the tabs waiting for
+    /// them with the file each had.
+    scratch_moving: usize,
+    scratch_waiting: Vec<(Entity<QueryTab>, std::path::PathBuf)>,
     /// Terminals whose transaction Close connection's question rolled
     /// back, with its writes (14l).
     rolled_back_on_close: HashMap<Uuid, usize>,
@@ -917,6 +925,9 @@ impl Workspace {
             leaving: false,
             remembered: Vec::new(),
             leave_drafts: HashMap::new(),
+            drafts_due: HashSet::new(),
+            scratch_moving: 0,
+            scratch_waiting: Vec::new(),
             rolled_back_on_close: HashMap::new(),
             close_watch: None,
             closed_note: None,
@@ -950,9 +961,9 @@ impl Workspace {
         // Phase 30: the close button and a Quit from a dialog ask this window.
         Self::watch_leaving(window, cx);
         crate::menus::follow_full_screen(window, cx);
-        // Scratch files of an earlier version become scripts, before the
-        // session that may name one comes back.
-        this.move_scratch_files(&crate::scratch_move::old_dir(cx), window, cx);
+        // Scratch files of an earlier version become scripts, away from this
+        // thread; a restored tab that names one waits for it.
+        this.move_scratch_files(&crate::scratch_move::old_dir(cx), window, cx).detach();
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
         this.start_panels(cx);
@@ -1542,6 +1553,7 @@ impl Workspace {
         // A new tab is what the user (or an agent in front of them) sees.
         self.leave_start_page(cx);
         cx.observe(tab, |this, _, cx| this.sync_rail_mark(cx)).detach();
+        self.watch_draft(tab, cx);
         let subscription = cx.subscribe_in(tab, window, |this, tab, event: &QueryTabEvent, window, cx| {
             let tab = tab.clone();
             if let QueryTabEvent::CursorMoved { line, col } = event

@@ -4,10 +4,15 @@
 //! Not here: clients and session lifecycle (hub_clients.rs), holds per
 //! connection (hub_holds.rs).
 
-use gpui_kit::{App, Context, Entity, WeakEntity};
+use gpui_kit::{App, Context, Entity, EntityId, WeakEntity};
 use jnana_terminal::TerminalTab;
 
 use super::{ClientId, Hub, Live, allow, details, handles, sessions};
+
+/// Whether some agent's session has query tab `id` open as one of its files.
+pub(crate) fn file_held(id: EntityId, cx: &App) -> bool {
+    Hub::try_global(cx).is_some_and(|hub| hub.read(cx).live.values().any(|l| l.files.iter().any(|f| f.entity_id() == id)))
+}
 
 impl Hub {
     pub(super) fn live_of(&self, id: ClientId) -> Option<&Live> {

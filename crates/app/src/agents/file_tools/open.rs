@@ -236,7 +236,7 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     }
     let name = str_arg(args, "path").ok_or_else(|| bad_args("path", "\"path\" is required: a file name in the connection's Jnana folder, like fixes/orders.sql"))?.to_string();
     // An earlier session may name its scratch file.
-    if let Some(gone) = super::scratch_asked(&name) {
+    if let Some(gone) = cx.update(|cx| super::scratch_asked(&name, cx)) {
         return Err(gone);
     }
     let reason = str_arg(args, "reason").unwrap_or("").to_string();

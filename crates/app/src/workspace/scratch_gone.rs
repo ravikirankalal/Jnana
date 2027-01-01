@@ -1,14 +1,18 @@
-//! Telling the person, once, where what they had in a scratch tab is now: the
-//! scratch files are moved into scripts as the window opens, and what moved,
-//! or couldn't, is said in a toast that stays until closed.
+//! The window's side of the scratch tab's end: the old files are moved into
+//! scripts away from its thread, a session tab that names one waits for its
+//! script, and the person is told once, in a toast that stays until closed,
+//! what moved or couldn't.
 //!
 //! Not here: the move itself (`scratch_move.rs`).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::{Context, SharedString, Window};
+use gpui_kit::{AppContext as _, Context, Entity, SharedString, Task, Window};
+use jnana_query::QueryTab;
+use uuid::Uuid;
 
 use super::Workspace;
 use crate::scratch_move::{self, Outcome};
@@ -16,28 +20,121 @@ use crate::scripts;
 
 struct MovedToast;
 struct NotMovedToast;
+struct StillMovingToast;
+
+/// How long a move may take before the person is told it is still going.
+const SLOW: Duration = Duration::from_secs(10);
 
 impl Workspace {
-    /// Moves the scratch files in `dir` into scripts and says what became of
-    /// them; the words said are returned (none: there was nothing to say).
-    /// Before a session is restored, which may name one.
-    pub fn move_scratch_files(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
-        let outcome = scratch_move::run(dir, cx);
+    /// Starts moving the scratch files in `dir` into scripts. The task ends
+    /// with the words said of it (none: there was nothing to say).
+    pub fn move_scratch_files(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) -> Task<Vec<String>> {
+        let Some(job) = scratch_move::job(dir, cx) else { return Task::ready(Vec::new()) };
+        self.scratch_moving += 1;
+        let moving = cx.background_spawn(async move { job.run() });
+        let slow = cx.background_executor().timer(SLOW);
+        cx.spawn_in(window, async move |this, cx| {
+            slow.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.scratch_moving > 0 {
+                    let words = "Your old scratch text is still being moved into scripts. A tab that had it fills when that is done.";
+                    window.push_notification(toast::<StillMovingToast>("Still moving", words.into(), NotificationType::Info), cx);
+                }
+            });
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = moving.await;
+            this.update_in(cx, |this, window, cx| this.scratch_moved(outcome, window, cx)).unwrap_or_default()
+        })
+    }
+
+    fn scratch_moved(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
+        self.scratch_moving -= 1;
+        if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
+            for new in outcome.moved.iter().chain(&outcome.unowned) {
+                scripts.update(cx, |s, cx| s.use_folder(new, cx));
+            }
+        }
+        if self.scratch_moving == 0 {
+            for (tab, old) in std::mem::take(&mut self.scratch_waiting) {
+                self.fill_waiting(tab, &old, window, cx);
+            }
+        }
         let moved = moved_words(&outcome);
         let failed = failed_words(&outcome);
         let said: Vec<String> = moved.iter().chain(failed.iter()).cloned().collect();
-        if said.is_empty() {
-            return said;
+        if let Some(words) = moved {
+            window.push_notification(toast::<MovedToast>("The scratch tab is gone", words, NotificationType::Info), cx);
         }
-        window.defer(cx, move |window, cx| {
-            if let Some(words) = moved {
-                window.push_notification(toast::<MovedToast>("The scratch tab is gone", words, NotificationType::Info), cx);
-            }
-            if let Some(words) = failed {
-                window.push_notification(toast::<NotMovedToast>("A scratch file couldn’t be moved", words, NotificationType::Warning), cx);
-            }
-        });
+        if let Some(words) = failed {
+            window.push_notification(toast::<NotMovedToast>("A scratch file couldn’t be moved", words, NotificationType::Warning), cx);
+        }
+        cx.notify();
         said
+    }
+
+    /// A tab for a session's old file `old`, held until the move is done.
+    pub(super) fn waiting_tab(&mut self, id: Uuid, old: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Entity<QueryTab> {
+        let tab = cx.new(|cx| QueryTab::new(Some(id), String::new(), false, window, cx));
+        self.scratch_waiting.push((tab.clone(), old));
+        tab
+    }
+
+    /// The file `tab` is still waiting for, as long as nothing was typed in it.
+    pub(super) fn waits_for(&self, tab: &Entity<QueryTab>, cx: &gpui_kit::App) -> Option<PathBuf> {
+        let (_, old) = self.scratch_waiting.iter().find(|(waiting, _)| waiting == tab)?;
+        tab.read(cx).sql(cx).is_empty().then(|| old.clone())
+    }
+
+    /// Puts the script `old` became where its waiting tab stands, moving
+    /// neither the front tab nor the current connection. What was typed in
+    /// the waiting tab meanwhile stays there, and the script opens beside it.
+    fn fill_waiting(&mut self, tab: Entity<QueryTab>, old: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // Closed while it waited.
+        let Some((id, _)) = self.conns.locate(&tab) else { return };
+        let new = scratch_move::now(old);
+        let blank = tab.read(cx).file_path().is_none() && tab.read(cx).sql(cx).is_empty();
+        let active = self.conns.active_id();
+        let was_shown = self.active_tab() == Some(&tab);
+        let Some((front, other)) = self.conns.get(id).map(|c| (c.front_query().cloned(), c.other_front)) else { return };
+        let Some(at) = self.bar_tabs(id).iter().position(|t| t.entity_id() == tab.entity_id()) else { return };
+        let file = new.is_file().then(|| {
+            let file = scripts::open_file_tab(&new, id, window, cx);
+            let file = self.restore_query(id, file, window, cx);
+            if !self.held.contains(&id) {
+                file.update(cx, |q, cx| q.set_held(false, cx));
+            }
+            self.place_in_bar_at(id, file.entity_id(), at);
+            file
+        });
+        // A file that held nothing brings no tab, but leaves one to type in.
+        let gone = blank && (file.is_some() || self.bar_tabs(id).len() > 1);
+        if gone && let Some(removed) = self.conns.remove_query(&tab) {
+            self.forget_in_bar(removed.entity_id());
+            self.drop_queries(&[removed], cx);
+        }
+        match (other, front) {
+            (Some(other), _) => {
+                self.conns.show_other(id, other);
+            }
+            (None, Some(front)) if !(gone && front == tab) => {
+                self.conns.show_query(&front);
+            }
+            (None, _) => {
+                if let Some(file) = &file {
+                    self.conns.show_query(file);
+                }
+            }
+        }
+        if let Some(active) = active {
+            self.conns.activate(active);
+        }
+        if was_shown && gone {
+            self.focus_front(window, cx);
+        }
+        self.sync_open_tables(cx);
+        self.persist_session(cx);
     }
 }
 

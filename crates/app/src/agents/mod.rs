@@ -99,6 +99,7 @@ use crate::Startup;
 pub use hello::{ConnectedNews, connected_line};
 pub use hold_api::{forget_terminal, holder, holds_terminal, is_finished, release, sync_holds, tabs_closed};
 pub(crate) use hold_api::{check_hold, claim_file, hold_of, release_files_of};
+pub(crate) use hub_tabs::file_held;
 pub use labels::{rename_agent, shown_name};
 pub(crate) use labels::{name_guest, name_of_agent, owner_name, register_call, terminal_owner};
 pub use service::start;

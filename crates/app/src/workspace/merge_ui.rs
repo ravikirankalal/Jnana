@@ -307,8 +307,14 @@ impl Workspace {
     }
 }
 
-/// A query tab with nothing in it: no file, no text, nothing running.
+/// A query tab with nothing in it: no file, no text, nothing running, no
+/// results on show and no agent with it.
 fn is_blank(tab: &Entity<QueryTab>, cx: &gpui_kit::App) -> bool {
     let t = tab.read(cx);
-    !t.is_table_tab() && t.file_path().is_none() && !t.is_running() && t.sql(cx).trim().is_empty()
+    !t.is_table_tab()
+        && t.file_path().is_none()
+        && !t.is_running()
+        && !t.shows_something()
+        && t.sql(cx).trim().is_empty()
+        && !crate::agents::file_held(tab.entity_id(), cx)
 }

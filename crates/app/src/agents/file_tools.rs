@@ -113,19 +113,43 @@ fn pick(client: ClientId, tabs: Vec<Entity<QueryTab>>, args: &Value, cx: &gpui_k
 
 /// The answer to a call that names the scratch tab or one of its files,
 /// both gone: what to use instead, and never another tab in its place.
-fn scratch_asked(named: &str) -> Option<AgentError> {
+fn scratch_asked(named: &str, cx: &gpui_kit::App) -> Option<AgentError> {
     let named = named.trim();
     let lower = named.to_lowercase();
     let path = std::path::Path::new(named);
-    let old_file = path.extension().is_some_and(|x| x == "sql")
-        && path.parent().and_then(std::path::Path::file_name).is_some_and(|folder| folder == "scratch")
-        && path.is_absolute();
-    (lower == "scratch" || lower.ends_with(" scratch") || old_file).then(|| {
-        err(
-            Code::NoFile,
-            "Jnana has no scratch tab any more. What was in it is now an ordinary script, scratch.sql, in the connection's Jnana folder: open it with open_file {\"path\": \"scratch.sql\"}, or call open_file with no path for a new untitled tab.",
-        )
-    })
+    let old_file = path.is_absolute() && path.extension().is_some_and(|x| x == "sql") && crate::scratch_move::is_old(path);
+    if !(lower == "scratch" || lower.ends_with(" scratch") || old_file) {
+        return None;
+    }
+    // The script it became, by the name the move gave it: of the file asked
+    // for, of the connection named, or else of each one there was.
+    let old_dir = match path.parent() {
+        Some(dir) if old_file => dir.to_path_buf(),
+        _ => crate::scratch_move::old_dir(cx),
+    };
+    let profiles = jnana_connections::ProfileStore::global(cx).read(cx);
+    let mut scripts: Vec<(String, String)> = Vec::new();
+    for (old, new) in crate::scratch_move::moved(&old_dir) {
+        let Some(id) = old.file_stem().and_then(|s| s.to_str()).and_then(|s| Uuid::parse_str(s).ok()) else { continue };
+        let Some(connection) = profiles.profile(profiles.resolve(id)).map(|p| p.display_name()) else { continue };
+        let asked = if old_file { old == path } else { lower == "scratch" || lower == format!("{} scratch", connection.to_lowercase()) };
+        let Some(file) = new.file_name().and_then(|n| n.to_str()).filter(|_| asked && new.is_file()) else { continue };
+        let script = (connection, file.to_string());
+        if !scripts.contains(&script) {
+            scripts.push(script);
+        }
+    }
+    let became = match scripts.as_slice() {
+        [] => "Call open_file with no path for a new untitled tab.".to_string(),
+        [(connection, file)] => format!(
+            "What was in it is now an ordinary script, {file}, in {connection}'s Jnana folder: open it with open_file {{\"path\": \"{file}\"}}, or call open_file with no path for a new untitled tab."
+        ),
+        many => format!(
+            "What was in it is now in ordinary scripts in the connections' Jnana folders ({}): open one with open_file {{\"path\": \"<name>\", \"connection\": \"<connection>\"}}, or call open_file with no path for a new untitled tab.",
+            many.iter().map(|(connection, file)| format!("{file} of {connection}")).collect::<Vec<_>>().join(", ")
+        ),
+    };
+    Some(err(Code::NoFile, format!("Jnana has no scratch tab any more. {became}")))
 }
 
 /// A file the agent opened (it may edit, save and run those).
@@ -136,7 +160,7 @@ fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<
             return Err(err(Code::NoFile, "you have no file open; call open_file first"));
         }
         let file = pick(client, mine, args, cx).ok_or_else(|| {
-            args["file"].as_str().and_then(scratch_asked).unwrap_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))
+            args["file"].as_str().and_then(|named| scratch_asked(named, cx)).unwrap_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))
         })?;
         super::tab_return::remember(client, &file, cx);
         Ok(file)
@@ -155,7 +179,7 @@ pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut
         // No file by that name: its schema tab is said for what it is (phase
         // 34), also to a call that needs the file before its own run.
         let file = pick(client, tabs, args, cx).ok_or_else(|| {
-            if let Some(gone) = args["file"].as_str().and_then(scratch_asked) {
+            if let Some(gone) = args["file"].as_str().and_then(|named| scratch_asked(named, cx)) {
                 return gone;
             }
             super::schema_tabs::refusal(client, args, true, t, cx)

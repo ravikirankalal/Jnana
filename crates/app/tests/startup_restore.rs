@@ -40,11 +40,16 @@ fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut Tes
     std::fs::write(&script, "SELECT 1;").unwrap();
     let missing = dir.join("gone-since.sql");
     let unknown = Uuid::new_v4();
+    // An earlier version's scratch tab was open too.
+    let old = dir.join("scratch").join(format!("{}.sql", shop.id));
+    std::fs::create_dir_all(dir.join("scratch")).unwrap();
+    std::fs::write(&old, "SELECT 'from scratch';").unwrap();
     let text = format!(
         "front {prod}\n\
          connection {shop}\n\
          file {shop} {script}\n\
          file {shop} {missing}\n\
+         file {shop} {old}\n\
          connection {unknown}\n\
          file {unknown} {script}\n\
          connection {prod}\n\
@@ -55,10 +60,17 @@ fn relaunch_brings_back_the_listed_connections_and_connects_nothing(cx: &mut Tes
         shop = shop.id,
         script = script.display(),
         missing = missing.display(),
+        old = old.display(),
     );
     std::fs::write(dir.join(SESSION_FILE), text).unwrap();
 
     let ui = boot_bare(cx, true);
+    cx.run_until_parked();
+
+    // The scratch file became a script, and the session names that now.
+    let kept = std::fs::read_to_string(dir.join(SESSION_FILE)).unwrap();
+    assert!(!old.exists(), "moved");
+    assert!(kept.contains("scratch.sql") && !kept.contains(&old.display().to_string()), "{kept}");
 
     // Phase 21 (contract: restore after restart): the saved connections the
     // file lists come back, in order, with the current one in front; one
