@@ -36,7 +36,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected", "disabled_because", "tooltip"]),
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
     ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle", "told"]),
-    ("EmptyState::new", &["tone", "description", "rich_description", "action", "inline"]),
+    ("EmptyState::new", &["tone", "description", "rich_description", "action", "other_action", "inline"]),
+    ("BarStart::new", &["window_buttons", "panel_line", "control"]),
     ("Stamp::new", &["text"]),
     ("PointerRow::new", &["icon", "tone", "on_click"]),
     // `muted`: no agent is live here (board AG, AGL3, AGL8): meaning.
