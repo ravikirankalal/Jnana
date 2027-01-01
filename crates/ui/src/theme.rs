@@ -241,6 +241,37 @@ mod tests {
         });
     }
 
+    /// A primary key has a key's colour: 25° of hue or more from the accent
+    /// (the table chosen and the rows pointed at on a schema map), a table's
+    /// mark and a foreign key, so that a line arriving at it is told from them
+    /// without its arrow head.
+    #[gpui_kit::test]
+    fn a_primary_key_is_neither_the_accent_nor_a_table(cx: &mut gpui_kit::TestAppContext) {
+        use crate::Accent;
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            for mode in [KitThemeMode::Dark, KitThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let key = Accent::PrimaryKey.color(cx);
+                let others = [
+                    ("the accent", theme.primary),
+                    ("its lines", theme.ring),
+                    ("a table", Accent::TabTable.color(cx)),
+                    ("a foreign key", Accent::ForeignKey.color(cx)),
+                ];
+                for (name, other) in others {
+                    let apart = (key.h - other.h).abs() * 360.;
+                    let apart = apart.min(360. - apart);
+                    assert!(apart >= 25., "{mode:?}: a primary key is {apart}° from {name}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn table_names_are_olive_and_keywords_and_data_types_the_accent() {
         // Table names (`type`) are lime-olive at 600; keywords are the
@@ -424,7 +455,7 @@ mod tests {
             ];
             text.extend(["comment", "keyword", "string", "type"].map(|n| (n.to_string(), syntax(n))));
             use crate::Accent::*;
-            text.extend([RunTime, RolledBack, Schema, CodeBlock, TabTerminal, TabQuery, TabTable, TabView, ForeignKey, You, Agent].map(|a| (format!("{a:?}"), a.hex(false))));
+            text.extend([RunTime, RolledBack, Schema, CodeBlock, TabTerminal, TabQuery, TabTable, TabView, PrimaryKey, ForeignKey, You, Agent].map(|a| (format!("{a:?}"), a.hex(false))));
             text.extend([TypeNumber, TypeTime, TypeBool, TypeStructured].map(|a| (format!("{a:?}"), a.hex(false))));
             for (name, colour) in text {
                 let worst = surfaces.map(|s| contrast(colour, s)).into_iter().fold(f32::MAX, f32::min);

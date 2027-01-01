@@ -2,7 +2,7 @@
 //! that can be switched at any time and the columns used most on top.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: none new. Keys in emerald and apricot, types in their families'
+//! - Colour: none new. Keys in olive and apricot, types in their families'
 //!   hues, a table or view in its tab's: what the Edit schema tab, the schema
 //!   map and the tab bar already say.
 //! - Type: the name of a column is the one strong word of its line; its type

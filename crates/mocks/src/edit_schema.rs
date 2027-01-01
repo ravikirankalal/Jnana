@@ -15,7 +15,7 @@
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour, four meanings, each with a glyph or a word: amber, red and green
-//!   for a change, a loss, an addition, as everywhere; emerald and apricot for
+//!   for a change, a loss, an addition, as everywhere; olive and apricot for
 //!   the two keys, as on the schema map; what a type holds in four hues more
 //!   (text is plain ink, unknown is muted); all else is neutral.
 //! - Type: the table's name is the biggest thing on the page, a column's name

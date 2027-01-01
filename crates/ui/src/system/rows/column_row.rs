@@ -118,7 +118,7 @@ impl RenderOnce for ColumnRow {
         let theme = cx.theme();
         let (hover, active) = (theme.list_hover, theme.list_active);
         let mono = theme.mono_font_family.clone();
-        let (primary, foreign) = (Accent::TabTable.color(cx), Accent::ForeignKey.color(cx));
+        let (primary, foreign) = (Accent::PrimaryKey.color(cx), Accent::ForeignKey.color(cx));
         let family = TypeFamily::of(&self.data_type);
         let ink = family.ink(cx);
         let part = |what: &str| SharedString::from(format!("{}-{what}", self.id));
