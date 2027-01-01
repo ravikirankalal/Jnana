@@ -536,11 +536,22 @@ fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
     let prod = add_prod(cx);
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: prod, schema: "public".into(), name: "orders".into() }, window, cx)));
-    ui.look(cx, |window, _| assert!(shown(window, "path-read-only"), "the quiet Read-only label"));
+    // The status bar says it after the name, in every tab kind; a table tab
+    // has no line of its own for it.
+    ui.look(cx, |window, _| {
+        let name = window.find("status-connection-name").bounds();
+        let word = window.find("status-read-only");
+        assert_eq!(word.label(), Some("Read-only"));
+        assert!(word.bounds().left() >= name.right(), "after the name: {name:?} {:?}", word.bounds());
+        assert!(window.try_find("path-read-only").is_none());
+    });
     let tab = ui.front(cx);
     let availability = tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_availability(cx));
     let availability = format!("{availability:?}");
     assert!(availability.starts_with("Disabled") && availability.contains("nfs-prod is read-only, so rows can’t be edited."), "{availability}");
+    // A query tab keeps its own word on the path line too.
+    ui.press(cx, "secondary-t");
+    ui.look(cx, |window, _| assert!(window.try_find("status-read-only").is_some() && window.try_find("path-read-only").is_some()));
 }
 
 #[gpui_kit::test]

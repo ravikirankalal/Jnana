@@ -22,7 +22,6 @@
 //! crate's, and so are the filter popover's rows, drawn here.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div,
@@ -89,20 +88,6 @@ pub(crate) fn filter_button(id: &'static str, count: usize, said: impl Into<Shar
     }
 }
 
-/// The path row.
-fn path(id: &'static str, table: &'static str, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    h_flex()
-        .w_full()
-        .h(jnana_ui::BAR_HEIGHT)
-        .px_3()
-        .items_center()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(Label::new(format!("shop / {table}")).id(part(id, "path")).text_xs().text_color(theme.muted_foreground))
-        .into_any_element()
-}
-
 fn choices() -> Vec<SharedString> {
     ["100", "500", "1,000", "10,000", "No limit"].into_iter().map(SharedString::from).collect()
 }
@@ -137,9 +122,9 @@ fn result(id: &'static str, rows: &'static [&'static [&'static str]], line: Bott
     v_flex().size_full().child(div().w_full().flex_1().min_h_0().child(table)).child(line).into_any_element()
 }
 
-/// One table tab in a frame: path row, the query's line, tabs, what is in
-/// front.
-fn tab(id: &'static str, table: &'static str, bar: QueryBar, strip: ResultStrip, height: f32, body: AnyElement, cx: &App) -> AnyElement {
+/// One table tab in a frame: the query's line, tabs, what is in front. No
+/// line stands over the query's: the tab's label names the table.
+fn tab(id: &'static str, bar: QueryBar, strip: ResultStrip, height: f32, body: AnyElement, cx: &App) -> AnyElement {
     let border = cx.theme().border;
     // The id keeps one frame's line under the rows apart from the next's.
     v_flex()
@@ -147,14 +132,11 @@ fn tab(id: &'static str, table: &'static str, bar: QueryBar, strip: ResultStrip,
         .w_full()
         .border_1()
         .border_color(border)
-        .child(path(id, table, cx))
         .child(bar)
         .child(strip)
         .child(div().w_full().h(rems(height)).overflow_hidden().child(body))
         .into_any_element()
 }
-
-const ORDERS: &str = "public / orders";
 
 /// Two conditions, changed since the last run: Activity in front, that run's
 /// block in it.
@@ -162,14 +144,14 @@ fn pending(cx: &App) -> AnyElement {
     let id = "tq-pending";
     let read = LogBlock::new(part(id, "a"), HELD_SQL).name("orders").finished("18:41:02").took("12 ms").outcome(MarkKind::Read, "Read").line("500 rows");
     let body = v_flex().size_full().justify_end().child(read).into_any_element();
-    tab(id, ORDERS, two(id).run(true, |_, _, _| {}), tabs(id, 0, 2), BODY, body, cx)
+    tab(id, two(id).run(true, |_, _, _| {}), tabs(id, 0, 2), BODY, body, cx)
 }
 
 /// The long query, cut or opened.
 fn long(id: &'static str, grid_id: &'static str, open: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let body = result(grid_id, ROWS, line(), window, cx);
     let bar = plain(id, LONG_SQL).filter(filter_button(id, 6, "6 conditions")).expand(open, |_, _, _| {});
-    tab(id, ORDERS, bar, tabs(id, 1, 2), BODY, body, cx)
+    tab(id, bar, tabs(id, 1, 2), BODY, body, cx)
 }
 
 /// A condition's row, as the filter popover draws it.
@@ -240,16 +222,16 @@ fn popover(window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(Button::new(part(id, "apply")).primary().xsmall().label("Apply")),
         );
     let body = div().relative().size_full().child(rows).into_any_element();
-    let framed = tab(id, ORDERS, two(id), tabs(id, 1, 2), 15., body, cx);
-    // Under the button: past the path row and the query's line.
-    div().relative().w_full().child(framed).child(div().absolute().top(rems(4.4)).right(rems(7.)).child(panel)).into_any_element()
+    let framed = tab(id, two(id), tabs(id, 1, 2), 15., body, cx);
+    // Under the button: past the query's line.
+    div().relative().w_full().child(framed).child(div().absolute().top(rems(2.3)).right(rems(7.)).child(panel)).into_any_element()
 }
 
 fn running(cx: &App) -> AnyElement {
     let id = "tq-running";
     let body = v_flex().size_full().items_center().justify_center().child(LoadingRow::new("Waiting for the server…").id(part(id, "waiting"))).into_any_element();
     let strip = ResultStrip::named(part(id, "tabs"), 1, |_, _, _| {}).statements(3).item(ResultItem::new(1, "Rows"));
-    tab(id, ORDERS, two(id), strip, BODY, body, cx)
+    tab(id, two(id), strip, BODY, body, cx)
 }
 
 fn editing(cx: &App) -> AnyElement {
@@ -259,7 +241,7 @@ fn editing(cx: &App) -> AnyElement {
         .child(edit_flow::strip("tq-edit-strip", State::Waiting, edit_flow::TABLE, false, cx))
         .child(div().w_full().flex_1().min_h_0().overflow_hidden().child(edit_flow::rows("tq-edit-rows", edit_flow::QUIET, cx)))
         .into_any_element();
-    tab(id, ORDERS, plain(id, ALL_SQL), tabs(id, 1, 7).item(ResultItem::new(2, "Held orders").rows(128).as_of("18:42").closable()), 11., body, cx)
+    tab(id, plain(id, ALL_SQL), tabs(id, 1, 7).item(ResultItem::new(2, "Held orders").rows(128).as_of("18:42").closable()), 11., body, cx)
 }
 
 fn section(id: &'static str, title: &'static str, meta: &'static str, content: AnyElement) -> AnyElement {
@@ -267,19 +249,19 @@ fn section(id: &'static str, title: &'static str, meta: &'static str, content: A
 }
 
 fn render(window: &mut Window, cx: &mut App) -> AnyElement {
-    let plain_rows = |id: &'static str, grid_id: &'static str, table: &'static str, bar: QueryBar, window: &mut Window, cx: &mut App| {
+    let plain_rows = |id: &'static str, grid_id: &'static str, bar: QueryBar, window: &mut Window, cx: &mut App| {
         let body = result(grid_id, ALL_ROWS, line(), window, cx);
-        tab(id, table, bar, tabs(id, 1, 1), BODY, body, cx)
+        tab(id, bar, tabs(id, 1, 1), BODY, body, cx)
     };
-    let short = plain_rows("tq-short", "tq-short-grid", ORDERS, plain("tq-short", ALL_SQL), window, cx);
+    let short = plain_rows("tq-short", "tq-short-grid", plain("tq-short", ALL_SQL), window, cx);
     let cut = long("tq-cut", "tq-cut-grid", false, window, cx);
     let opened = long("tq-open", "tq-open-grid", true, window, cx);
     let changed = pending(cx);
     let filters = popover(window, cx);
     let waiting = running(cx);
-    let endless = plain_rows("tq-endless", "tq-endless-grid", ORDERS, plain("tq-endless", NO_LIMIT_SQL).limit(None, choices(), |_, _, _| {}), window, cx);
+    let endless = plain_rows("tq-endless", "tq-endless-grid", plain("tq-endless", NO_LIMIT_SQL).limit(None, choices(), |_, _, _| {}), window, cx);
     let edits = editing(cx);
-    let view = plain_rows("tq-view", "tq-view-grid", "reporting / monthly_order_totals", plain("tq-view", VIEW_SQL), window, cx);
+    let view = plain_rows("tq-view", "tq-view-grid", plain("tq-view", VIEW_SQL), window, cx);
     let alone = |id: &'static str, width: f32, bar: QueryBar, cx: &App| {
         div().id(part(id, "alone")).w(rems(width)).max_w_full().border_1().border_color(cx.theme().border).child(bar).into_any_element()
     };
@@ -299,7 +281,7 @@ fn render(window: &mut Window, cx: &mut App) -> AnyElement {
         .child(section("tq-s6", "Running", "", waiting))
         .child(section("tq-s7", "No limit", "", endless))
         .child(section("tq-s8", "Edit mode", "its strip over the rows, the line unchanged", edits))
-        .child(section("tq-s9", "A view in another schema", "", view))
+        .child(section("tq-s9", "A view", "", view))
         .child(section("tq-s10", "Your own statement", "the grid shows its rows", other))
         .child(section("tq-s11", "Narrower", "the query gives way", narrower))
         .child(section("tq-s12", "Narrow", "then the words on the buttons", narrow))

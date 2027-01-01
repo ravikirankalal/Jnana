@@ -270,6 +270,7 @@ impl Workspace {
                 // Short beside a shortened engine (no version yet: whole).
                 let short = !info.version.trim().is_empty() && self.status_engine_fit.get() != EngineFit::Full;
                 let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
+                let read_only = connections.profile(id).filter(|p| p.read_only).map(|p| read_only_reason(&p.display_name()));
                 // Board CS: the status bar follows the front tab, terminals
                 // included ("Terminal 1: Session lost" + Reconnect).
                 let front = self.front_terminal_word(id, cx).map(|(t, w)| (t.read(cx).title().to_string(), w));
@@ -279,18 +280,23 @@ impl Workspace {
                 let told = conn_line::status_line(&front_state, self.sessions.since(id, now), &name, front.as_ref().map(|(t, w)| (t.as_str(), w.clone())));
                 let lost = state == ConnState::Lost || told.is_some();
                 if connections.waits_for_keychain(id) {
-                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, short, cx), Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
+                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, short, read_only.clone(), cx), Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
                 } else if let Some((word, text, actions)) = told {
                     // Run 12e: after the user's Esc on an open, Retry.
                     let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
                     let actions = self.without_box_retry(id, actions, cx);
-                    let named = (!words_name_it(&word)).then(|| connection_name(&name, env, short, cx));
+                    // Words that name the connection themselves still say
+                    // it is read-only.
+                    let named = match words_name_it(&word) {
+                        false => Some(connection_name(&name, env, short, read_only.clone(), cx)),
+                        true => read_only.clone().map(|reason| read_only_word(reason, cx)),
+                    };
                     bar = bar.lead(cs_segment("status-connection-state", &word, named, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);
                     }
                 } else {
-                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, short, cx), None, cx));
+                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, short, read_only.clone(), cx), None, cx));
                     // CS row 3: another tab's lost session, named at the
                     // right end.
                     if let Some(title) = self.lost_tab_title(id, cx) {
@@ -336,7 +342,7 @@ impl Workspace {
                     // As in the approved mockup: plain gaps, no dividers.
                     .when_some(known(&info.current_database), |bar, db| bar.left(segment(db).text_color(muted)))
                     // Run 8: a table or view tab shows its table's schema
-                    // (as its path does), not its session's.
+                    // (as its tab's name does), not its session's.
                     .when_some(
                         self.active_tab()
                             .and_then(|t| t.read(cx).table_target().map(|t| t.schema().clone()))
@@ -430,9 +436,10 @@ impl Workspace {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let state = crate::session::state_of(connections, id);
                 let env = connections.profile(id).and_then(|p| p.environment).filter(|e| e.is_marked());
+                let read_only = connections.profile(id).filter(|p| p.read_only).map(|p| read_only_reason(&p.display_name()));
                 if connections.waits_for_keychain(id) {
                     // Why it doesn't connect: macOS's keychain prompt waits.
-                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, false, cx), Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
+                    bar = bar.lead(state_segment(id, state, connection_name(&name, env, false, read_only, cx), Some(jnana_connections::KEYCHAIN_WAIT.to_string()), cx));
                 } else if let Some((word, text, actions)) = conn_line::status_line(&state, self.sessions.since(id, now), &name, None) {
                     // Board CS: the same words, mark and buttons as the
                     // switcher (idle offers Connect, row 9; Password
@@ -441,7 +448,10 @@ impl Workspace {
                     let text = if word == ConnWord::WaitingForConnect { word.label().to_string() } else { text };
                     let actions = conn_line::after_a_stop(actions, self.open_stopped(id, cx));
                     let actions = self.without_box_retry(id, actions, cx);
-                    let named = (!words_name_it(&word)).then(|| connection_name(&name, env, false, cx));
+                    let named = match words_name_it(&word) {
+                        false => Some(connection_name(&name, env, false, read_only, cx)),
+                        true => read_only.map(|reason| read_only_word(reason, cx)),
+                    };
                     bar = bar.lead(cs_segment("status-connection-state", &word, named, text, cx));
                     for button in cs_buttons(me.clone(), id, &actions) {
                         bar = bar.right(button);
@@ -679,9 +689,31 @@ fn words_name_it(word: &ConnWord) -> bool {
     matches!(word, ConnWord::Connecting | ConnWord::Reconnecting | ConnWord::NotAnswering { .. } | ConnWord::PasswordRefused)
 }
 
+/// Why connection `name` says "Read-only", in its tooltip.
+pub(super) fn read_only_reason(name: &str) -> SharedString {
+    format!("{name} is read-only: statements that write are refused.").into()
+}
+
+/// The quiet word for a read-only connection, the reason on hover: seen in
+/// every tab before anything is tried.
+fn read_only_word(reason: SharedString, cx: &App) -> AnyElement {
+    div()
+        .id("status-read-only")
+        .test_support()
+        .aria_label("Read-only")
+        .flex_none()
+        .text_xs()
+        .font_weight(FontWeight::NORMAL)
+        .text_color(cx.theme().muted_foreground)
+        .child("Read-only")
+        .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+        .into_any_element()
+}
+
 /// The connection's name, the bar's strong text, cut when long and whole in
-/// its tooltip; Production and Staging say so beside it, never cut.
-fn connection_name(name: &str, env: Option<Environment>, short: bool, cx: &App) -> AnyElement {
+/// its tooltip; Production and Staging say so beside it, never cut, and so
+/// does a read-only connection.
+fn connection_name(name: &str, env: Option<Environment>, short: bool, read_only: Option<SharedString>, cx: &App) -> AnyElement {
     let whole = SharedString::from(name.to_string());
     let tip = whole.clone();
     let said = env.map_or_else(|| whole.clone(), |e| format!("{name}, {}", e.label()).into());
@@ -712,6 +744,7 @@ fn connection_name(name: &str, env: Option<Environment>, short: bool, cx: &App) 
                     .child(jnana_ui::environment_word(e, short)),
             )
         })
+        .children(read_only.map(|reason| read_only_word(reason, cx)))
         .into_any_element()
 }
 
