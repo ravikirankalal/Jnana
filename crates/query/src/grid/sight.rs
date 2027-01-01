@@ -22,7 +22,9 @@ impl ResultsGrid {
     /// none of which shows is committed as an ordinary change, and the grid
     /// keeps the keyboard.
     pub(crate) fn settle_out_of_sight(table: &Entity<TableState<Self>>, bounds: gpui_kit::Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        if !table.read(cx).delegate().is_typing() || in_sight(table.read(cx), bounds, cx) {
+        // A value typed into in the panel doesn't depend on its cell showing.
+        let grid = table.read(cx).delegate();
+        if !grid.is_typing() || grid.typing_in_panel() || in_sight(table.read(cx), bounds, cx) {
             return;
         }
         let table = table.clone();

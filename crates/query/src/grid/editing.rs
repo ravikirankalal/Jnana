@@ -35,6 +35,9 @@ pub(crate) struct Typing {
 
 pub(super) struct CellEditor {
     pub(super) cell: EditCell,
+    /// The field is in the panel under the rows, not in the cell: a value of
+    /// several lines or too long for it.
+    pub(super) panel: bool,
     /// The field's text as it was filled with the cell's value (NULL: empty).
     opened: String,
     /// A keystroke or a paste changed the field.
@@ -62,6 +65,8 @@ pub(super) struct Read {
     pub(super) measured: SharedString,
     /// Its lines, counted to a field's most rows.
     pub(super) lines: usize,
+    /// Its characters, for the panel's header.
+    pub(super) chars: usize,
 }
 
 /// Lines of a value measured for the field's width, and characters of each.
@@ -135,10 +140,16 @@ impl ResultsGrid {
         if crate::formats::unshown(&self.columns[c], text.as_deref()) {
             return;
         }
-        let (field, subscription) = Self::new_field(text.unwrap_or_default(), window, cx);
+        let text = text.unwrap_or_default();
+        let panel = self.paneled && super::field::wants_panel(&text);
+        let (field, subscription) = if panel { Self::new_panel_field(text, window, cx) } else { Self::new_field(text, window, cx) };
+        if panel {
+            self.keep_whole_open(window, cx);
+        }
         let opened = field.value(cx);
         self.left_behind = None;
         self.editor = Some(CellEditor {
+            panel,
             cell: (r, c),
             opened,
             touched: false,
@@ -162,6 +173,7 @@ impl ResultsGrid {
             misfit: self.misfit(col, Some(&text)).into(),
             measured: text.split(['\n', '\r']).take(MEASURED_LINES).map(|line| line.chars().take(MEASURED_CHARS).collect::<String>()).collect::<Vec<_>>().join("\n").into(),
             lines: text.split('\n').take(MEASURED_LINES).count(),
+            chars: text.chars().count(),
         };
         if let Some(editor) = self.editor.as_mut() {
             editor.read = read;
@@ -184,6 +196,24 @@ impl ResultsGrid {
     /// Drops what was typed into the cell being edited.
     pub fn cancel_edit(&mut self) {
         self.editor = None;
+    }
+
+    /// Whether the open cell's field is the panel's.
+    pub(crate) fn typing_in_panel(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.panel)
+    }
+
+    /// The field typed into in the panel.
+    pub(crate) fn panel_area(&self) -> Option<Entity<gpui_kit::component::input::TextareaState>> {
+        match &self.editor.as_ref().filter(|e| e.panel)?.field {
+            super::field::Field::Lines(area) => Some(area.clone()),
+            super::field::Field::Line(_) => None,
+        }
+    }
+
+    /// The characters of what is typed, counted when it changed.
+    pub(crate) fn typed_chars(&self) -> Option<(usize, usize)> {
+        self.editor.as_ref().map(|e| (e.read.chars, e.cell.1))
     }
 
     /// Opens the cell at table row and column for typing, selects it and

@@ -28,6 +28,8 @@ pub(crate) fn block_header(cx: &App) -> Pixels {
 pub fn mounted_grid(rows: ResultSet, window: &mut Window, cx: &mut App) -> MountedGrid {
     let mut grid = ResultsGrid::new(rows, window, cx);
     grid.set_compact(true);
+    // A block has no room under it for the panel of a whole value.
+    grid.without_panel();
     let row = grid.row_size().table_row_height();
     // A result with no rows: the block says "No results found" itself, in a
     // row under the grid's box, so the grid draws its header and no "No

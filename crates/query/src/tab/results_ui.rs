@@ -241,7 +241,11 @@ impl QueryTab {
                     }))
                     .separator();
             }
+            let whole = table.clone();
             let mut menu = menu
+                .item(PopupMenuItem::new("Show whole value").action(Box::new(ShowWholeValue)).on_click(move |_, window, cx| {
+                    whole.update(cx, |t, cx| ResultsGrid::open_whole(t, window, cx));
+                }))
                 .menu("Copy value", Box::new(CopyCell))
                 .item(
                     PopupMenuItem::new(format!("Copy {rows_label}")).action(Box::new(CopyResults)).on_click(move |_, window, cx| {

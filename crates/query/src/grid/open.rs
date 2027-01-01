@@ -107,7 +107,7 @@ impl ResultsGrid {
         }
         let lines = typing.lines;
         let at = editor.at.clone();
-        div()
+        let open = div()
             .absolute()
             .inset_0()
             // Where the cell stands, for the room the next frame gives the
@@ -117,67 +117,84 @@ impl ResultsGrid {
                     window.on_next_frame(|window, _| window.refresh());
                 }
             })
-            .when(self.mono(kind), |this| this.font_family(mono.clone()).text_size(rems(COMPACT_TEXT)))
+            .when(self.mono(kind), |this| this.font_family(mono.clone()).text_size(rems(COMPACT_TEXT)));
+        Self::typing_keys(open, &cx.entity(), lines).child(cell).into_any_element()
+    }
+
+    /// The keys that are the grid's while a field is typed into, in the cell
+    /// or in the panel: one set for both. `lines`: the field holds several
+    /// lines, whose arrows move the cursor.
+    pub(crate) fn typing_keys(around: Div, table: &Entity<TableState<Self>>, lines: bool) -> Div {
+        type Table = Entity<TableState<ResultsGrid>>;
+        fn with(table: &Table, cx: &mut App, act: impl FnOnce(&mut TableState<ResultsGrid>, &mut Context<TableState<ResultsGrid>>)) {
+            table.update(cx, |t, cx| act(t, cx));
+        }
+        let (enter, down, up, tab, back_tab, paste, escape, alt) =
+            (table.clone(), table.clone(), table.clone(), table.clone(), table.clone(), table.clone(), table.clone(), table.clone());
+        around
             // Enter is the grid's: the field passes a plain one on to the
             // platform, which types a newline over the selected value. ⌘↵
             // goes on, to run the query.
-            .capture_action(cx.listener(|table, enter: &Enter, window, cx| {
-                if enter.secondary {
-                    table.delegate_mut().commit_edit(cx);
-                    table.focus_handle(cx).focus(window, cx);
-                    cx.notify();
+            .capture_action(move |pressed: &Enter, window, cx| {
+                if pressed.secondary {
+                    with(&enter, cx, |table, cx| {
+                        table.delegate_mut().commit_edit(cx);
+                        table.focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    });
                 } else {
                     cx.stop_propagation();
-                    Self::step_from_cell(table, !enter.shift, window, cx);
+                    let next = !pressed.shift;
+                    with(&enter, cx, |table, cx| Self::step_from_cell(table, next, window, cx));
                 }
-            }))
+            })
             // The arrows leave a one-line field; in several lines they move
             // the cursor.
             .when(!lines, |this| {
-                this.capture_action(cx.listener(|table, _: &MoveDown, window, cx| {
+                this.capture_action(move |_: &MoveDown, window, cx| {
                     cx.stop_propagation();
-                    Self::step_from_cell(table, true, window, cx);
-                }))
-                .capture_action(cx.listener(|table, _: &MoveUp, window, cx| {
+                    with(&down, cx, |table, cx| Self::step_from_cell(table, true, window, cx));
+                })
+                .capture_action(move |_: &MoveUp, window, cx| {
                     cx.stop_propagation();
-                    Self::step_from_cell(table, false, window, cx);
-                }))
+                    with(&up, cx, |table, cx| Self::step_from_cell(table, false, window, cx));
+                })
             })
             // Tab and Shift-Tab: ahead of the field and of Root's focus moves.
-            .capture_action(cx.listener(|table, _: &IndentInline, window, cx| {
+            .capture_action(move |_: &IndentInline, window, cx| {
                 cx.stop_propagation();
-                Self::tab_from_cell(table, false, window, cx);
-            }))
-            .capture_action(cx.listener(|table, _: &OutdentInline, window, cx| {
+                with(&tab, cx, |table, cx| Self::tab_from_cell(table, false, window, cx));
+            })
+            .capture_action(move |_: &OutdentInline, window, cx| {
                 cx.stop_propagation();
-                Self::tab_from_cell(table, true, window, cx);
-            }))
+                with(&back_tab, cx, |table, cx| Self::tab_from_cell(table, true, window, cx));
+            })
             // A paste with breaks by the keys, ahead of the one-line field.
             .when(!lines, |this| {
-                this.capture_action(cx.listener(|table, _: &Paste, window, cx| {
+                this.capture_action(move |_: &Paste, window, cx| {
                     let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()).filter(|t| has_breaks(t)) else { return };
                     cx.stop_propagation();
-                    Self::add_breaking(table, &text, window, cx);
-                }))
+                    with(&paste, cx, |table, cx| Self::add_breaking(table, &text, window, cx));
+                })
             })
             // Esc is caught as the field's own action, ahead of it, so it
             // never keeps the text: a key listener would not see it, as the
             // table's Escape (drop the selection) is bound around the field.
-            .capture_action(cx.listener(|table, _: &Escape, window, cx| {
+            .capture_action(move |_: &Escape, window, cx| {
                 cx.stop_propagation();
-                table.delegate_mut().cancel_edit();
-                table.focus_handle(cx).focus(window, cx);
-                cx.notify();
-            }))
+                with(&escape, cx, |table, cx| {
+                    table.delegate_mut().cancel_edit();
+                    table.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                });
+            })
             // Alt-Enter types a line break.
-            .capture_key_down(cx.listener(|table, e: &KeyDownEvent, window, cx| {
+            .capture_key_down(move |e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "enter" && e.keystroke.modifiers.alt {
                     cx.stop_propagation();
-                    Self::add_breaking(table, "\n", window, cx);
+                    with(&alt, cx, |table, cx| Self::add_breaking(table, "\n", window, cx));
                 }
-            }))
-            .child(cell)
-            .into_any_element()
+            })
     }
 }
 

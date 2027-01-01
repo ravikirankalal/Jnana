@@ -27,6 +27,12 @@ pub(super) fn has_breaks(text: &str) -> bool {
     text.contains(['\n', '\r', '\t'])
 }
 
+/// Whether a value is typed into in the panel rather than in its cell: one of
+/// several lines, or longer than [`SELECTED_UP_TO`].
+pub(super) fn wants_panel(text: &str) -> bool {
+    has_breaks(text) || text.chars().nth(SELECTED_UP_TO).is_some()
+}
+
 impl Field {
     pub(super) fn value(&self, cx: &App) -> String {
         match self {
@@ -86,7 +92,7 @@ impl ResultsGrid {
     /// at the end.
     pub(super) fn new_field(text: String, window: &mut Window, cx: &mut Context<TableState<Self>>) -> (Field, Subscription) {
         if has_breaks(&text) {
-            let (field, subscription) = Self::new_lines(String::new(), window, cx);
+            let (field, subscription) = Self::new_lines(String::new(), false, window, cx);
             field.replace(text, window, cx);
             return (field, subscription);
         }
@@ -105,9 +111,21 @@ impl ResultsGrid {
         (Field::Line(input), subscription)
     }
 
-    /// Several lines filled with `after`, the cursor before it.
-    fn new_lines(after: String, window: &mut Window, cx: &mut Context<TableState<Self>>) -> (Field, Subscription) {
-        let area = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, MOST_ROWS).submit_on_enter(true).default_value(after));
+    /// The panel's field filled with `text`, the cursor at its end.
+    pub(super) fn new_panel_field(text: String, window: &mut Window, cx: &mut Context<TableState<Self>>) -> (Field, Subscription) {
+        let (field, subscription) = Self::new_lines(String::new(), true, window, cx);
+        field.replace(text, window, cx);
+        (field, subscription)
+    }
+
+    /// Several lines filled with `after`, the cursor before it; `panel`: as
+    /// tall as the panel gives, else growing with its rows.
+    fn new_lines(after: String, panel: bool, window: &mut Window, cx: &mut Context<TableState<Self>>) -> (Field, Subscription) {
+        let area = cx.new(|cx| {
+            let state = TextareaState::new(window, cx);
+            let state = if panel { state.soft_wrap(true) } else { state.auto_grow(1, MOST_ROWS) };
+            state.submit_on_enter(true).default_value(after)
+        });
         let subscription = cx.subscribe_in(&area, window, |table, _, event: &InputEvent, window, cx| Self::field_event(table, event, window, cx));
         area.update(cx, |area, cx| area.focus(window, cx));
         (Field::Lines(area), subscription)
@@ -153,11 +171,17 @@ impl ResultsGrid {
                 let head = value.get(..selected.start).unwrap_or(&value);
                 let tail = value.get(selected.end..).unwrap_or_default();
                 let before = format!("{head}{added}");
-                let (field, subscription) = Self::new_lines(tail.to_string(), window, cx);
+                // A break typed or pasted into a cell goes on in the panel.
+                let panel = table.delegate().paneled;
+                let (field, subscription) = Self::new_lines(tail.to_string(), panel, window, cx);
                 field.replace(before, window, cx);
+                if panel {
+                    table.delegate_mut().keep_whole_open(window, cx);
+                }
                 let Some(editor) = table.delegate_mut().editor.as_mut() else { return };
                 editor.field = field;
-        editor.rows.set(MOST_ROWS);
+                editor.panel = panel;
+                editor.rows.set(MOST_ROWS);
                 editor.subscription = subscription;
             }
         }

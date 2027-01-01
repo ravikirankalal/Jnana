@@ -522,6 +522,13 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - The docked Activity panel is gone (phase 29, below).
 - The query block (`QueryBar`, board `table-query-bar`) sits above the tab row on one line: Views, the table query read-only in SQL colours (no label, box or caret), then Filter, Limit and Run at the right end; one hairline under it. Filter carries the number of conditions and holds, in its popover, the sort, grouping and hidden columns (`SetLine`) over the conditions. Run's dot is the one "not yet run" mark.
 
+## A cell's whole value (board `whole-value`)
+
+- ⇧↵ (Shift+Enter) on a cell of a tab's grid opens and closes a panel docked under the rows (`DockedPanel`, its height dragged and kept with the tab's other docked panel). It also opens from the button at a cut cell's end, a double click on a cut cell of a grid not being edited, the cell's menu, the palette and View. It follows the chosen cell.
+- Read: the value as the server sent it, wrapped (Wrap turns it off); JSON can be laid out (whitespace only; Copy gives the value as sent); NULL, empty and a value that isn't there are said; a very long one shows its first 262,144 characters, then "Show all". A grid that can't be edited says why under the value.
+- Typed into: a value of several lines or over 80 characters, and a break typed into an open cell, are edited here, with the open cell's own keys. It is the same field and pending change as the cell's; closing, choosing another cell or scrolling keeps what was typed, Esc takes it back.
+- Terminal blocks and Activity have no panel.
+
 ## Activity beside the results (phase 29, board `result-activity`)
 
 - The output of a query or table tab is one tab row (`ResultTabs`): Activity pinned at the left, then one tab per result of the last run, then Plan; the receipt and commands stay at the right end while a result is in front.

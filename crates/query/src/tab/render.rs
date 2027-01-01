@@ -338,6 +338,13 @@ impl QueryTab {
             .on_action(cx.listener(|this, _: &jnana_ui::actions::FindInSql, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(Self::on_copy_results))
             .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
+            // ⇧↵ in a grid, the palette and the View menu.
+            .on_action(cx.listener(|this, _: &ShowWholeValue, window, cx| {
+                if let Some(table) = this.front_table() {
+                    table.update(cx, |t, cx| ResultsGrid::toggle_whole(t, window, cx));
+                }
+                cx.notify();
+            }))
             .size_full()
             .bg(theme.background)
             .map(|this| match (panel, dock) {

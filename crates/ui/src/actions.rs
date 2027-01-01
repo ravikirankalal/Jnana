@@ -27,6 +27,9 @@ actions!(
         CloseWindow,
         CopyCell,
         CopyRow,
+        /// Open or close the panel with the selected cell's whole value
+        /// (⇧↵ in a grid).
+        ShowWholeValue,
         DeleteRows,
         EditCell,
         SetCellNull,
@@ -343,6 +346,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // the grid), and set NULL.
         key_binding("enter", Box::new(EditCell), Some(RESULTS_CONTEXT), cx),
         key_binding("f2", Box::new(EditCell), Some(RESULTS_CONTEXT), cx),
+        // The selected cell's whole value, in the panel under the rows
+        // (board `whole-value`); in an open cell ⇧↵ is still the cell above.
+        key_binding("shift-enter", Box::new(ShowWholeValue), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-n", Box::new(SetCellNull), Some(RESULTS_CONTEXT), cx),
         // Edit mode: undo what is open over the selected cell (in an open
         // cell the field's own ⌘Z answers first).
@@ -493,6 +499,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Maximize results panel", Box::new(MaximizeOutput), None),
         ("Dock results panel right or bottom", Box::new(DockOutput), None),
         ("Show activity", Box::new(ToggleActivity), None),
+        ("Show whole value", Box::new(ShowWholeValue), Some(RESULTS_CONTEXT)),
         ("Copy value", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Delete rows (edit mode)", Box::new(DeleteRows), Some(RESULTS_CONTEXT)),
         ("Edit the selected cell (edit mode)", Box::new(EditCell), Some(RESULTS_CONTEXT)),

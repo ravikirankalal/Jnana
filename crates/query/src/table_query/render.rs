@@ -25,7 +25,18 @@ impl ResultsControls {
             .tooltip(if self.editing { "Leave edit mode" } else { "Edit rows" })
             .shortcut(Box::new(jnana_ui::actions::ToggleEditMode), Some(QUERY_CONTEXT))
             .on_click(cx.listener(|this, _, window, cx| this.user_toggle_edit(window, cx)));
-        let button = match self.edit_blocked(cx) {
+        let blocked = self.edit_blocked(cx);
+        // A value read in the panel under the rows says the same.
+        if let Some(grid) = self.grid() {
+            let note = blocked.clone().map(gpui_kit::SharedString::from);
+            if grid.read(cx).delegate().value_note() != note {
+                grid.update(cx, |t, cx| {
+                    t.delegate_mut().set_value_note(note);
+                    cx.notify();
+                });
+            }
+        }
+        let button = match blocked {
             Some(why) => button.disabled_because(why),
             None => button,
         };

@@ -27,9 +27,10 @@ fn long() -> String {
     "a".repeat(300)
 }
 
-/// A table of [`ROWS`] rows in edit mode: row 0 holds long text in `name` and
-/// `note`, row 1 two lines in `name`, the last row six lines in `note`.
-fn editing(cx: &mut TestAppContext) -> (Entity<TableState<ResultsGrid>>, Entity<ResultsControls>, VisualTestContext) {
+/// A table of [`ROWS`] rows in edit mode: row 0 holds long text in `name`
+/// (typed in the panel), row 1 two lines in `name`; `note` holds 80
+/// characters in the first and last rows (typed in the cell).
+pub(super) fn editing(cx: &mut TestAppContext) ->(Entity<TableState<ResultsGrid>>, Entity<ResultsControls>, VisualTestContext) {
     setup(cx);
     let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
     let id = profile.id;
@@ -48,8 +49,9 @@ fn editing(cx: &mut TestAppContext) -> (Entity<TableState<ResultsGrid>>, Entity<
                                     _ => "b".to_string(),
                                 };
                                 let note = match row {
-                                    0 => "n".repeat(300),
-                                    r if r == ROWS - 1 => "a\nb\nc\nd\ne\nf".to_string(),
+                                    // The longest a cell itself takes.
+                                    0 => "n".repeat(80),
+                                    r if r == ROWS - 1 => "n".repeat(80),
                                     _ => "x".to_string(),
                                 };
                                 [(row + 1).to_string(), name, "5".to_string(), note]
@@ -79,7 +81,7 @@ fn editing(cx: &mut TestAppContext) -> (Entity<TableState<ResultsGrid>>, Entity<
 }
 
 /// Twice: the field's room follows from where its cell was last drawn.
-fn draw(vcx: &mut VisualTestContext) {
+pub(super) fn draw(vcx: &mut VisualTestContext) {
     for _ in 0..2 {
         vcx.run_until_parked();
         vcx.update(|window, cx| {
@@ -90,24 +92,24 @@ fn draw(vcx: &mut VisualTestContext) {
     vcx.run_until_parked();
 }
 
-fn open(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext, row: usize, col: usize) {
+pub(super) fn open(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext, row: usize, col: usize) {
     draw(vcx);
     controls.update_in(vcx, |c, window, cx| c.on_double_click(row, col, window, cx));
     draw(vcx);
 }
 
-fn type_in(vcx: &mut VisualTestContext, text: &str) {
+pub(super) fn type_in(vcx: &mut VisualTestContext, text: &str) {
     vcx.simulate_input(text);
     draw(vcx);
 }
 
-fn key(vcx: &mut VisualTestContext, keys: &str) {
+pub(super) fn key(vcx: &mut VisualTestContext, keys: &str) {
     vcx.simulate_keystrokes(keys);
     draw(vcx);
 }
 
 /// "row column=value" for each uncommitted change.
-fn changes(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext) -> Vec<String> {
+pub(super) fn changes(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext) -> Vec<String> {
     let changes = controls.read_with(vcx, |c, cx| c.agent_pending_changes(cx));
     changes
         .iter()
@@ -137,13 +139,13 @@ fn assert_kept_and_closed(table: &Entity<TableState<ResultsGrid>>, vcx: &mut Vis
 #[gpui_kit::test]
 fn a_cell_scrolled_out_of_its_rows_keeps_what_was_typed(cx: &mut TestAppContext) {
     let (table, controls, mut vcx) = editing(cx);
-    open(&controls, &mut vcx, 0, NAME);
+    open(&controls, &mut vcx, 2, NAME);
     type_in(&mut vcx, "z");
     assert!(typing(&table, &mut vcx), "in sight, it stays open");
     table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
     draw(&mut vcx);
     assert_kept_and_closed(&table, &mut vcx);
-    assert_eq!(changes(&controls, &mut vcx), [format!("0 name={}z", long())]);
+    assert_eq!(changes(&controls, &mut vcx), ["2 name=z"]);
 }
 
 #[gpui_kit::test]
@@ -163,7 +165,7 @@ fn a_cell_scrolled_out_of_its_columns_keeps_what_was_typed(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn typing_on_after_scrolling_away_adds_to_the_value(cx: &mut TestAppContext) {
     let (table, controls, mut vcx) = editing(cx);
-    open(&controls, &mut vcx, 0, NAME);
+    open(&controls, &mut vcx, 2, NAME);
     type_in(&mut vcx, "z");
     table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
     draw(&mut vcx);
@@ -172,23 +174,23 @@ fn typing_on_after_scrolling_away_adds_to_the_value(cx: &mut TestAppContext) {
     assert!(typing(&table, &mut vcx), "open again, scrolled back into view");
     type_in(&mut vcx, "r");
     key(&mut vcx, "enter");
-    assert_eq!(changes(&controls, &mut vcx), [format!("0 name={}zqr", long())]);
+    assert_eq!(changes(&controls, &mut vcx), ["2 name=zqr"]);
 }
 
 #[gpui_kit::test]
 fn once_the_selection_has_moved_a_key_replaces_again(cx: &mut TestAppContext) {
     let (table, controls, mut vcx) = editing(cx);
-    open(&controls, &mut vcx, 0, NAME);
+    open(&controls, &mut vcx, 2, NAME);
     type_in(&mut vcx, "z");
     table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
     draw(&mut vcx);
-    for row in [1, 0] {
+    for row in [3, 2] {
         table.update(&mut vcx, |t, cx| t.set_selected_cell(row, NAME, cx));
         draw(&mut vcx);
     }
     key(&mut vcx, "q");
     key(&mut vcx, "enter");
-    assert_eq!(changes(&controls, &mut vcx), ["0 name=q"]);
+    assert_eq!(changes(&controls, &mut vcx), ["2 name=q"]);
 }
 
 /// A hidden column's cell closes too, and a key then replaces nothing in the
@@ -222,11 +224,11 @@ fn one_key_adds_to_a_long_value_and_replaces_a_short_one(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn the_field_stays_inside_the_grid(cx: &mut TestAppContext) {
     let (table, controls, mut vcx) = editing(cx);
-    // A long value in the last column.
+    // A value as long as a cell takes, in the last column.
     open(&controls, &mut vcx, 0, NOTE);
     assert_inside(&table, &mut vcx);
     key(&mut vcx, "escape");
-    // Several lines in the last row.
+    // And in the last row.
     table.update(&mut vcx, |t, cx| t.scroll_to_row(ROWS - 1, cx));
     open(&controls, &mut vcx, ROWS - 1, NOTE);
     assert_inside(&table, &mut vcx);

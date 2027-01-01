@@ -69,7 +69,7 @@ use jnana_ui::system::{EmptyState, LoadingRow};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
     NewConnection, NewTableTab, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,
-    ShowHistory, ShowSuggestions, TogglePinColumn, ToggleOutput, ToggleRawResults,
+    ShowHistory, ShowSuggestions, ShowWholeValue, TogglePinColumn, ToggleOutput, ToggleRawResults,
 };
 use uuid::Uuid;
 
@@ -154,6 +154,8 @@ pub mod test_support;
 mod cell_tab_tests;
 #[cfg(test)]
 mod long_cell_tests;
+#[cfg(test)]
+mod whole_value_tests;
 #[cfg(test)]
 mod edge_tests;
 
