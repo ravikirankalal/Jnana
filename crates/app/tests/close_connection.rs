@@ -213,6 +213,25 @@ fn an_agent_that_left_is_not_asked_about(cx: &mut TestAppContext) {
     assert!(!is_open(&ui, cx, id), "closed at once");
 }
 
+/// One that dropped without a goodbye still has its hold, and is not
+/// connected: no question.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agent_that_dropped_is_not_asked_about(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| {
+        jnana::agents::hold_for_test("Claude Code", id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    cx.update(jnana::agents::leave_for_test);
+    cx.run_until_parked();
+    assert!(cx.update(|cx| jnana::agents::holder(id, cx)).is_some(), "its hold is still there");
+    ask(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "closed at once");
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
 fn an_agents_hold_is_asked_about(cx: &mut TestAppContext) {

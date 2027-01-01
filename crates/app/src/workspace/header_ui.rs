@@ -866,29 +866,33 @@ impl Workspace {
                 })
         });
         let agent_part = agent.map(|agent| {
-            let holds = SharedString::from(format!("{agent} holds this connection"));
+            let label = SharedString::from(format!("{agent} holds this connection, open Agent"));
+            // A press opens the Agent page, where Release… is, whether
+            // Release… stands here or gave way to a button.
+            let ws = ws.clone();
+            let activate: Activate = Rc::new(move |window, cx| {
+                _ = ws.update(cx, |ws, cx| ws.open_agent_activity(window, cx));
+            });
+            let button = Button::new("connection-header-agent")
+                .text()
+                .xsmall()
+                .min_w_0()
+                .max_w_full()
+                .gap(rems(0.25))
+                .tooltip(label.clone())
+                .accessibility_label(label)
+                .child(AgentMark::new("connection-header-agent-mark", agent.clone()).small())
+                .when(!bare, |b| b.child(div().id("connection-header-agent-name").test_support().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(agent)));
             h_flex()
-                .id("connection-header-agent")
-                .test_support()
-                .aria_label(holds.clone())
-                // Alone, the mark is never cut and says who on hover. With
-                // its name, short of room the name is cut with "…", never
-                // drawn over what stands beside it: the words before it
-                // give way first.
-                .map(|d| {
-                    if bare {
-                        d.flex_none().tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(holds.clone()).build(window, cx))
-                    } else {
-                        d.min_w(rems(4.5))
-                    }
-                })
-                .overflow_hidden()
+                // Alone, the mark is never cut. With its name, short of room
+                // the name is cut with "…", never drawn over what stands
+                // beside it: the words before it give way first.
+                .map(|d| if bare { d.flex_none() } else { d.min_w(rems(4.5)).overflow_hidden() })
                 .items_center()
                 .gap(rems(0.25))
                 .pl(if busy { rems(0.375) } else { rems(0.) })
                 .when(!busy && !buttoned, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
-                .child(AgentMark::new("connection-header-agent-mark", agent.clone()).small())
-                .when(!bare, |d| d.child(div().id("connection-header-agent-name").test_support().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(violet).child(agent)))
+                .child(keyboard_button(button, activate).min_w_0())
         });
         let others_button = others.first().copied().map(|to| {
             let ws = ws.clone();

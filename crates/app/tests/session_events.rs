@@ -145,7 +145,12 @@ fn the_lines_left_and_right_meet_when_the_session_is_lost(cx: &mut TestAppContex
         let agent = window.find("connection-header-agent").bounds();
         assert!(agent.left() >= button.right() && agent.top() < button.bottom(), "beside {button:?}: {agent:?}");
         assert!(window.try_find("connection-header-agent-name").is_none(), "the mark alone");
+        assert_eq!(window.find("connection-header-agent").label(), Some("CardBot holds this connection, open Agent"));
     });
+    // A press goes to the Agent page, where Release… is.
+    ui.click(cx, "connection-header-agent");
+    let view = ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx));
+    assert_eq!(view, jnana::workspace::SidebarView::Agent);
 }
 
 #[gpui_kit::test]
