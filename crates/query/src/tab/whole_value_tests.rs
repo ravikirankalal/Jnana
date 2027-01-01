@@ -596,6 +596,60 @@ fn enter_among_blind_letters_opens_no_cell(cx: &mut TestAppContext) {
     }
 }
 
+/// Taking blind typing back (⌘⌫, ⌘Z) touches no row.
+#[gpui_kit::test]
+fn taking_blind_typing_back_changes_nothing(cx: &mut TestAppContext) {
+    let mac = cfg!(target_os = "macos");
+    for back in [if mac { "cmd-backspace" } else { "ctrl-backspace" }, if mac { "cmd-z" } else { "ctrl-z" }] {
+        let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+        let table = grid(&tab, &mut vcx);
+        choose(&table, &mut vcx, 1, 3);
+        answer_late(&tab, &mut vcx);
+        key(&mut vcx, KEEP);
+        key(&mut vcx, "1");
+        key(&mut vcx, "2");
+        arrive(&mut vcx);
+        key(&mut vcx, back);
+        assert_eq!(changes(&controls, &mut vcx), Vec::<String>::new(), "{back}");
+    }
+}
+
+/// A run cancelled with its new grid already drawn: the next one takes the
+/// keyboard and chooses the same cell again.
+#[gpui_kit::test]
+fn the_run_after_a_cancelled_one_keeps_the_keyboard_and_the_cell(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 3);
+    tab.update(&mut vcx, |t, _| t.answer_rows_late(Duration::from_millis(500)));
+    key(&mut vcx, KEEP);
+    assert!(rows_have_keyboard(&tab, &mut vcx), "the empty grid");
+    // Esc on a run the server has begun (a simulated run has no canceller).
+    tab.update_in(&mut vcx, |t, window, cx| t.cancel_late(window, cx));
+    draw(&mut vcx);
+    arrive(&mut vcx);
+    key(&mut vcx, KEEP);
+    arrive(&mut vcx);
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    assert_eq!(chosen(&tab, &mut vcx), Some((0, 3)));
+    key(&mut vcx, "down");
+    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
+}
+
+/// With no cell chosen, an arrow starts again where the last one was.
+#[gpui_kit::test]
+fn an_arrow_after_escape_chooses_the_last_cell_again(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    for arrow in ["down", "up", "left", "right"] {
+        choose(&table, &mut vcx, 1, 3);
+        key(&mut vcx, "escape");
+        assert_eq!(chosen(&tab, &mut vcx), None);
+        key(&mut vcx, arrow);
+        assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)), "{arrow}");
+    }
+}
+
 /// The rows arrive while the keyboard is outside the tab (the palette,
 /// another tab): back in the tab, it goes on into them.
 #[gpui_kit::test]

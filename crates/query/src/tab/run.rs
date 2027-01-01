@@ -673,6 +673,17 @@ impl QueryTab {
                 // An Oracle block returns its result sets after its own
                 // count: the first of them is the statement's first result.
                 let returned = (matches!(summary.outcome, StreamOutcome::Affected(_)) && !more.is_empty()).then(|| more.remove(0));
+                // A table query that failed or was cancelled drops its new
+                // grid, and with it what came from the rows before: hold
+                // that again for the next ones.
+                if self.run_kind == Some(RunKind::Table)
+                    && matches!(summary.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_))
+                    && let Some(OutputBody::Rows(table)) = self.outputs.get(stmt).map(|o| &o.body)
+                    && !(stopping && table.read(cx).delegate().fetched_rows() > 0)
+                {
+                    let table = table.clone();
+                    self.hold_rows_again(&table, window, cx);
+                }
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 output.more = more;
                 output.elapsed = summary.elapsed;

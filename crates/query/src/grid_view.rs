@@ -54,7 +54,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::base::actions::{SelectNextColumn, SelectPrevColumn};
+use gpui_kit::base::actions::{SelectDown, SelectNextColumn, SelectPrevColumn, SelectUp};
 use gpui_kit::component::scroll::{ScrollableMask, Scrollbar};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme};
@@ -342,11 +342,11 @@ fn wheeled(pointing: Entity<Pointing>) -> Wheel {
     })
 }
 
-/// The arrows into the cells: the kit's table starts choosing rows and, with
-/// ← or →, columns, so ← or → with no cell chosen chooses one (the first
-/// value of the chosen row, else of the first) and a keyboard alone reaches
-/// every cell.
-fn into_cells(table: &Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut App) {
+/// The arrows into the cells: the kit's table chooses rows and columns once
+/// its selection is cleared, so an arrow with no cell chosen chooses one and a
+/// keyboard alone reaches every cell: where one was last chosen, else the
+/// first. With a row chosen, ← or → goes to its first value.
+fn into_cells(table: &Entity<TableState<ResultsGrid>>, sideways: bool, window: &mut Window, cx: &mut App) {
     // A cell's field keeps its own arrows.
     if !table.focus_handle(cx).is_focused(window) {
         return;
@@ -356,7 +356,12 @@ fn into_cells(table: &Entity<TableState<ResultsGrid>>, window: &mut Window, cx: 
     if state.selected_cell().is_some() || grid.row_count() == 0 || grid.columns().is_empty() {
         return;
     }
-    let (row, col) = (state.selected_row().unwrap_or(0), grid.lead());
+    let (row, col) = match state.selected_row() {
+        // ↑ and ↓ move a chosen row, as the table does.
+        Some(_) if !sideways => return,
+        Some(row) => (row, grid.lead()),
+        None => grid.starting_place(),
+    };
     table.update(cx, |t, cx| {
         t.set_selected_cell(row, col, cx);
         t.scroll_to_row(row, cx);
@@ -449,11 +454,14 @@ impl Render for GridView {
         let edges = (matches!(self.host, Host::Tab) && self.table.read(cx).delegate().is_editing())
             .then(|| div().absolute().inset_0().child(Edges::new(&self.table, header)));
         let (left, right) = (self.table.clone(), self.table.clone());
+        let (up, down) = (self.table.clone(), self.table.clone());
         let root = div()
             .relative()
             .size_full()
-            .capture_action(move |_: &SelectPrevColumn, window, cx| into_cells(&left, window, cx))
-            .capture_action(move |_: &SelectNextColumn, window, cx| into_cells(&right, window, cx));
+            .capture_action(move |_: &SelectPrevColumn, window, cx| into_cells(&left, true, window, cx))
+            .capture_action(move |_: &SelectNextColumn, window, cx| into_cells(&right, true, window, cx))
+            .capture_action(move |_: &SelectUp, window, cx| into_cells(&up, false, window, cx))
+            .capture_action(move |_: &SelectDown, window, cx| into_cells(&down, false, window, cx));
         // A tab's grid alone has the panel for a whole value under it; ↵ there
         // on a grid not edited puts the keyboard into it.
         let whole = match self.host {
@@ -473,6 +481,7 @@ impl Render for GridView {
             DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             viewport.set(Some(bounds));
             ResultsGrid::settle_out_of_sight(&view.read(cx).table.clone(), bounds, window, cx);
+            ResultsGrid::note_chosen(&view.read(cx).table.clone(), cx);
             let width = Some(bounds.size.width);
             // The grid is in this frame now: the keyboard may come to it.
             let table = view.read(cx).table.clone();

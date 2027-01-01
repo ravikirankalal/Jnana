@@ -37,6 +37,7 @@ impl ResultsControls {
     pub(crate) fn forget_arrows(&mut self) {
         if let Some(held) = self.held_rows.as_mut() {
             held.moved = (0, 0);
+            held.handover.forget_arrows();
         }
     }
 

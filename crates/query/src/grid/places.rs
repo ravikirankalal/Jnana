@@ -1,7 +1,8 @@
 //! Where the uncommitted changes stand among the rows on show: each changed
 //! row's place, what kind of change it is and which columns it changed, kept
 //! sorted until the rows or the marks change, so a scroll asks without a pass
-//! over the rows; and going from the selected cell to a change.
+//! over the rows; going from the selected cell to a change; and where the
+//! last chosen cell was, for the arrows to start from.
 //!
 //! A changed row held out of view (not in these results) has no place here.
 //!
@@ -187,6 +188,23 @@ impl ResultsGrid {
         if !grid.data_col(col).is_some_and(|c| grid.is_pinned(c)) {
             table.scroll_to_col(col, cx);
         }
+    }
+
+    /// Keeps where the chosen cell is, for [`Self::starting_place`].
+    pub(crate) fn note_chosen(table: &Entity<TableState<Self>>, cx: &mut gpui_kit::App) {
+        let state = table.read(cx);
+        let Some(cell) = state.selected_cell() else { return };
+        if state.delegate().last_place != Some(cell) {
+            table.update(cx, |t, _| t.delegate_mut().last_place = Some(cell));
+        }
+    }
+
+    /// Where an arrow starts with no cell chosen: the last one chosen, as far
+    /// as it is still in the rows, else the first row's first cell.
+    pub(crate) fn starting_place(&self) -> (usize, usize) {
+        let (lead, last_row) = (self.lead(), self.row_count().saturating_sub(1));
+        let last_col = lead + self.view.len().saturating_sub(1);
+        self.last_place.map_or((0, lead), |(row, col)| (row.min(last_row), col.clamp(lead, last_col)))
     }
 
     /// Moves the keyboard here from `from` when this grid is next drawn, if

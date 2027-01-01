@@ -320,6 +320,19 @@ impl QueryTab {
         self.simulated_late = Some((after, true));
     }
 
+    /// Ends the late run under way (its columns already here, see
+    /// [`Self::answer_rows_late`]) as one the server cancelled: no rows come.
+    pub fn cancel_late(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.simulated_due) {
+            return;
+        }
+        let engine = self.engine(cx).unwrap_or(Engine::Postgres);
+        let Some(sql) = self.outputs.first().map(|o| o.sql.clone()) else { return };
+        let events = failed(0, &sql, "canceling statement due to user request");
+        // Its start has been applied.
+        self.play(engine, events.into_iter().skip(1).collect(), 1, window, cx);
+    }
+
     /// The events of a simulated run, then its end.
     fn play(&mut self, engine: Engine, events: Vec<StreamEvent>, total: usize, window: &mut Window, cx: &mut Context<Self>) {
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
@@ -421,8 +434,10 @@ impl QueryTab {
                     cx.spawn_in(window, async move |tab, cx| {
                         cx.background_executor().timer(after).await;
                         _ = tab.update_in(cx, |tab, window, cx| {
-                            tab.simulated_due = false;
-                            tab.play(engine, events, total, window, cx)
+                            // Not one cancelled meanwhile.
+                            if std::mem::take(&mut tab.simulated_due) {
+                                tab.play(engine, events, total, window, cx)
+                            }
                         });
                     })
                     .detach();

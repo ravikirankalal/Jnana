@@ -1,7 +1,8 @@
 //! What is pressed in a table tab while its rows aren't there (the chosen
 //! cell's included) never changes them: after a letter typed then, letters,
-//! ↵, F2, Space, ⌫ and Delete do nothing until a pause, a click, an arrow or
-//! Esc; and a key that changes data (↵, F2, ⌫ and Delete, ⌘⇧N, paste), held
+//! Space, every key that changes data, ⌘Z and ⌘⇧Z do nothing until a pause,
+//! a click, an arrow or Esc; and a key that changes data (↵, F2, ⌫ and
+//! Delete, ⌘⇧N, paste), held
 //! since then, does nothing on its repeats. ⌘↵ acts every time, except its
 //! repeats once it has kept a text from the panel.
 //!
@@ -86,7 +87,7 @@ impl QueryTab {
         }
         // Any other key ends a hold. ⌘↵ is held only once it has kept a text
         // from the panel, so its repeats don't go on to run the query.
-        let keeps = run_or_keep && rows.as_ref().is_some_and(|t| t.read(cx).delegate().typing_in_panel());
+        let keeps = run_or_keep && !key.modifiers.shift && rows.as_ref().is_some_and(|t| t.read(cx).delegate().typing_in_panel());
         let holds = keeps || (away && changes_data(key, secondary));
         self.held_key = holds.then(|| Held { key: key.key.clone(), secondary, last: now });
         // In a text field (Find, a cell) the letters go where they are seen.
@@ -105,8 +106,13 @@ impl QueryTab {
         let Some(last) = self.typed_blind else { return };
         if now.saturating_duration_since(last) >= PAUSE || matches!(key.key.as_str(), "up" | "down" | "left" | "right" | "escape") {
             self.typed_blind = None;
-        } else if letter || (!key.modifiers.modified() && matches!(key.key.as_str(), "enter" | "f2" | "space" | "backspace" | "delete")) {
-            // Typing goes on: what would open or change a cell is part of it.
+        } else if letter
+            || changes_data(key, secondary)
+            || (secondary && key.key == "z")
+            || (!key.modifiers.modified() && key.key == "space")
+        {
+            // Typing goes on: what would open or change a cell, or take a
+            // change back, is part of it.
             self.typed_blind = Some(now);
             cx.stop_propagation();
         }

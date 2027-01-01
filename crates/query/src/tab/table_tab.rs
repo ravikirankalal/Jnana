@@ -286,6 +286,30 @@ impl QueryTab {
         }
     }
 
+    /// A table query failed or was cancelled with its new `table` already
+    /// drawn and about to go: what came to it from the rows before (the
+    /// keyboard, the chosen cell by its key) is held again for the next ones.
+    /// The arrows pressed for this run die with it.
+    pub(super) fn hold_rows_again(
+        &mut self,
+        table: &Entity<gpui_kit::component::table::TableState<crate::grid::ResultsGrid>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.focus_handle.clone();
+        let in_grid = table.read(cx).focus_handle(cx).is_focused(window);
+        if self.table.is_none() || !(in_grid || table.read(cx).delegate().awaits_keys()) {
+            return;
+        }
+        self.results_ui.update(cx, |c, cx| {
+            c.hold_rows(table, tab.clone(), cx);
+            c.forget_arrows();
+        });
+        if in_grid {
+            tab.focus(window, cx);
+        }
+    }
+
     /// What the held rows wait for: a run of the table on show, or its wait
     /// for a connection.
     fn rows_under_way(&self) -> bool {

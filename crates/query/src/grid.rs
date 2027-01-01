@@ -294,6 +294,9 @@ pub struct ResultsGrid {
     whole: Option<Box<whole::Whole>>,
     /// Whether the panel can be docked under this grid.
     paneled: bool,
+    /// The cell last seen chosen (view row, table column): arrows start there
+    /// again once none is.
+    last_place: Option<(usize, usize)>,
     /// Why the rows can't be edited, for a value read in the panel.
     value_note: Option<SharedString>,
     /// What is kept of the rows edits changed in this grid.
@@ -404,6 +407,7 @@ impl ResultsGrid {
             editor: None,
             whole: None,
             paneled: true,
+            last_place: None,
             value_note: None,
             saved: SavedRows::default(),
             added: NewRows::default(),
