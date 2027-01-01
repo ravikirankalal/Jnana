@@ -783,8 +783,7 @@ impl TerminalTab {
             self.result_capped(block),
             // Printed lines that are not drawn whole say so, and where all is.
             cut.as_ref().filter(|d| d.cut && shaped_none).map(|_| {
-                let whole = if has_bar { "Grid has the whole value; " } else { "" };
-                CappedLine::new(("terminal-block-cut", block.id), format!("Long values end in “…” here. {whole}Copy keeps every character.")).into_any_element()
+                CappedLine::new(("terminal-block-cut", block.id), "Long values end in “…” here. Copy keeps every character.").into_any_element()
             }),
             foot,
             open,
