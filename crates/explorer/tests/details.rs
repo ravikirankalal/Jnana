@@ -427,6 +427,23 @@ fn the_filter_opens_in_the_tabs_row_and_closes_again(cx: &mut TestAppContext) {
     assert!(!pane.there(cx, "inspector-places-filter"));
 }
 
+/// Away from the columns the arrows are the view's own: in the definition
+/// they move its cursor and choose no column.
+#[gpui_kit::test]
+fn the_arrows_choose_no_column_from_the_definition(cx: &mut TestAppContext) {
+    let pane = boot(cx, &["orders"]);
+    let mut details = orders(3);
+    details.ddl = Ok("CREATE TABLE orders (\n  c0 integer\n);".into());
+    pane.loaded(cx, details);
+    pane.click(cx, "inspector-places-tab-2");
+    // Into the definition's text.
+    pane.act(cx, |window, cx| window.click_at("inspector", point(px(100.), px(200.)), cx));
+    pane.press(cx, "down");
+    pane.press(cx, "enter");
+    pane.click(cx, "inspector-places-tab-0");
+    assert!(!pane.there(cx, "inspector-in-hand"), "no column was chosen");
+}
+
 /// The names of the panel's places, as a screen reader says them.
 fn places(pane: &Pane, cx: &mut TestAppContext) -> Vec<String> {
     let mut said = Vec::new();
@@ -441,7 +458,8 @@ fn the_chosen_place_stays_when_another_table_comes(cx: &mut TestAppContext) {
     let pane = boot(cx, &["orders", "customers", "paid"]);
     let on = |cx: &mut TestAppContext| pane.inspector.read_with(cx, |i, _| i.shown().0);
     pane.loaded(cx, orders(2));
-    assert_eq!(places(&pane, cx), ["Columns", "Keys & indexes, 0", "DDL"]);
+    // With no keys there is no count.
+    assert_eq!(places(&pane, cx), ["Columns", "Keys & indexes", "DDL"]);
     pane.click(cx, "inspector-places-tab-1");
     assert_eq!(on(cx), "keys");
     pane.loaded(cx, TableDetails::empty("public", "customers", ObjectKind::Table));

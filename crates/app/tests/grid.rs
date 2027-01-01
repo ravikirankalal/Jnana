@@ -9,6 +9,13 @@ use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, Focusable as _, TestAppContext};
 
+/// Rows as the table tab's own query brings them: only these give Filter's
+/// popover its columns (`replay` plays a run that is not the table's).
+fn replay_table(ui: &Ui, cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>, events: Vec<jnana_db::StreamEvent>) {
+    let tab = tab.clone();
+    ui.act(cx, move |window, cx| tab.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, events, window, cx)));
+}
+
 fn header(c: usize) -> ElementId {
     ElementId::from(("sort-header", c))
 }
@@ -95,18 +102,18 @@ fn a_typed_condition_keeps_its_column_when_grouping_stops(cx: &mut TestAppContex
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
     ui.settle_connection(cx);
-    ui.replay(cx, &tab, 1, orders(0));
+    replay_table(&ui, cx, &tab, orders(0));
     ui.act(cx, |w, cx| w.within("results-grid").right_click(header(1), cx));
     ui.click_label(cx, "Group by status");
     ui.settle_connection(cx);
     let grouped = rows(0, "SELECT status, count(*) FROM public.orders GROUP BY status", &[("status", "text"), ("count", "int8")], &[&[Some("paid"), Some("1")]], false);
-    ui.replay(cx, &tab, 1, grouped);
+    replay_table(&ui, cx, &tab, grouped);
 
     ui.click(cx, "table-query-bar-filter");
     ui.type_text(cx, "paid");
     ui.click(cx, "group-chip-remove");
     ui.settle_connection(cx);
-    ui.replay(cx, &tab, 1, orders(0));
+    replay_table(&ui, cx, &tab, orders(0));
 
     ui.click(cx, ("filter-value", 1usize));
     ui.press(cx, "enter");
@@ -123,15 +130,17 @@ fn a_table_tabs_condition_is_counted_and_removed_in_filters_popover(cx: &mut Tes
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
     ui.settle_connection(cx);
-    ui.replay(cx, &tab, 1, orders(0));
+    replay_table(&ui, cx, &tab, orders(0));
     let last = |cx: &mut TestAppContext| {
         cx.run_until_parked();
         let last = ui.run_requests(cx, &tab).last().cloned().unwrap_or_default();
         ui.settle_connection(cx);
-        ui.replay(cx, &tab, 1, orders(0));
+        replay_table(&ui, cx, &tab, orders(0));
         last
     };
 
+    // The click puts the keyboard in the new condition's value: what is
+    // typed at once is what is applied.
     ui.click(cx, "table-query-bar-filter");
     ui.type_text(cx, "1");
     ui.press(cx, "enter");

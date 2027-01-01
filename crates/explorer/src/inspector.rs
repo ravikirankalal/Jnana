@@ -36,7 +36,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _,
 };
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ForeignKeys, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails};
@@ -807,7 +807,8 @@ impl Render for Inspector {
             .children(why)
             .child(body)
             .children(foot);
-        panel.when_some(list, |panel, list| self.with_chooser(panel, list, cx))
+        // Found by tests as `inspector`, in every state it is drawn in.
+        panel.when_some(list, |panel, list| self.with_chooser(panel, list, cx)).test_support()
     }
 }
 

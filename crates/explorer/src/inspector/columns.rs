@@ -586,17 +586,25 @@ impl Inspector {
                     anchor.open_menu(window, cx);
                 }
             })
-            // The arrows walk the list and ↵ opens; Esc closes the filter,
-            // then gives the keyboard back.
+            // While the columns are on show the arrows walk the list and ↵
+            // opens (elsewhere they are the DDL's cursor, or the scroll);
+            // Esc closes the filter, then gives the keyboard back.
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                cx.stop_propagation();
-                this.walk(true, cx);
+                if this.filterable() {
+                    cx.stop_propagation();
+                    this.walk(true, cx);
+                }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                cx.stop_propagation();
-                this.walk(false, cx);
+                if this.filterable() {
+                    cx.stop_propagation();
+                    this.walk(false, cx);
+                }
             }))
             .capture_action(cx.listener(|this, _: &Enter, _, cx| {
+                if !this.filterable() {
+                    return;
+                }
                 cx.stop_propagation();
                 if let Some(name) = this.columns.selected.clone() {
                     this.open_column(&name, cx);
