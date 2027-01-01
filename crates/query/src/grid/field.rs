@@ -177,6 +177,9 @@ impl ResultsGrid {
                 field.replace(before, window, cx);
                 if panel {
                     table.delegate_mut().keep_whole_open(window, cx);
+                    if let Field::Lines(area) = &field {
+                        table.delegate().wrap_as_read(area, window, cx);
+                    }
                 }
                 let Some(editor) = table.delegate_mut().editor.as_mut() else { return };
                 editor.field = field;

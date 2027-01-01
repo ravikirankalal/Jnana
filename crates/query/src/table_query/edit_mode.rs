@@ -306,7 +306,15 @@ impl ResultsControls {
             return;
         }
         grid.update(cx, |t, cx| {
-            t.delegate_mut().begin_edit(row, col, window, cx);
+            let long = t.delegate_mut().begin_edit_with(row, col, false, window, cx);
+            if long {
+                // The panel reads the chosen cell.
+                t.set_selected_cell(row, col, cx);
+            } else if t.delegate().is_typing() {
+                // A column half out of view comes in whole, so the open cell
+                // and what is typed into it are inside the grid.
+                t.scroll_to_col(col, cx);
+            }
             cx.notify();
         });
     }

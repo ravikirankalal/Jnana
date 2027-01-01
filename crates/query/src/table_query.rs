@@ -230,6 +230,9 @@ pub struct ResultsControls {
     edits: edit_driver::Driver,
     meta: TableMeta,
     shown: Option<Shown>,
+    /// A table tab's grid last attached with the table query's rows: an open
+    /// panel goes on from it to the grid that replaces it.
+    panel_from: Option<Entity<TableState<ResultsGrid>>>,
     /// Edit mode is on (it stays on across a re-run of the table query).
     editing: bool,
     /// Where the keyboard was when the user turned edit mode on.
@@ -341,6 +344,7 @@ impl ResultsControls {
             edits: Default::default(),
             meta: TableMeta::Unknown,
             shown: None,
+            panel_from: None,
             editing: false,
             came_from: None,
             find,
@@ -599,6 +603,20 @@ impl ResultsControls {
                 self.land(table, window, cx);
             }
             return;
+        }
+        // The panel with a cell's whole value stays open over a re-run.
+        if from_table
+            && self.table.is_some()
+            && let Some(old) = self.panel_from.replace(table.clone())
+            && old != *table
+        {
+            let keys = match &self.meta {
+                TableMeta::Ready { keys, .. } => keys.clone(),
+                _ => Vec::new(),
+            };
+            if let Some(handover) = ResultsGrid::whole_handover(old.read(cx), &keys) {
+                table.update(cx, |t, cx| ResultsGrid::take_over(t, handover, window, cx));
+            }
         }
         let me = cx.entity().downgrade();
         // Requests come from the grid's own handlers, while its table state

@@ -527,6 +527,8 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - ⇧↵ (Shift+Enter) on a cell of a tab's grid opens and closes a panel docked under the rows (`DockedPanel`, its height dragged and kept with the tab's other docked panel). It also opens from the button at a cut cell's end, a double click on a cut cell of a grid not being edited, the cell's menu, the palette and View. It follows the chosen cell.
 - Read: the value as the server sent it, wrapped (Wrap turns it off); JSON can be laid out (whitespace only; Copy gives the value as sent); NULL, empty and a value that isn't there are said; a very long one shows its first 262,144 characters, then "Show all". A grid that can't be edited says why under the value.
 - Typed into: a value of several lines or over 80 characters, and a break typed into an open cell, are edited here, with the open cell's own keys. It is the same field and pending change as the cell's; closing, choosing another cell or scrolling keeps what was typed, Esc takes it back.
+- A value over 262,144 characters doesn't open for typing by itself (↵, F2, a double click, a typed letter): the panel reads it and offers "Edit all of it". Its length is told in bytes.
+- An open panel stays over a table tab's re-run, filter, sort and Commit, on the same row (by key) and column, else on the chosen cell. Selecting all of a value read and copying takes the value as sent, not the part or layout shown.
 - Terminal blocks and Activity have no panel.
 
 ## Activity beside the results (phase 29, board `result-activity`)

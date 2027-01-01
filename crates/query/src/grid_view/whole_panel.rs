@@ -7,7 +7,7 @@
 //! the panel and the value's look (`jnana_ui::system`).
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::input::{Escape, Textarea};
+use gpui_kit::component::input::{Copy as CopyText, Escape, Textarea};
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
@@ -62,7 +62,7 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
     );
     let copied = table.clone();
     let copy = IconButton::in_bar("whole-value-copy", AppIcon::Copy, "Copy value").on_click(move |_, _, cx| {
-        if let Some(text) = ResultsGrid::whole_copy(copied.read(cx)) {
+        if let Some(text) = ResultsGrid::whole_copy(copied.read(cx), cx) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     });
@@ -88,12 +88,24 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
                 .xsmall()
                 .h(relative(1.))
                 .aria_label(format!("Value of {name}"));
-            let shut = table.clone();
+            let (shut, copied, area) = (table.clone(), table.clone(), view.area.clone());
             let field = div()
                 .size_full()
                 .capture_action(move |_: &Escape, window, cx| {
                     cx.stop_propagation();
                     shut.update(cx, |t, cx| ResultsGrid::close_whole(t, window, cx));
+                })
+                // All that is shown, selected and copied, is the value: whole
+                // and as sent, not its first part or its layout.
+                .capture_action(move |_: &CopyText, _, cx| {
+                    let (selected, shown) = (area.read(cx).selected_range(), area.read(cx).text().len());
+                    if shown == 0 || selected.start != 0 || selected.end != shown {
+                        return;
+                    }
+                    if let Some(text) = ResultsGrid::whole_copy(copied.read(cx), cx) {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
                 })
                 .child(field);
             (WholeValue::new("whole-value-value", field), *code)
@@ -108,6 +120,9 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
     };
     if code {
         value = value.code();
+    }
+    if view.gone {
+        value = value.note("This row is no longer shown, so ↵ and Tab go nowhere. What you typed is here: Copy takes it.");
     }
     match typing {
         Some(typing) => {
@@ -130,13 +145,27 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
             }
         }
         None => {
-            if matches!(view.shown, ValueShown::Text { cut: true, .. }) {
+            let (cut, long) = match view.shown {
+                ValueShown::Text { cut, long, .. } => (cut, long),
+                _ => (false, false),
+            };
+            let opens = long && view.editable;
+            if cut {
                 let table = table.clone();
                 value = value
-                    .note("The first 262,144 characters. Copy takes the whole value.")
+                    .note(match opens {
+                        true => "The first 262,144 characters; it is too long to open for typing by itself. Copy takes the whole value.",
+                        false => "The first 262,144 characters. Copy takes the whole value.",
+                    })
                     .offer("Show all", move |_, _, cx| table.update(cx, ResultsGrid::show_all_of_value));
+            } else if opens {
+                value = value.note("Too long to open for typing by itself.");
             } else if let Some(note) = note {
                 value = value.note(note);
+            }
+            if opens {
+                let table = table.clone();
+                value = value.offer("Edit all of it", move |_, window, cx| table.update(cx, |t, cx| ResultsGrid::edit_all(t, window, cx)));
             }
         }
     }

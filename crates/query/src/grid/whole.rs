@@ -11,8 +11,14 @@ use gpui_kit::component::input::TextareaState;
 
 use super::*;
 
-/// Characters of a very long value shown before "Show all".
+/// Characters of a very long value shown before "Show all", and the most
+/// that opens for typing without being asked for.
 pub(crate) const SHOWN_CHARS: usize = 262_144;
+
+/// Whether a value is over [`SHOWN_CHARS`], counting no further than that.
+pub(super) fn too_long(value: &str) -> bool {
+    value.len() > SHOWN_CHARS && value.chars().nth(SHOWN_CHARS).is_some()
+}
 
 pub(super) struct Whole {
     open: bool,
@@ -21,6 +27,21 @@ pub(super) struct Whole {
     all: bool,
     area: Entity<TextareaState>,
     shows: Option<Shows>,
+    /// The cell to choose again once its row is here (a table query run
+    /// again).
+    want: Option<Wanted>,
+}
+
+/// A cell told apart by its row's key and its column's name.
+struct Wanted {
+    key: Vec<(String, Option<Box<str>>)>,
+    column: String,
+}
+
+/// What an open panel takes from the grid its rows were in to the next one.
+pub(crate) struct Handover {
+    wrap: bool,
+    want: Option<Wanted>,
 }
 
 /// What the panel shows of the value.
@@ -33,16 +54,17 @@ pub(crate) enum ValueShown {
     Empty,
     /// A marker stands where the value should: why.
     Unshown(SharedString),
-    /// The field holds it (its start, where `cut`).
-    Text { code: bool, json: bool, cut: bool },
+    /// The field holds it (its start, where `cut`). `long`: over
+    /// [`SHOWN_CHARS`], so it opens for typing only when asked.
+    Text { code: bool, json: bool, cut: bool, long: bool },
 }
 
-/// What the panel was last filled with: the cell, and its value as it was
-/// then (where it is in memory and how long: an edit or a re-read moves it).
+/// What the panel was last filled with: the cell, and the grid's revision
+/// then (rows arriving, an edit or a re-read move it).
 #[derive(Clone, PartialEq, Eq)]
 struct Key {
     cell: Option<(usize, usize)>,
-    value: Option<(usize, usize)>,
+    revision: u64,
     laid_out: bool,
     all: bool,
 }
@@ -66,6 +88,11 @@ pub(crate) struct WholeView {
     pub area: Entity<TextareaState>,
     pub wrap: bool,
     pub laid_out: bool,
+    /// This value can be typed into here.
+    pub editable: bool,
+    /// The value typed into is no longer shown in the grid: its row is
+    /// filtered out, or its column hidden.
+    pub gone: bool,
 }
 
 /// `json` with only whitespace added or removed outside its strings: laid out
@@ -122,6 +149,7 @@ fn lay_out(json: &str) -> String {
     out
 }
 
+/// Asked only of values not over [`SHOWN_CHARS`]: parsing reads it all.
 fn is_json(type_name: &str, value: &str) -> bool {
     let braced = value.trim_start().starts_with(['{', '[']);
     (braced || type_name.to_ascii_lowercase().contains("json")) && serde_json::from_str::<serde_json::Value>(value).is_ok()
@@ -159,7 +187,7 @@ impl ResultsGrid {
     fn whole_mut(&mut self, window: &mut Window, cx: &mut Context<TableState<Self>>) -> &mut Whole {
         self.whole.get_or_insert_with(|| {
             let area = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
-            Box::new(Whole { open: false, wrap: true, laid_out: false, all: false, area, shows: None })
+            Box::new(Whole { open: false, wrap: true, laid_out: false, all: false, area, shows: None, want: None })
         })
     }
 
@@ -239,10 +267,86 @@ impl ResultsGrid {
         cx.notify();
     }
 
-    /// The value to copy: as the server sent it (or as changed here), never
-    /// laid out; `None` where there is none to copy.
-    pub(crate) fn whole_copy(table: &TableState<Self>) -> Option<String> {
+    /// A field typed into in the panel wraps as the value read there did.
+    pub(super) fn wrap_as_read(&self, area: &Entity<TextareaState>, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        if self.whole.as_ref().is_some_and(|w| !w.wrap) {
+            area.update(cx, |area, cx| area.set_soft_wrap(false, window, cx));
+        }
+    }
+
+    /// Opens a value too long to open by itself for typing ("Edit all of it").
+    pub(crate) fn edit_all(table: &mut TableState<Self>, window: &mut Window, cx: &mut Context<TableState<Self>>) {
         let grid = table.delegate();
+        let Some((row, col)) = grid.whole_cell(table) else { return };
+        let (Some(row), Some(col)) = (grid.view_row(row), grid.table_col(col)) else { return };
+        table.delegate_mut().begin_edit_with(row, col, true, window, cx);
+        table.set_selected_cell(row, col, cx);
+        cx.notify();
+    }
+
+    /// What an open panel takes on to the grid that replaces this one (a
+    /// table query run again): how it reads, and the chosen cell told by its
+    /// row's key (`keys`: the key columns' names) and column. `None` while it
+    /// is closed.
+    pub(crate) fn whole_handover(table: &TableState<Self>, keys: &[String]) -> Option<Handover> {
+        let grid = table.delegate();
+        let whole = grid.whole.as_ref().filter(|w| w.open)?;
+        let want = grid.whole_cell(table).and_then(|(row, col)| {
+            let key = keys
+                .iter()
+                .map(|name| Some((name.clone(), grid.cell(row, grid.column_index(name)?).map(Into::into))))
+                .collect::<Option<Vec<_>>>()
+                .filter(|key| !key.is_empty())?;
+            Some(Wanted { key, column: grid.columns.get(col)?.name.clone() })
+        });
+        // One not yet found goes on to the next grid.
+        let want = want.or_else(|| whole.want.as_ref().map(|w| Wanted { key: w.key.clone(), column: w.column.clone() }));
+        Some(Handover { wrap: whole.wrap, want })
+    }
+
+    pub(crate) fn take_over(table: &mut TableState<Self>, from: Handover, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        if !table.delegate().paneled {
+            return;
+        }
+        let whole = table.delegate_mut().whole_mut(window, cx);
+        (whole.open, whole.wrap, whole.want) = (true, from.wrap, from.want);
+        cx.notify();
+    }
+
+    /// Chooses the cell asked for across a re-run once its row is here; one
+    /// the person has chosen since stands instead.
+    fn find_wanted(table: &mut TableState<Self>, cx: &mut Context<TableState<Self>>) {
+        let grid = table.delegate();
+        let Some(want) = grid.whole.as_ref().and_then(|w| w.want.as_ref()) else { return };
+        let chosen = table.selected_cell().is_some();
+        let found = (!chosen).then(|| {
+            let col = grid.table_col(grid.column_index(&want.column)?)?;
+            let keys = want.key.iter().map(|(name, value)| Some((grid.column_index(name)?, value.as_deref()))).collect::<Option<Vec<_>>>()?;
+            let row = (0..grid.row_count())
+                .find(|&row| grid.data_row(row).is_some_and(|r| keys.iter().all(|&(c, value)| grid.cell(r, c) == value)))?;
+            Some((row, col))
+        });
+        let found = found.flatten();
+        // With every row here and none of them it, there is nothing to wait for.
+        let over = chosen || found.is_some() || (grid.fetch != Fetch::Arriving && grid.row_count() > 0);
+        if over && let Some(whole) = table.delegate_mut().whole.as_mut() {
+            whole.want = None;
+        }
+        if let Some((row, col)) = found {
+            table.set_selected_cell(row, col, cx);
+            table.scroll_to_row(row, cx);
+            table.scroll_to_col(col, cx);
+        }
+    }
+
+    /// The value to copy: as the server sent it (or as changed here), never
+    /// laid out; while it is typed into, what its field holds. `None` where
+    /// there is none to copy.
+    pub(crate) fn whole_copy(table: &TableState<Self>, cx: &App) -> Option<String> {
+        let grid = table.delegate();
+        if let Some(area) = grid.panel_area() {
+            return Some(area.read(cx).value().to_string());
+        }
         let (row, col) = grid.whole_cell(table)?;
         let view_row = grid.view_row(row)?;
         if grid.unshown_in(view_row, Some(col)) > 0 {
@@ -267,26 +371,29 @@ impl ResultsGrid {
         if !table.delegate().whole_open() {
             return None;
         }
+        Self::find_wanted(table, cx);
         let grid = table.delegate();
         let cell = grid.whole_cell(table);
-        let value = cell.and_then(|(row, col)| match grid.mark(row, col).and_then(|m| m.typed.as_ref()) {
-            Some(typed) => typed.as_deref(),
-            None => grid.cell(row, col),
-        });
         let whole = grid.whole.as_ref()?;
         // Another cell is read from its start again, not laid out.
         let same = whole.shows.as_ref().is_some_and(|s| s.key.cell == cell);
         let (laid_out, all) = (same && whole.laid_out, same && whole.all);
-        let key = Key { cell, value: value.map(|v| (v.as_ptr() as usize, v.len())), laid_out, all };
+        let key = Key { cell, revision: grid.revision, laid_out, all };
         if whole.shows.as_ref().map(|s| &s.key) != Some(&key) {
             let (shows, text) = grid.read_value(key);
             let grid = table.delegate_mut();
             let whole = grid.whole.as_mut()?;
             (whole.laid_out, whole.all, whole.shows) = (laid_out, all, Some(shows));
             let area = whole.area.clone();
-            area.update(cx, |area, cx| area.set_value(text, window, cx));
+            // The same text keeps the place read to.
+            if *area.read(cx).text() != *text.as_str() {
+                area.update(cx, |area, cx| area.set_value(text, window, cx));
+            }
         }
-        let whole = table.delegate().whole.as_ref()?;
+        let grid = table.delegate();
+        let gone = grid.typing_in_panel() && grid.editor_position().is_none();
+        let editable = cell.is_some_and(|(row, col)| grid.is_editing() && !grid.is_locked(row) && !grid.rule(col).generated);
+        let whole = grid.whole.as_ref()?;
         let shows = whole.shows.as_ref()?;
         Some(WholeView {
             column: shows.column.clone(),
@@ -295,6 +402,8 @@ impl ResultsGrid {
             area: whole.area.clone(),
             wrap: whole.wrap,
             laid_out: whole.laid_out,
+            editable,
+            gone,
         })
     }
 
@@ -328,18 +437,25 @@ impl ResultsGrid {
                 (say(marker), ValueShown::Unshown(why.into()), String::new())
             }
             Some(v) => {
-                let chars = v.chars().count();
+                let long = too_long(v);
                 let binary = column.kind == ValueKind::Binary;
+                // A long value is told by its bytes: nothing reads it all.
                 let size = match v.strip_prefix("\\x").or_else(|| v.strip_prefix("0x")).filter(|_| binary) {
                     Some(hex) => counted(hex.len() / 2, "byte"),
-                    None if v.contains('\n') => format!("{}, {}", counted(v.split('\n').count(), "line"), counted(chars, "character")),
-                    None => counted(chars, "character"),
+                    None if long => counted(v.len(), "byte"),
+                    None => {
+                        let chars = counted(v.chars().count(), "character");
+                        match v.contains('\n') {
+                            true => format!("{}, {chars}", counted(v.split('\n').count(), "line")),
+                            false => chars,
+                        }
+                    }
                 };
-                let json = !binary && is_json(&type_name, v);
+                let json = !binary && !long && is_json(&type_name, v);
                 let laid = (key.laid_out && json).then(|| lay_out(v));
                 let text = laid.as_deref().unwrap_or(v);
                 let end = (!key.all).then(|| text.char_indices().nth(SHOWN_CHARS).map(|(at, _)| at)).flatten();
-                let shown = ValueShown::Text { code: json || binary || self.mono(column.kind), json, cut: end.is_some() };
+                let shown = ValueShown::Text { code: json || binary || self.mono(column.kind), json, cut: end.is_some(), long };
                 let context = say(&size);
                 (context, shown, text[..end.unwrap_or(text.len())].to_string())
             }

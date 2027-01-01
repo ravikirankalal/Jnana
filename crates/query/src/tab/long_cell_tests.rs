@@ -157,6 +157,11 @@ fn a_cell_scrolled_out_of_its_columns_keeps_what_was_typed(cx: &mut TestAppConte
     type_in(&mut vcx, "z");
     table.update(&mut vcx, |t, cx| t.scroll_to_col(NOTE, cx));
     draw(&mut vcx);
+    let seen = table.read_with(&vcx, |t, cx| {
+        let sideways = &t.horizontal_scroll_handle;
+        (sideways.offset().x, sideways.bounds().size.width, crate::grid::column_widths(t, cx), t.delegate().viewport.get())
+    });
+    assert!(!typing(&table, &mut vcx), "offset, room, column widths and grid: {seen:?}");
     assert_kept_and_closed(&table, &mut vcx);
     assert_eq!(changes(&controls, &mut vcx), ["2 name=z"]);
 }

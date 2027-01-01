@@ -126,25 +126,44 @@ impl ResultsGrid {
 
     /// Starts typing into the cell at a table row and column (a double click).
     pub fn begin_edit(&mut self, row: usize, table_col: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        self.begin_edit_with(row, table_col, false, window, cx);
+    }
+
+    /// [`Self::begin_edit`]. A value too long to open by itself is not opened
+    /// unless `all`: the panel reads it and offers it. True for that.
+    pub(crate) fn begin_edit_with(
+        &mut self,
+        row: usize,
+        table_col: usize,
+        all: bool,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> bool {
         self.commit_edit(cx);
-        let Some(c) = self.data_col(table_col) else { return };
+        let Some(c) = self.data_col(table_col) else { return false };
         if self.edit.is_none() {
-            return;
+            return false;
         }
-        let Some(&r) = self.order.get(row) else { return };
+        let Some(&r) = self.order.get(row) else { return false };
         if self.is_locked(r) || self.rule(c).generated {
-            return;
+            return false;
         }
-        let text = self.current_value(r, c);
         // A marker typed over would be written as if it were the value.
-        if crate::formats::unshown(&self.columns[c], text.as_deref()) {
-            return;
+        if crate::formats::unshown(&self.columns[c], self.current_ref(r, c)) {
+            return false;
         }
-        let text = text.unwrap_or_default();
+        if !all && self.paneled && self.current_ref(r, c).is_some_and(super::whole::too_long) {
+            self.keep_whole_open(window, cx);
+            return true;
+        }
+        let text = self.current_value(r, c).unwrap_or_default();
         let panel = self.paneled && super::field::wants_panel(&text);
         let (field, subscription) = if panel { Self::new_panel_field(text, window, cx) } else { Self::new_field(text, window, cx) };
         if panel {
             self.keep_whole_open(window, cx);
+            if let super::field::Field::Lines(area) = &field {
+                self.wrap_as_read(area, window, cx);
+            }
         }
         let opened = field.value(cx);
         self.left_behind = None;
@@ -160,20 +179,44 @@ impl ResultsGrid {
             at: Default::default(),
         });
         self.read_field(cx);
+        false
     }
 
     /// Reads the open field's text once, for what the frames after it say.
     pub(super) fn read_field(&mut self, cx: &App) {
         let Some(editor) = self.editor.as_ref() else { return };
-        let text = editor.field.value(cx);
-        let (_, col) = editor.cell;
+        // The field's own text, not a copy of it: a long one, each key.
+        let text = match &editor.field {
+            super::field::Field::Line(input) => input.read(cx).text(),
+            super::field::Field::Lines(area) => area.read(cx).text(),
+        };
+        // Only a cell is as wide as its value.
+        let (mut measured, mut lines) = (String::new(), 1);
+        if !editor.panel {
+            let (mut in_line, mut taken) = (0, 1);
+            for ch in text.chars() {
+                if ch == '\n' || ch == '\r' {
+                    lines += usize::from(ch == '\n');
+                    taken += 1;
+                    if taken > MEASURED_LINES {
+                        break;
+                    }
+                    measured.push('\n');
+                    in_line = 0;
+                } else if in_line < MEASURED_CHARS {
+                    measured.push(ch);
+                    in_line += 1;
+                }
+            }
+        }
         let read = Read {
-            empty: text.is_empty(),
-            differs: *text != *editor.opened,
-            misfit: self.misfit(col, Some(&text)).into(),
-            measured: text.split(['\n', '\r']).take(MEASURED_LINES).map(|line| line.chars().take(MEASURED_CHARS).collect::<String>()).collect::<Vec<_>>().join("\n").into(),
-            lines: text.split('\n').take(MEASURED_LINES).count(),
-            chars: text.chars().count(),
+            empty: text.len() == 0,
+            differs: *text != *editor.opened.as_str(),
+            // Judged when asked (see `typing`), where the column can refuse.
+            misfit: Default::default(),
+            measured: measured.into(),
+            lines: lines.min(MEASURED_LINES),
+            chars: text.len_chars(),
         };
         if let Some(editor) = self.editor.as_mut() {
             editor.read = read;
@@ -219,13 +262,18 @@ impl ResultsGrid {
     /// Opens the cell at table row and column for typing, selects it and
     /// brings it into view; false when it takes no typing.
     pub(crate) fn open_at(table: &mut TableState<Self>, row: usize, col: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> bool {
-        table.delegate_mut().begin_edit(row, col, window, cx);
-        if !table.delegate().is_typing() {
+        // Too long to open by itself: chosen all the same, for the panel to
+        // read, with the keyboard in the rows.
+        let long = table.delegate_mut().begin_edit_with(row, col, false, window, cx);
+        if !long && !table.delegate().is_typing() {
             return false;
         }
         table.set_selected_cell(row, col, cx);
         table.scroll_to_row(row, cx);
         table.scroll_to_col(col, cx);
+        if long {
+            table.focus_handle(cx).focus(window, cx);
+        }
         cx.notify();
         true
     }
@@ -241,7 +289,8 @@ impl ResultsGrid {
         if !Self::open_at(table, row, col, window, cx) {
             return false;
         }
-        let Some(editor) = table.delegate_mut().editor.as_mut() else { return false };
+        // No field: too long to open, and the letter is no new value of it.
+        let Some(editor) = table.delegate_mut().editor.as_mut() else { return true };
         // "Type to replace", of any value: one of several lines too, and a
         // long one that opened with nothing selected. Esc brings it back.
         editor.touched = true;
@@ -285,7 +334,9 @@ impl ResultsGrid {
         let was = self.committed_ref(row, col);
         Some(Typing {
             lines: editor.field.is_lines(),
-            misfit: checked.then(|| editor.read.misfit.get_or_init(|| self.misfit(col, Some(&editor.field.value(cx)))).clone()).flatten(),
+            misfit: (checked && self.rule(col).takes != Takes::Any)
+                .then(|| editor.read.misfit.get_or_init(|| self.misfit(col, Some(&editor.field.value(cx)))).clone())
+                .flatten(),
             changed: (editor.touched && editor.read.differs) || self.mark(row, col).is_some(),
             moved: was != self.current_ref(row, col),
             was: was.map(|was| excerpt(jnana_db::stand_in_words(was))),

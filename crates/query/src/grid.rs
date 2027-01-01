@@ -110,7 +110,7 @@ mod still;
 mod tab_edit;
 mod temporal;
 mod whole;
-pub(crate) use whole::{ValueShown, WholeView};
+pub(crate) use whole::{Handover, ValueShown, WholeView};
 #[cfg(test)]
 pub(crate) use still::take_painted;
 pub(crate) use still::{StillGrid, Wake, barred, can_be_still, clamp_sideways, fixed_width, still_headers, widths as column_widths};
