@@ -483,6 +483,25 @@ fn the_keep_key_in_a_cell_keeps_the_keyboard_over_a_run_that_takes_time(cx: &mut
     assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
 }
 
+/// The run that waited for a free connection is given up: nothing is held,
+/// and the next arrow moves in the rows.
+#[gpui_kit::test]
+fn a_wait_given_up_gives_the_keyboard_back_to_the_rows(cx: &mut TestAppContext) {
+    let (tab, _controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let table = grid(&tab, &mut vcx);
+    choose(&table, &mut vcx, 0, 3);
+    tab.update_in(&mut vcx, |t, window, cx| {
+        let id = t.connection(cx).expect("the tab's connection");
+        t.hold_rows_keyboard(window, cx);
+        t.simulate_waiting(id, None, cx);
+    });
+    draw(&mut vcx);
+    key(&mut vcx, "escape");
+    assert!(rows_have_keyboard(&tab, &mut vcx));
+    key(&mut vcx, "down");
+    assert_eq!(chosen(&tab, &mut vcx), Some((1, 3)));
+}
+
 /// A table tab answers the key too, edited or not.
 #[gpui_kit::test]
 fn shift_enter_opens_and_closes_the_panel_in_a_table_tab(cx: &mut TestAppContext) {

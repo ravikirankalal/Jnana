@@ -403,9 +403,13 @@ impl QueryTab {
         match runs(&script, base, confirmed) {
             Some(Gated::Ran(events)) => match self.simulated_late {
                 Some(after) => {
+                    self.simulated_due = true;
                     cx.spawn_in(window, async move |tab, cx| {
                         cx.background_executor().timer(after).await;
-                        _ = tab.update_in(cx, |tab, window, cx| tab.play(engine, events, total, window, cx));
+                        _ = tab.update_in(cx, |tab, window, cx| {
+                            tab.simulated_due = false;
+                            tab.play(engine, events, total, window, cx)
+                        });
                     })
                     .detach();
                 }

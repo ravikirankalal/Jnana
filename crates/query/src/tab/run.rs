@@ -967,7 +967,7 @@ impl QueryTab {
         // The rows are in: a grid's open changes go to theirs.
         if self.run_kind == Some(RunKind::Table) {
             self.results_ui.update(cx, |c, cx| c.read_done(cx));
-            self.give_rows_keyboard_back(window, cx);
+            self.give_rows_keyboard_back(cx);
         }
         // Your run of one statement: its rows come forward, else Activity,
         // where the server's words are. Several brought Activity forward as

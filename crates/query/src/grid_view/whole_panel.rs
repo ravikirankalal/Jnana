@@ -142,7 +142,7 @@ pub(super) fn panel(table: &Table, window: &mut Window, cx: &mut App) -> Option<
         value = value.code();
     }
     if view.gone {
-        value = value.note(if mac {
+        value = value.note(if cfg!(target_os = "macos") {
             "This row is no longer shown. ⌘↵ still keeps what you typed in it; Copy takes it."
         } else {
             "This row is no longer shown. Ctrl+Enter still keeps what you typed in it; Copy takes it."
