@@ -6,8 +6,8 @@
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: a block's faces are the app's own card and panel colours, the
-//!   table in the middle with a little of the table tabs' olive. Two hues with
-//!   one meaning each: olive for a primary key and the lines that arrive at
+//!   table in the middle with a little of the table tabs' emerald. Two hues with
+//!   one meaning each: that emerald for a primary key and the lines that arrive at
 //!   it, apricot for a foreign key and the lines that leave by it. The accent only
 //!   for what the user points at or has chosen.
 //! - Type: Inter throughout, at the app's table sizes; on the side faces it

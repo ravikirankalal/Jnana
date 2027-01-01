@@ -2,7 +2,7 @@
 //! the same icon, hue and size as in the tab bar.
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
-//! - Colour: the tab bar's hues: olive for tables, magenta for files, and one
+//! - Colour: the tab bar's hues: emerald for tables, magenta for files, and one
 //!   new, light cyan for views (the user's wish on this board). At rest a line has the strength of a tab behind the
 //!   front one; the selected line that of the front tab. Folders, a missing
 //!   table and a query's line stay without a hue.

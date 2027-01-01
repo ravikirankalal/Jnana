@@ -209,6 +209,38 @@ mod tests {
         });
     }
 
+    /// A table's mark is the brand's emerald in the shade that reads on every
+    /// ground (the user, 1 Jan 2027), and 25° of hue or more from the other
+    /// kinds, a foreign key, the agent, warning and danger. Left out on
+    /// purpose, as they share the brand's green: the accent, success (21° away)
+    /// and you. There the glyph tells: a table, a tick or a labelled dot, a
+    /// person.
+    #[gpui_kit::test]
+    fn a_tables_mark_is_the_brands_emerald(cx: &mut gpui_kit::TestAppContext) {
+        use crate::Accent;
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+            for mode in [KitThemeMode::Dark, KitThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let theme = cx.theme();
+                let table = Accent::TabTable.color(cx);
+                let (own, link) = (table.to_rgb(), theme.link.to_rgb());
+                let differs = (own.r - link.r).abs().max((own.g - link.g).abs()).max((own.b - link.b).abs());
+                assert!(differs < 0.002, "{mode:?}: the accent's text shade: {own:?}, {link:?}");
+                let mut others = vec![("warning".to_string(), theme.warning), ("danger".into(), theme.danger)];
+                others.extend([Accent::TabView, Accent::TabQuery, Accent::TabTerminal, Accent::ForeignKey, Accent::Agent].map(|a| (format!("{a:?}"), a.color(cx))));
+                for (name, other) in others {
+                    let apart = (table.h - other.h).abs() * 360.;
+                    let apart = apart.min(360. - apart);
+                    assert!(apart >= 25., "{mode:?}: a table is {apart}° from {name}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn table_names_are_olive_and_keywords_and_data_types_the_accent() {
         // Table names (`type`) are lime-olive at 600; keywords are the
