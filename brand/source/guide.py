@@ -64,7 +64,7 @@ def build_guide(palette):
 
     icon = lambda p, s: f'<img src="{p}" width="{s}" height="{s}" alt="">'
     tiles = "".join(
-        f'<h3>{name.capitalize()} tile{" (the app icon)" if name == B.MAIN_TILE else ""}</h3>'
+        f'<h3>{name.capitalize()} tile, for {name} mode</h3>'
         + pair(*[f'<div style="display:flex;gap:14px;align-items:end">'
                  + "".join(icon(f"icons/variants/{name}/png/jnana-{s}.png", s) for s in (128, 64, 32, 16))
                  + "</div>"] * 2)
@@ -73,7 +73,6 @@ def build_guide(palette):
     lines = next(c for c in palette["colors"] if c["name"] == "Emerald, lines")
     text = next(c for c in palette["colors"] if c["name"] == "Emerald, text")
     win = "".join(icon(f"icons/windows/png/jnana-{s}.png", s) for s in (64, 32, 16))
-    winl = "".join(icon(f"icons/windows/png-light/jnana-{s}.png", s) for s in (64, 32, 16))
     fav_l = "".join(icon(f"logo/png/jnana-mark-{s}.png", s) for s in (64, 32, 16))
     fav_d = "".join(icon(f"logo/png/jnana-mark-dark-{s}.png", s) for s in (64, 32, 16))
 
@@ -213,12 +212,12 @@ a{{color:var(--lit)}}
 
 <section class="band"><div class="wrap stackv">
 <h2>App icons</h2>
-<p>One icon for light and dark, on Apple's 1024 grid (824 px body). There are three tiles; the app ships with the {B.MAIN_TILE} one on macOS, Windows and Linux, and a light tile is also there for Windows. On the green tile the cube is white and the selected column near black, so that it stands out from the tile.</p>
+<p>Two tiles, one per mode, on Apple's 1024 grid (824 px body). macOS 26 and later switches between them by itself. Where one picture serves both modes (older macOS, Windows, Linux, a phone's home screen) it is the light one: its dark cube holds on a light desktop, the whole tile on a dark one. The selected column is emerald on both.</p>
 {tiles}
 <h3>Windows and Linux, and the small mark</h3>
-{pair(f'<div style="display:flex;gap:14px;align-items:end">{win}{winl}</div>', f'<div style="display:flex;gap:14px;align-items:end">{win}{winl}</div>')}
+{pair(f'<div style="display:flex;gap:14px;align-items:end">{win}</div>', f'<div style="display:flex;gap:14px;align-items:end">{win}</div>')}
 {pair(f'<div style="display:flex;gap:14px;align-items:end">{fav_l}</div>', f'<div style="display:flex;gap:14px;align-items:end">{fav_d}</div>')}
-<p class="mut">Tiles at 128, 64, 32, 16 · Windows and Linux, the app icon and the light tile · the mark.</p>
+<p class="mut">Tiles at 128, 64, 32, 16 · Windows and Linux, the light tile with a border · the mark.</p>
 </div></section>
 
 <section class="band"><div class="wrap stackv">
@@ -273,8 +272,8 @@ a{{color:var(--lit)}}
 <tr><td>Lockups and wordmark</td><td><code>logo/jnana-lockup-horizontal(-dark).svg</code> · <code>-stacked</code> · <code>jnana-wordmark</code></td></tr>
 <tr><td>PNG exports</td><td><code>logo/png/</code> (16 to 1024)</td></tr>
 <tr><td>macOS icon</td><td><code>icons/macos/Jnana.icns</code> · <code>Jnana-dark.icns</code> · PNG sets</td></tr>
-<tr><td>Windows icon</td><td><code>icons/windows/jnana.ico</code> ({B.MAIN_TILE}) · <code>jnana-light.ico</code></td></tr>
-<tr><td>Icon tiles</td><td><code>icons/variants/</code> green, light, dark (SVG, PNG, ICNS)</td></tr>
+<tr><td>Windows icon</td><td><code>icons/windows/jnana.ico</code> (<code>jnana-light.ico</code> is the same)</td></tr>
+<tr><td>Icon tiles</td><td><code>icons/variants/</code> light, dark (SVG, PNG, ICNS)</td></tr>
 <tr><td>Linux icon</td><td><code>icons/linux/hicolor/</code> (scalable and 16 to 512)</td></tr>
 <tr><td>Web</td><td><code>web/favicon.svg</code> (follows theme) · <code>favicon.ico</code> · <code>apple-touch-icon.png</code> · <code>site.webmanifest</code> · <code>head.html</code></td></tr>
 <tr><td>Applications</td><td><code>applications/</code> README header, social preview, About, first run, splash</td></tr>
@@ -294,7 +293,6 @@ def build_md(palette):
     crow = "\n".join(f'| {a["fg"]} on {a["bg"]} | {a["ratio"]:.2f} | {b["ratio"]:.2f} |' for a, b in zip(lp, dp))
     on = palette["on_emerald"]
     shade = {c["name"]: c for c in palette["colors"]}
-    g = B.ICON_TILES[B.MAIN_TILE]
     tiles = "; ".join(f'{n}: tile `{t["bg"]}`, cube `{t["ink"]}`, selected column `{t["lit"]}`' for n, t in B.ICON_TILES.items())
     pic = lambda name, alt: (f'<picture><source media="(prefers-color-scheme: dark)" srcset="{name}-dark.png">'
                              f'<img alt="{alt}" src="{name}.png" width="420"></picture>')
@@ -385,10 +383,10 @@ No hype words: blazing, seamless, magic, simply, just.
 | Mark | `logo/jnana-mark.svg`, `logo/jnana-mark-dark.svg`, `-mono` (currentColor), `-black`, `-white` |
 | Lockups | `logo/jnana-lockup-horizontal(-dark).svg`, `logo/jnana-lockup-stacked(-dark).svg`, `logo/jnana-wordmark(-dark).svg` |
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
-| Icon tiles | `icons/variants/{{green,light,dark}}/`: SVG, PNG 16 to 1024, ICNS. {tiles}. `MAIN_TILE` in `source/build.py` picks the app icon: {B.MAIN_TILE}, picked by the user on 30 Dec 2026. |
-| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): the flat cube and the selected column as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The same in light and dark: tile `{g["bg"]}`, cube `{g["ink"]}`, selected column `{g["lit"]}`. Clear and tinted: selected column white, cube grey. |
-| macOS app icon, older macOS | `icons/macos/Jnana.icns` (`mac_icon_a`): the {B.MAIN_TILE} tile with the colours above, the hexagon 600 tall on the 824 body and centred, the Dock's soft shadow, transparent around the tile. `Jnana-dark.icns` is the same icon, kept for the file name. |
-| Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html`, in the {B.MAIN_TILE} tile's colours. |
+| Icon tiles | `icons/variants/{{light,dark}}/`, one per mode: SVG, PNG 16 to 1024, ICNS. {tiles}. Where one picture serves both modes it is the light one (`ONE_TILE` in `source/build.py`); on Windows and Linux it has a border. |
+| macOS app icon, macOS 26 and later | `icons/macos/Jnana.icon`, an Icon Composer document (`source/build.py`, `mac_icon_composer`): the flat cube and the selected column as two planes over a full-square fill; macOS adds the mask, glass edges and shadow. The light tile's colours by default, the dark tile's in dark mode. Clear and tinted: selected column white, cube grey. |
+| macOS app icon, older macOS | `icons/macos/Jnana.icns` (`mac_icon_a`): the light tile, the hexagon 600 tall on the 824 body and centred, the Dock's soft shadow, transparent around the tile. These systems can't switch an app's icon by mode, so it is the light one in both; `Jnana-dark.icns` is the dark tile, which no package uses. |
+| Web | `web/favicon.svg` (the tile of the system's mode); in the light tile's colours `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`; `site.webmanifest`, `head.html`. |
 | Applications | `applications/`: README header, social preview, About, first run, splash |
 | Loading animation | `motion/jnana-loading.svg` (follows theme), `-light` / `-dark` as SVG, animated PNG, GIF |
 | Tokens | `palette/palette.json` |

@@ -224,7 +224,11 @@ Jnana (the right face the stem, the selected column the hook). Fixed geometry:
 exact 30° isometric, split at 0.5, seams 6/208 of the height as real gaps on
 every face edge and the split. One drawing at every size; it is never redrawn,
 thinned or re-proportioned for small sizes. On the app icon the hexagon is 600
-tall on Apple's 824 tile body, centred, its corners on a 300 px circle. Colours are the theme's
+tall on Apple's 824 tile body, centred, its corners on a 300 px circle. The icon
+has two tiles, one per mode (1 Jan 2027): light `#F7F7F4` with the cube in
+`#1E222B`, dark `#17191E` with the cube in `#E4E2DC`, the column `#009E4F` on
+both. macOS 26 and later switches by itself; older macOS, Windows and Linux have
+the light one. The mark's colours are the theme's
 ink and `primary`: `#1E222B` / `#009E4F` light, `#E4E2DC` / `#009E4F` dark (a
 logo, so not held to 3:1; on the light background it is 2.98:1).
 Files: `brand/logo/jnana-mark.svg`, `-dark.svg`, `-mono.svg` (`currentColor`).
