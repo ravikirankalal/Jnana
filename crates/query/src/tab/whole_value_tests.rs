@@ -252,6 +252,7 @@ fn a_rerun_while_typing_keeps_the_text_and_the_panel_on_its_row(cx: &mut TestApp
     let note = "n".repeat(100);
     let server = Rc::new(RefCell::new(note.clone()));
     let (tab, controls, mut vcx) = table_tab_moving(cx, server.clone(), false, Default::default());
+    choose(&grid(&tab, &mut vcx), &mut vcx, 0, 3);
     open(&controls, &mut vcx, 0, 3);
     type_in(&mut vcx, "z");
     // The change runs when the typing is kept: the rows read again, in its
@@ -264,7 +265,8 @@ fn a_rerun_while_typing_keeps_the_text_and_the_panel_on_its_row(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn commit_while_typing_keeps_the_text_and_the_panel(cx: &mut TestAppContext) {
-    let (_tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    let (tab, controls, mut vcx) = table_tab(cx, "n".repeat(100), false);
+    choose(&grid(&tab, &mut vcx), &mut vcx, 0, 3);
     open(&controls, &mut vcx, 0, 3);
     type_in(&mut vcx, "z");
     click(&mut vcx, "edit-commit");
