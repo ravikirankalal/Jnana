@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{App, Entity, Global, point, px};
+use gpui_kit::{App, Entity, point, px};
 use jnana_query::QueryTab;
 use jnana_ui::AppPrefs;
 
@@ -53,7 +53,7 @@ impl Place {
 struct Folder(PathBuf);
 
 #[cfg(any(test, feature = "test-support"))]
-impl Global for Folder {}
+impl gpui_kit::Global for Folder {}
 
 /// Tests of one binary share the settings folder, and every window writes the
 /// places of its own tabs alone: a test that reads its places back keeps them

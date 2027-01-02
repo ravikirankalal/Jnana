@@ -881,6 +881,7 @@ pub(super) fn connected_agent(connection: Uuid, cx: &App) -> Option<String> {
     crate::agents::hold_of(connection, cx).map(|h| crate::agents::shown_name(Some(connection), &h.agent, cx))
 }
 
+#[cfg(any(test, debug_assertions, feature = "test-support"))]
 fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
     match tone {
         Some(AgentTone::Working) => (Tone::Agent, false),
