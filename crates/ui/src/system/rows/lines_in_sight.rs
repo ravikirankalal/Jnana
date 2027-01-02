@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::v_flex;
-use gpui_kit::{AnyElement, ElementId, EntityId, IntoElement as _, ParentElement as _, Pixels, ScrollHandle, Styled as _, div};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::{AnyElement, App, ElementId, EntityId, IntoElement as _, ParentElement as _, Pixels, ScrollHandle, SharedString, Styled as _, div};
 
-use crate::system::spacer;
+use crate::system::{spacer, sql_type};
 
 /// Lines are kept or skipped this many together.
 const RUN: usize = 50;
@@ -29,11 +29,15 @@ pub struct LinesInSight {
 
 #[derive(Default)]
 struct Places {
-    /// The width the heights were measured at: another wraps anew.
-    width: Pixels,
+    /// What the heights were measured with: another wraps or spaces anew.
+    measured: Option<Measure>,
     /// Each run's top, before the scroll offset, and height.
     runs: HashMap<usize, (Pixels, Pixels)>,
 }
+
+/// The width, and the code face with its size and line height.
+#[derive(PartialEq)]
+struct Measure(Pixels, SharedString, Pixels, Pixels);
 
 /// One frame's answer: the runs it need not build.
 pub struct Sight {
@@ -51,13 +55,15 @@ impl LinesInSight {
     /// log `scroll` of the view `view`. `None` for a short one. A run is away
     /// when it was wholly more than a viewport out of view last frame; one
     /// never built is not.
-    pub fn frame(&self, name: u64, lines: usize, width: Pixels, scroll: &ScrollHandle, view: EntityId) -> Option<Sight> {
+    pub fn frame(&self, name: u64, lines: usize, width: Pixels, scroll: &ScrollHandle, view: EntityId, cx: &App) -> Option<Sight> {
         if lines < LONG {
             return None;
         }
+        let (size, height) = sql_type(cx);
+        let measure = Measure(width, cx.theme().mono_font_family.clone(), size, height);
         let mut places = self.places.borrow_mut();
-        if places.width != width {
-            *places = Places { width, runs: HashMap::new() };
+        if places.measured.as_ref() != Some(&measure) {
+            *places = Places { measured: Some(measure), runs: HashMap::new() };
         }
         let shown = scroll.bounds();
         let (top, bottom) = (shown.top() - shown.size.height, shown.bottom() + shown.size.height);

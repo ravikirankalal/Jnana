@@ -190,7 +190,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     (
         "LogBlock::new",
         &[
-            "by", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
+            "by", "in_sight", "who", "styles", "name", "reason", "finished", "took", "outcome", "note", "running", "line", "error_line", "scroll", "rows", "grid", "raw_line", "row_limit",
             "row_cap", "show_all", "show_less", "show_less_from_bar", "show_all_focus", "capped", "unsent", "first", "selected", "on_select", "offer", "action", "opens",
         ],
     ),

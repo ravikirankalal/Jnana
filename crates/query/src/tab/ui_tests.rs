@@ -4625,6 +4625,30 @@ mod query_results {
         );
     }
 
+    /// A 5,000-line statement in Activity: at the foot, its first lines are
+    /// held by their place, not built.
+    #[gpui_kit::test]
+    fn a_very_long_statement_in_activity_builds_only_the_lines_near_the_view(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        let sql = (0..5000).map(|n| format!("select {n}")).collect::<Vec<_>>().join("\n");
+        let tag = tab.read_with(&vcx, |t, _| t.activity_tag());
+        vcx.update(|_, cx| {
+            let entry = jnana_db::ActivityEntry { sql, origin: jnana_db::Origin::User, engine: Some(Engine::Postgres), tab: Some(tag), ..Default::default() };
+            jnana_connections::StatementLog::try_global(cx).expect("the statement log").read(cx).activity().push(entry);
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle_log(&tab, &mut vcx, 1);
+        settle(&tab, &mut vcx);
+        vcx.update(|window, cx| {
+            use gpui_kit::test::TestWindowExt as _;
+            window.render_frame(cx);
+            assert!(window.try_find("statement-run-0-0").is_some(), "the first run only holds its place");
+        });
+        let (offset, max) = log_offset(&tab, &vcx);
+        assert!(max > 50_000. && offset <= 1. - max, "every line keeps its room, the view at the foot: {offset} of {max}");
+    }
+
     /// Scrolling a long Activity highlights no statement again, prints no
     /// result again and builds only the blocks near the view.
     #[gpui_kit::test]
