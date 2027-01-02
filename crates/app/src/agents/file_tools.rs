@@ -81,7 +81,7 @@ fn tab_connection(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<(
 
 mod open;
 pub(crate) use open::default_schema;
-pub(super) use open::{note_agent_opened, opened_by_user};
+pub(super) use open::{note_agent_opened, opened_by_an_agent, opened_by_user};
 use open::{open_file, open_table};
 #[cfg(test)]
 use open::pick_table;

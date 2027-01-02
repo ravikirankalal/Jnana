@@ -196,7 +196,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     );
     let transaction = exact(
         &[("open", boolean.clone())],
-        &[("status", words(&["open"])), ("changes", any.clone()), ("waits_for_user", boolean.clone()), ("next", words(&["table_commit", "wait_transaction"])), ("rollback_in_s", int.clone()), ("since", string.clone())],
+        &[("status", words(&["open"])), ("changes", any.clone()), ("waits_for_user", boolean.clone()), ("next", words(&["table_commit", "wait_transaction"])), ("rollback_in_s", int.clone()), ("since", string.clone()), ("note", string.clone())],
     );
     // A row's update holds `before` and `after`, a delete `before`, an insert
     // `after` and its "new3"; its key and row are null when not known.

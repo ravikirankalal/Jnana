@@ -420,14 +420,16 @@ fn another_agents_act_is_not_the_users(cx: &mut TestAppContext) {
     let (tab, _db) = setup(&ui, cx);
     read_told(&ui, cx, &tab);
     let id = tab.entity_id().as_u64();
-    ui.act(cx, |_, cx| {
-        // What another agent's rename writes down.
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, move |window, cx| {
+        // What another agent's query writes down (a table tab takes no name
+        // of its own, so a rename can't stand for it).
         let other = jnana_connections::acts::Who::Agent("another-session".into());
-        jnana_connections::acts::record(jnana_connections::acts::Subject::Tab(id), jnana_connections::acts::Did::Renamed, Some(other), cx);
-        tab.update(cx, |t, cx| t.set_custom_title(Some("theirs".into()), cx));
+        jnana_connections::acts::record(jnana_connections::acts::Subject::Tab(id), jnana_connections::acts::Did::Queried, Some(other), cx);
+        controls.update(cx, |c, cx| c.agent_query(None, None, Some(Some(7)), window, cx).expect("set"));
     });
     let after = read_told(&ui, cx, &tab);
-    assert!(news(&after).iter().any(|n| n == "agent: the tab was renamed to theirs"), "{after}");
+    assert!(news(&after).iter().any(|n| n == "agent: the table's filter, sort or limit changed"), "{after}");
 }
 
 #[gpui_kit::test]

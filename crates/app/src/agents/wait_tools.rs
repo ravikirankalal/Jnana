@@ -78,6 +78,9 @@ pub struct Ended {
 /// commit, whose event carries none).
 #[derive(Clone, Copy, Debug)]
 struct Seen {
+    /// The tab that held the session while it was open: the pool may have
+    /// taken it back by the time the end is told.
+    holder: Option<gpui_kit::EntityId>,
     txn: jnana_db::TxnId,
     writes: Option<usize>,
     rows_changed: u64,
@@ -116,13 +119,19 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
     WATCHING_SINCE.get_or_init(chrono::Local::now);
     match event {
         RegistryEvent::TxnChanged(key) => {
+            let holder = ConnectionRegistry::global(cx).read(cx).holder_of(*key);
             let seen = ConnectionRegistry::global(cx).read(cx).txn(*key).map(|txn| Seen {
+                holder,
                 txn: txn.id,
                 writes: (!txn.uncounted()).then(|| txn.writes.len()),
                 rows_changed: txn.rows_changed,
             });
-            if let Some(seen) = seen {
-                cx.default_global::<Txns>().open.insert(*key, seen);
+            if let Some(mut seen) = seen {
+                let open = &mut cx.default_global::<Txns>().open;
+                if let Some(before) = open.get(key).filter(|b| b.txn == seen.txn) {
+                    seen.holder = seen.holder.or(before.holder);
+                }
+                open.insert(*key, seen);
             }
         }
         RegistryEvent::TxnEnded(key, ending) => {
@@ -196,7 +205,8 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
             {
                 note_lost(*key, cause, &ended, t, cx);
             }
-            super::session_state::news::transaction_ended(*key, &ended, t, cx);
+            let holder = seen.and_then(|s| s.holder).or_else(|| ConnectionRegistry::global(cx).read(cx).holder_of(*key));
+            super::session_state::news::transaction_ended(*key, holder, &ended, t, cx);
             cx.default_global::<Txns>().ended.insert(*key, ended);
         }
         _ => {}

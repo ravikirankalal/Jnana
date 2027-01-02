@@ -113,6 +113,9 @@ struct TabSeen {
     /// What the tab is, across closing and reopening: its file, or its
     /// table. A terminal or an unsaved tab has none.
     identity: Option<String>,
+    /// The session it last held: a lost one is handed back before the loss
+    /// is looked at.
+    session: Option<SessionKey>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -265,7 +268,7 @@ fn identity(tab: &Entity<QueryTab>, cx: &App) -> Option<String> {
 
 fn terminal_seen(tab: &Entity<TerminalTab>, cx: &App) -> TabSeen {
     let t = tab.read(cx);
-    TabSeen { title: t.title().to_string(), connection: Some(t.connection()), revision: 0, text: 0, query: 0, shows: None, identity: None }
+    TabSeen { title: t.title().to_string(), connection: Some(t.connection()), revision: 0, text: 0, query: 0, shows: None, identity: None, session: t.session_key() }
 }
 
 fn file_seen(tab: &Entity<QueryTab>, was: Option<&TabSeen>, cx: &App) -> TabSeen {
@@ -291,6 +294,7 @@ fn file_seen(tab: &Entity<QueryTab>, was: Option<&TabSeen>, cx: &App) -> TabSeen
         query,
         shows: f.table_target().map(|t| format!("{}.{}", t.schema(), t.name())),
         identity: identity(tab, cx),
+        session: f.session_key(cx).or_else(|| was.and_then(|w| w.session)),
     }
 }
 
@@ -304,7 +308,10 @@ fn see(who: &Follow, terminals: &[Entity<TerminalTab>], files: &[Entity<QueryTab
     let mut seen = Seen::default();
     let mut connections = Vec::new();
     for tab in terminals {
-        seen.tabs.insert(tab.entity_id().as_u64(), terminal_seen(tab, cx));
+        let id = tab.entity_id().as_u64();
+        let mut now = terminal_seen(tab, cx);
+        now.session = now.session.or_else(|| was.and_then(|w| w.tabs.get(&id)).and_then(|w| w.session));
+        seen.tabs.insert(id, now);
         connections.push(tab.read(cx).connection());
     }
     for tab in files {
@@ -341,15 +348,14 @@ fn explain(acts: &[Act], explained: &mut HashMap<(Subject, Did), u64>, subject: 
     by_who(act.by.as_ref(), token)
 }
 
-/// How the sessions of `connection`'s lost tabs ended, where that says who.
-fn lost_by(connection: Uuid, terminals: &[Entity<TerminalTab>], files: &[Entity<QueryTab>], label: &str, cx: &App) -> By {
+/// How the sessions of `connection`'s lost tabs ended, where that says who:
+/// the ones its tabs hold or last held (`seen`), else the ones they would
+/// use next.
+fn lost_by(connection: Uuid, seen: &Seen, files: &[Entity<QueryTab>], label: &str, cx: &App) -> By {
     let registry = ConnectionRegistry::global(cx).read(cx);
-    let keys = terminals
-        .iter()
-        .filter(|t| t.read(cx).connection() == connection)
-        .filter_map(|t| t.read(cx).session_key())
-        .chain(files.iter().filter(|f| f.read(cx).connection(cx) == Some(connection)).filter_map(|f| f.read(cx).session_key(cx)));
-    for key in keys {
+    let held = seen.tabs.values().filter(|t| t.connection == Some(connection)).filter_map(|t| t.session);
+    let next = files.iter().filter(|f| f.read(cx).connection(cx) == Some(connection)).filter_map(|f| f.read(cx).session_key_or_primary(cx));
+    for key in held.chain(next) {
         use jnana_db::SessionEnd as End;
         match registry.user_session(key).and_then(|s| s.snapshot().ended).or_else(|| registry.snapshot(key).and_then(|s| s.ended.clone())) {
             Some(End::Stop) => return By::User,
@@ -361,6 +367,19 @@ fn lost_by(connection: Uuid, terminals: &[Entity<TerminalTab>], files: &[Entity<
         }
     }
     By::Unknown
+}
+
+/// Who opened a tab again: an agent's tool says so as it opens; with no
+/// agent opening one now, it was the user.
+fn reopened_by(tab: &Entity<QueryTab>, label: &str, cx: &App) -> By {
+    if crate::agents::file_tools::opened_by_an_agent(tab.entity_id(), cx) {
+        let own = Hub::try_global(cx).is_some_and(|h| h.read(cx).opened_by(tab.entity_id().as_u64()) == Some(label));
+        return if own { By::Own } else { By::Agent };
+    }
+    let opening = cx
+        .try_global::<News>()
+        .is_some_and(|n| n.sessions.values().any(|s| s.running.iter().any(|c| matches!(c.tool.as_str(), "open_file" | "open_table" | "codemode"))));
+    if opening { By::Unknown } else { By::User }
 }
 
 /// The runs stopped since `after` in these tabs, from the Activity log.
@@ -480,10 +499,12 @@ fn look(t: &Target, cx: &mut App) {
                     let Some(ix) = identity(&tab, cx).and_then(|of| closed.iter().position(|c| *c == of)) else { continue };
                     closed.remove(ix);
                     let id = tab.entity_id().as_u64();
-                    found.push((By::Unknown, "the tab was reopened".into(), tab.read(cx).title().to_string(), What::Reopened, Some(id)));
+                    found.push((reopened_by(&tab, &who.label, cx), "the tab was reopened".into(), tab.read(cx).title().to_string(), What::Reopened, Some(id)));
                     back.push(id);
                 }
             }
+            // The tabs' sessions, apart from the connections changed below.
+            let sessions = Seen { tabs: seen.tabs.clone(), connections: BTreeMap::new() };
             for (id, new) in &mut seen.connections {
                 let Some(old) = was.connections.get(id) else { continue };
                 // Connecting is on the way somewhere: said once it gets there.
@@ -493,7 +514,7 @@ fn look(t: &Target, cx: &mut App) {
                 let (place, subject) = (new.name.clone(), Subject::Connection(*id));
                 if new.state != old.state {
                     let (by, what, kind) = match (old.state, new.state) {
-                        (_, "lost") => (lost_by(*id, &terminals, &files, &who.label, cx), "the session was lost".to_string(), What::Connection),
+                        (_, "lost") => (lost_by(*id, &sessions, &files, &who.label, cx), "the session was lost".to_string(), What::Connection),
                         (from, "connected") => {
                             let by = explain(&written, &mut explained, subject, Did::Connected, token);
                             (by, if from == "lost" { "reconnected" } else { "connected" }.to_string(), What::Connected)
@@ -636,7 +657,7 @@ pub(in crate::agents) fn gave_back(client: ClientId, tab: EntityId, cx: &mut App
 
 /// A transaction ended in one of the sessions' tabs (`wait_tools` records
 /// how, and by whom).
-pub(in crate::agents) fn transaction_ended(key: SessionKey, e: &Ended, t: &Target, cx: &mut App) {
+pub(in crate::agents) fn transaction_ended(key: SessionKey, holder: Option<EntityId>, e: &Ended, t: &Target, cx: &mut App) {
     let writes = match e.writes {
         Some(1) => "1 write".to_string(),
         Some(n) => format!("{n} writes"),
@@ -646,7 +667,17 @@ pub(in crate::agents) fn transaction_ended(key: SessionKey, e: &Ended, t: &Targe
     for who in follows(cx) {
         let (terminals, files) = tabs_of(&who.token, t, cx);
         let terminal = terminals.iter().find(|x| x.read(cx).session_key() == Some(key));
-        let file = files.iter().find(|x| x.read(cx).session_key(cx) == Some(key));
+        // A file or table tab hands its session back when it is done with
+        // it: the one that held it while the transaction was open, and with
+        // none known, the one whose next run would use it.
+        let file = files.iter().find(|x| {
+            let f = x.read(cx);
+            f.session_key(cx) == Some(key)
+                || match holder {
+                    Some(holder) => x.entity_id() == holder,
+                    None => f.session_key_or_primary(cx) == Some(key),
+                }
+        });
         let (id, place) = match (terminal, file) {
             (Some(x), _) => (x.entity_id().as_u64(), x.read(cx).title().to_string()),
             (None, Some(x)) => (x.entity_id().as_u64(), x.read(cx).title().to_string()),
@@ -782,6 +813,26 @@ pub(in crate::agents) fn for_step(client: ClientId, args: &Value, result: &Res, 
     (!events.is_empty()).then_some(Value::Array(events))
 }
 
+/// Whose the open writes of a file or table tab are, where its record says:
+/// its runs' (`None` the user's), else its grid edits'.
+fn writer_of(client: ClientId, tab: &Entity<QueryTab>, cx: &App) -> Option<&'static str> {
+    let runs = tab.read(cx).session_key(cx).and_then(|key| {
+        let transactions = jnana_query::txn::Transactions::try_global(cx)?;
+        let writers = transactions.read(cx).open(key)?.writers();
+        (!writers.is_empty()).then(|| writers.iter().any(Option::is_none))
+    });
+    if runs == Some(true) {
+        return Some("user");
+    }
+    let edits = super::super::table_tools::listed_transaction(client, tab, cx)?;
+    let changes = edits["changes"].as_object()?;
+    if changes.contains_key("user") {
+        Some("user")
+    } else {
+        changes.keys().all(|k| k == "you").then_some("you")
+    }
+}
+
 /// `now`: the connections, tabs, transactions and questions of `client`'s
 /// session. `listed`: the answer's `app_state` already lists connections and
 /// tabs, so they aren't said twice.
@@ -878,7 +929,8 @@ fn now(client: ClientId, listed: bool, t: &Target, cx: &mut App) -> Value {
             let by = match open["opened_by"].as_str() {
                 Some("agent") => "you",
                 Some("user") => "user",
-                _ => "not known",
+                // A file or table tab: by who wrote in it.
+                _ => files.iter().find(|f| f.entity_id().as_u64() == tab.id).and_then(|f| writer_of(client, f, cx)).unwrap_or("not known"),
             };
             let next = open["next"].as_str().unwrap_or("COMMIT or ROLLBACK");
             Some(json!({ "where": tab.title, "by": by, "writes": open["writes"], "rows": open["rows_changed"], "next": next }))
@@ -940,6 +992,25 @@ fn now(client: ClientId, listed: bool, t: &Target, cx: &mut App) -> Value {
     Value::Object(out)
 }
 
+/// What the answer itself tells is not told again beside it: its own
+/// reconnect (the agent's, never also Jnana's), and the user's Deny.
+fn said_already(events: &mut Vec<Event>, result: &Res) {
+    let field = |key: &str| match result {
+        Ok(v) => v.get(key).cloned(),
+        Err(e) => e.extra.as_ref().and_then(|x| x.get(key)).cloned(),
+    };
+    let reconnected = field("reconnected").is_some_and(|v| v.is_object()) || (field("connected") == Some(json!(true)) && field("attempts").is_some());
+    if reconnected {
+        events.retain(|e| e.kind != What::Connected);
+    }
+    let declined = matches!(result, Err(e) if e.code == super::super::errors::Code::Declined)
+        || field("status") == Some(json!("declined"))
+        || field("result").is_some_and(|r| r["status"] == json!("declined"));
+    if declined && let Some(ix) = events.iter().rposition(|e| e.kind == What::Card && e.what.ends_with("was denied")) {
+        events.remove(ix);
+    }
+}
+
 /// Puts `since_last_call` (taken once, and only by an answer that can carry
 /// it) and `now` on an answer or refusal.
 pub(in crate::agents) fn stamp(client: ClientId, result: &mut Res, t: &Target, cx: &mut App) {
@@ -956,6 +1027,7 @@ pub(in crate::agents) fn stamp(client: ClientId, result: &mut Res, t: &Target, c
         .and_then(|token| cx.default_global::<News>().sessions.get_mut(&token).map(|s| (std::mem::take(&mut s.events), std::mem::take(&mut s.dropped))))
         .unwrap_or_default();
     events.sort_by_key(|e| (e.at, e.seq));
+    said_already(&mut events, result);
     let over = events.len().saturating_sub(LISTED);
     let since: Vec<Value> = events.iter().skip(over).map(said).collect();
     let earlier = over + dropped;

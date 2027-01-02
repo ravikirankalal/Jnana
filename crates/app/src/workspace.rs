@@ -667,6 +667,10 @@ impl Workspace {
                 // Tabs on any connection showing the renamed file follow it.
                 ScriptsViewEvent::Renamed { from, to } => {
                     let tabs = this.all_query_tabs();
+                    let renamed: Vec<_> = tabs.iter().filter(|t| t.read(cx).file_path().is_some_and(|p| p.starts_with(from))).map(|t| t.entity_id()).collect();
+                    for id in renamed {
+                        record_users(Did::Renamed, id, cx);
+                    }
                     scripts::follow_rename(&tabs, from, to, cx);
                     this.sync_scripts(cx);
                 }

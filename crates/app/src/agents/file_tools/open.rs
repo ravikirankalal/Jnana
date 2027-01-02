@@ -343,6 +343,11 @@ pub(in crate::agents) fn note_agent_opened(id: gpui_kit::EntityId, cx: &mut gpui
     cx.default_global::<UserOpened>().agents.insert(id);
 }
 
+/// Whether an agent's tool opened tab `id`.
+pub(in crate::agents) fn opened_by_an_agent(id: gpui_kit::EntityId, cx: &gpui_kit::App) -> bool {
+    cx.try_global::<UserOpened>().is_some_and(|u| u.agents.contains(&id))
+}
+
 /// Whether tab `id` was opened by the user (or Jnana), not by an agent.
 pub(in crate::agents) fn opened_by_user(id: gpui_kit::EntityId, cx: &gpui_kit::App) -> bool {
     cx.try_global::<UserOpened>().is_some_and(|u| u.users.contains(&id))

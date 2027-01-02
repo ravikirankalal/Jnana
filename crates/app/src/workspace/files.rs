@@ -292,6 +292,13 @@ impl Workspace {
                             // Other tabs showing the same file follow it.
                             if let Some((from, to)) = moved {
                                 let tabs = this.all_query_tabs();
+                                // The user's rename, for the tab named and
+                                // any other showing the file.
+                                let mut renamed: Vec<_> = tabs.iter().filter(|t| t.read(cx).file_path() == Some(from.as_path())).map(|t| t.entity_id()).collect();
+                                renamed.push(tab.entity_id());
+                                for id in renamed {
+                                    super::record_users(jnana_connections::acts::Did::Renamed, id, cx);
+                                }
                                 scripts::follow_rename(&tabs, &from, &to, cx);
                             }
                             this.sync_scripts(cx);
