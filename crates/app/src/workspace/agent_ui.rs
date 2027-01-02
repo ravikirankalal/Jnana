@@ -575,16 +575,25 @@ impl Workspace {
         });
         // A line with no page step that a code run's step made (a read):
         // by that step (QA build 5: a run of only reads had no head).
+        // Each run's rows, counted once; its head is looked up once.
+        let mut rows_of_run: HashMap<&str, usize> = HashMap::new();
+        for (run, _) in entries.iter().filter_map(|e| e.code_step.as_ref()) {
+            *rows_of_run.entry(run.as_str()).or_default() += 1;
+        }
+        let mut looked: HashMap<&str, Option<u64>> = HashMap::new();
         let by_code: Vec<(usize, u64, u32)> = entries
             .iter()
             .enumerate()
             .filter_map(|(ix, e)| {
                 let (run, n) = e.code_step.as_ref()?;
-                // A run of an earlier start is headed from its record on file.
-                let head = crate::agents::code::run_by_label(run, cx)
-                    .or_else(|| crate::agents::code::past_head(run, entries.iter().filter(|e| e.code_step.as_ref().is_some_and(|(r, _)| r == run)).count(), cx))?;
-                let id = head.id.0;
-                heads.entry(id).or_insert(head);
+                let id = (*looked.entry(run.as_str()).or_insert_with(|| {
+                    // A run of an earlier start is headed from its record on file.
+                    let head = crate::agents::code::run_by_label(run, cx)
+                        .or_else(|| crate::agents::code::past_head(run, rows_of_run.get(run.as_str()).copied().unwrap_or(0), cx))?;
+                    let id = head.id.0;
+                    heads.entry(id).or_insert(head);
+                    Some(id)
+                }))?;
                 Some((ix, id, *n))
             })
             .collect();

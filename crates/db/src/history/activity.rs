@@ -97,6 +97,35 @@ pub(super) fn write(tx: &Connection, records: &[ActivityRecord]) -> Result<()> {
     Ok(())
 }
 
+/// A build that doesn't know this table clears History and leaves it: a
+/// connection whose rows point at runs, none of which is there any more, was
+/// cleared, and its rows go. A run counts only if it is still near the row's
+/// time (a cleared History may number a new run as an old one).
+pub(super) fn drop_cleared(conn: &Connection) -> Result<()> {
+    let rows: Vec<(Vec<u8>, i64, String)> = conn
+        .prepare("SELECT connection, at, runs FROM activity")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    // Per connection: whether any run it points at is still there.
+    let mut kept = std::collections::HashMap::<Vec<u8>, bool>::new();
+    let mut there = conn.prepare("SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND abs(at - ?2) <= ?3)")?;
+    for (connection, at, runs) in rows {
+        let runs: Vec<Option<i64>> = serde_json::from_str(&runs).unwrap_or_default();
+        for run in runs.into_iter().flatten() {
+            let alive = kept.entry(connection.clone()).or_default();
+            if !*alive {
+                *alive = there.query_row(params![run, at, NEAR_US], |r| r.get(0))?;
+            }
+        }
+    }
+    for (connection, alive) in kept {
+        if !alive {
+            conn.execute("DELETE FROM activity WHERE connection = ?1", [connection])?;
+        }
+    }
+    Ok(())
+}
+
 /// `connection`'s rows, oldest first.
 pub(super) fn read(conn: &Connection, connection: Uuid) -> Result<Vec<StoredActivity>> {
     let mut rows = conn.prepare("SELECT uid, at, data, runs FROM activity WHERE connection = ?1 ORDER BY at, uid")?;

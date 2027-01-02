@@ -9,7 +9,7 @@
 
 use crate::common::*;
 use gpui_kit::TestAppContext;
-use jnana::agent_steps::{AgentState, AgentSteps, Entry, QUIT_RUNNING, QUIT_WAITING, Told};
+use jnana::agent_steps::{AgentState, AgentSteps, Entry, LOST_WAITING, QUIT_RUNNING, QUIT_WAITING, Told};
 use jnana_terminal::RunBy;
 use jnana_ui::HistoryCleared;
 use uuid::Uuid;
@@ -67,7 +67,7 @@ fn add_done(id: Uuid, n: u32, cx: &mut TestAppContext) {
 fn restart(id: Uuid, cx: &mut TestAppContext) {
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| {
-            s.restart_for_test(cx);
+            s.restart_for_test(true, cx);
             s.ensure(id, &[], &[], cx);
         })
     });
@@ -145,6 +145,26 @@ fn what_was_running_or_waiting_comes_back_ended(cx: &mut TestAppContext) {
     assert_eq!(rows[1].outcome.as_deref(), Some(QUIT_WAITING));
     assert_ne!(rows[1].tag.as_deref(), Some("waiting"), "nothing old waits for the user");
     cx.update(|cx| assert!(AgentSteps::global(cx).read(cx).facts(id).waiting_since.is_none()));
+}
+
+/// With no clean quit the file holds only what reached it: no firm word.
+#[gpui_kit::test]
+fn after_a_crash_what_waited_is_not_said_to_have_not_run(cx: &mut TestAppContext) {
+    let (_ui, id) = kept(cx);
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.push(id, Entry { tag: Some("waiting".into()), ..step(1, "Asked to update orders", None) }, cx);
+            s.set_state(id, AgentState::WaitingOk("It wants to update 3 rows".into()), cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.restart_for_test(false, cx);
+            s.ensure(id, &[], &[], cx);
+        })
+    });
+    assert_eq!(entries(id, cx)[0].outcome.as_deref(), Some(LOST_WAITING));
 }
 
 #[gpui_kit::test]

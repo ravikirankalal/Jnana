@@ -16,7 +16,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Global, WeakEntity};
 use jnana_terminal::{RunBy, TerminalTab};
 use uuid::Uuid;
 
-pub use kept::{QUIT_RUNNING, QUIT_UNCOMMITTED, QUIT_WAITING};
+pub use kept::{LOST_UNCOMMITTED, LOST_WAITING, QUIT_RUNNING, QUIT_UNCOMMITTED, QUIT_WAITING};
 
 /// What the agent is doing on a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -199,6 +199,8 @@ pub struct AgentSteps {
     /// Whether rows are written and read back at all. Always, except in
     /// the headless tests, which share one History between them.
     keeps: bool,
+    /// Jnana is quitting: what is written now is marked so.
+    quitting: bool,
     /// Entries changed since the last write.
     dirty: BTreeSet<(Uuid, usize)>,
     /// The terminals with rows that can still change.
@@ -222,7 +224,7 @@ impl AgentSteps {
             cx.observe_global::<jnana_ui::HistoryCleared>(|this: &mut AgentSteps, cx| this.history_cleared(cx)).detach();
             // What changed last is on the file before Jnana goes.
             cx.on_app_quit(|this, cx| {
-                this.flush_kept(cx);
+                this.quit_kept(cx);
                 async {}
             })
             .detach();

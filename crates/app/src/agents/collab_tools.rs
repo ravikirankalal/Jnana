@@ -189,6 +189,12 @@ pub(super) fn front(t: &Target, needed: bool, cx: &mut AsyncApp) -> bool {
 /// Starts a step on the tab's connection: its number, its Activity entry,
 /// and the agent's state. Shared by `run` and the tools here.
 pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reason: &str, state: AgentState, cx: &mut AsyncApp) -> (u32, usize) {
+    begin_step_of(tab, by, title, None, reason, state, cx)
+}
+
+/// [`begin_step`] for a statement: its SQL is the step's from the start, so
+/// what is kept of the row never holds it as words.
+pub(super) fn begin_step_of(tab: &Entity<TerminalTab>, by: RunBy, title: &str, sql: Option<&str>, reason: &str, state: AgentState, cx: &mut AsyncApp) -> (u32, usize) {
     cx.update(|cx| {
         let (connection, agent) = {
             let t = tab.read(cx);
@@ -202,7 +208,7 @@ pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reas
             s.set_agent(connection, &agent, cx);
             s.arrive(connection, cx);
             let step = s.next_step(connection);
-            let entry = Entry { step: Some(step), by, actor: Some(agent.clone()), title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), ..Entry::default() };
+            let entry = Entry { step: Some(step), by, actor: Some(agent.clone()), title: title.to_string(), sql: sql.map(str::to_string), reason: reason.to_string(), tab: Some(tab.downgrade()), ..Entry::default() };
             let ix = s.push(connection, entry, cx);
             s.set_state(connection, state, cx);
             (step, ix)
@@ -723,7 +729,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             if cx.update(|cx| tab.read(cx).ask().is_none() && !tab.read(cx).input(cx).trim().is_empty()) {
                 return Err(busy("the user has unfinished input in that prompt, so nothing was put there: call again once it is empty, or ask them in your own chat"));
             }
-            let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, waiting, cx);
+            let (step, ix) = begin_step_of(&tab, RunBy::Assisted, &sql, Some(&sql), &reason, waiting, cx);
             super::record::claim_tab(args, &tab, ix, cx);
             name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);
             cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &name, &reason, Some(step), guest.as_deref(), window, cx)))

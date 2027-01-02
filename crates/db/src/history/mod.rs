@@ -843,7 +843,7 @@ impl History {
         let (tx, rx) = mpsc::channel();
         let ids = writer::open_ids(&path)?;
         let (thread, last_id) = writer::spawn(write, dir.to_path_buf(), inner.clone(), rx)?;
-        Ok(Self {
+        let history = Self {
             dir: dir.to_path_buf(),
             read: Mutex::new(read),
             tx: Mutex::new(Some(tx)),
@@ -854,7 +854,9 @@ impl History {
             suggest: crate::suggest::Cache::default(),
             unfinished: Mutex::new(HashMap::new()),
             unfinished_key: std::sync::atomic::AtomicU64::new(0),
-        })
+        };
+        history.send(writer::Msg::DropClearedActivity);
+        Ok(history)
     }
 
     /// Holds `run`, a statement about to be sent, until its outcome is

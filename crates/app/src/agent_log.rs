@@ -122,6 +122,7 @@ fn state_of_outcome(outcome: &str) -> Option<State> {
         // Kept from before a restart: ended, and never a success.
         o if o.starts_with("jnana quit while it ran") => State::Ended,
         o if o == crate::agent_steps::QUIT_WAITING.to_lowercase() => State::NotRun,
+        o if o == crate::agent_steps::LOST_WAITING.to_lowercase() || o == crate::agent_steps::LOST_UNCOMMITTED.to_lowercase() => State::Ended,
         "declined" | "not now" => State::NotRun,
         "error" | "failed" => State::Failed,
         "refused" | "not sent" => State::Refused,
@@ -328,7 +329,7 @@ pub fn row(f: &Facts) -> Row {
         match (own, block.and_then(state_of_block)) {
             (Some(s @ (State::NotRun | State::Refused)), _) => Some(s),
             // Its transaction ended with Jnana: the block can't say so.
-            (Some(s), _) if f.outcome == crate::agent_steps::QUIT_UNCOMMITTED => Some(s),
+            (Some(s), _) if f.outcome == crate::agent_steps::QUIT_UNCOMMITTED || f.outcome == crate::agent_steps::LOST_UNCOMMITTED => Some(s),
             (_, Some(b)) => Some(b),
             (Some(s), None) => Some(s),
             (None, None) if told_failed => Some(State::Failed),

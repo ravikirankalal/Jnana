@@ -236,7 +236,7 @@ pub fn past_head(label: &str, steps: usize, cx: &App) -> Option<RunHeadFacts> {
     use crate::agent_log::State;
     use jnana_db::agents::code_runs::RunOutcome;
     let id = jnana_db::CodeRunId::parse(label)?;
-    let entry = cx.try_global::<super::Store>()?.0.as_ref()?.runs().into_iter().find(|e| e.run == id)?;
+    let entry = cx.try_global::<super::Store>()?.0.as_ref()?.run(id)?;
     let (state, word) = match &entry.outcome {
         Some(RunOutcome::Completed) => (State::Completed, "Completed".to_string()),
         Some(RunOutcome::Error { .. }) => (State::Failed, "Error".to_string()),

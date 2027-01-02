@@ -40,6 +40,8 @@ pub(crate) enum Msg {
     /// The Agent panel's rows ([`super::History::record_activity`]).
     Activity(Vec<super::ActivityRecord>),
     ForgetActivity(uuid::Uuid),
+    /// Sent once at open (`activity::drop_cleared`): off the UI thread.
+    DropClearedActivity,
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -495,6 +497,11 @@ impl Writer {
                     Msg::Activity(records) => {
                         if let Err(e) = super::activity::write(&tx, &records) {
                             log::warn!("history: recording agent activity: {e:#}");
+                        }
+                    }
+                    Msg::DropClearedActivity => {
+                        if let Err(e) = super::activity::drop_cleared(&tx) {
+                            log::warn!("history: agent activity of cleared connections: {e:#}");
                         }
                     }
                     Msg::ForgetActivity(connection) => {

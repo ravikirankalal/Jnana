@@ -1179,6 +1179,27 @@ fn row(connection: uuid::Uuid, uid: u64) -> ActivityRecord {
     ActivityRecord { connection, uid, at: uid as i64, data: format!("row {uid}"), statements: Vec::new(), engine: None }
 }
 
+/// A build that doesn't know the table clears History and leaves its rows.
+#[test]
+fn activity_of_a_history_cleared_by_an_older_build_goes_at_open() {
+    let (dir, h) = open(HistoryLimits::default());
+    let (cleared, kept) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let sql = "SELECT 1";
+    for c in [cleared, kept] {
+        h.record(HistoryEntry { at: Local::now(), connection: c, sql: sql.into(), elapsed: Duration::from_millis(1), summary: "1 row".into(), ok: true, file: None }).unwrap();
+        h.record_activity(vec![ActivityRecord { at: micros(Local::now()), statements: vec![sql.into()], ..row(c, 1) }, row(c, 2)]);
+    }
+    h.flush();
+    drop(h);
+    let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
+    conn.execute("DELETE FROM runs WHERE query_id IN (SELECT id FROM queries WHERE connection = ?1)", [cleared.as_bytes().as_slice()]).unwrap();
+    drop(conn);
+    let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    h.flush();
+    assert!(h.activity(cleared).unwrap().is_empty());
+    assert_eq!(h.activity(kept).unwrap().len(), 2);
+}
+
 #[test]
 fn activity_is_capped_moved_and_forgotten_with_its_connection() {
     let (_dir, h) = open(HistoryLimits::default());

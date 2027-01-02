@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::hash::{Hash as _, Hasher as _};
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone as _};
@@ -25,9 +25,14 @@ use crate::agent_log::WAITS_FOR_COMMIT;
 
 /// What a row that was still running, or waiting, says when it comes back.
 pub const QUIT_RUNNING: &str = "Jnana quit while it ran: outcome unknown";
+/// The firm words, only after a quit that marked the row: Jnana closed with
+/// it waiting, or uncommitted (its session ended with Jnana).
 pub const QUIT_WAITING: &str = "not run: Jnana quit";
-/// A write that was still uncommitted: its session ended with Jnana.
 pub const QUIT_UNCOMMITTED: &str = "rolled back: Jnana quit";
+/// With no such mark (a crash, a power cut, a full disk), the row is only
+/// the last that reached the file: what happened after it is not known.
+pub const LOST_WAITING: &str = "was waiting for you when Jnana closed";
+pub const LOST_UNCOMMITTED: &str = "not committed when Jnana closed; outcome not known";
 /// A statement History doesn't hold.
 const GONE: &str = "A statement (not kept in History)";
 
@@ -38,7 +43,8 @@ pub(super) struct Place {
     /// The block, and a mark of what was typed in it: a block of the same
     /// number made after the restart is not this one.
     block: Option<(u64, u64)>,
-    file: Option<PathBuf>,
+    /// As [`short`] writes it.
+    file: Option<String>,
 }
 
 /// What was last read from an entry's terminal, kept for when it is closed.
@@ -77,7 +83,8 @@ struct Row {
     agent_name: Option<String>,
     terminal: Option<Uuid>,
     block: Option<(u64, u64)>,
-    file: Option<PathBuf>,
+    /// As [`short`] writes it: no home folder's name in the file.
+    file: Option<String>,
     place: Option<String>,
     /// Jnana's line under the header, and the status words' facts.
     sub: Option<String>,
@@ -88,6 +95,22 @@ struct Row {
     open: bool,
     waiting: bool,
     uncommitted: bool,
+    /// Written by a quit that ran to its end: open or uncommitted is what
+    /// it was when Jnana closed.
+    clean: bool,
+}
+
+/// `path` under the Jnana folder ("jnana:…"), else under the home folder
+/// ("~/…").
+fn short(path: &Path, cx: &App) -> String {
+    let jnana = jnana_scripts::Scripts::try_global(cx).map(|s| s.read(cx).root());
+    if let Some(rest) = jnana.and_then(|root| path.strip_prefix(root).ok().map(Path::to_path_buf)) {
+        return format!("jnana:{}", rest.display());
+    }
+    match std::env::var_os("HOME").and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
 }
 
 fn by_word(by: RunBy) -> &'static str {
@@ -217,7 +240,7 @@ fn record(steps: &AgentSteps, connection: Uuid, ix: usize, cx: &App) -> Option<W
         agent_name: e.agent_name.clone(),
         terminal: seen.as_ref().filter(|_| linkable).map(|s| s.terminal),
         block: e.block.zip(seen.as_ref().and_then(|s| s.check)).filter(|_| linkable),
-        file: file.as_ref().and_then(|f| f.read(cx).file_path().map(Into::into)),
+        file: file.as_ref().and_then(|f| f.read(cx).file_path().map(|p| short(p, cx))),
         place: file
             .as_ref()
             .map(|f| {
@@ -232,6 +255,7 @@ fn record(steps: &AgentSteps, connection: Uuid, ix: usize, cx: &App) -> Option<W
         open,
         waiting,
         uncommitted,
+        clean: steps.quitting && (open || uncommitted),
     };
     let engine = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine);
     let record = ActivityRecord { connection, uid, at: at.timestamp_micros(), data: serde_json::to_string(&row).ok()?, statements, engine };
@@ -246,9 +270,10 @@ fn restore(stored: &StoredActivity) -> Option<(Entry, DateTime<Local>, Option<To
     let sql = if row.has_sql { statements.next().flatten() } else { None };
     let queries = row.queries.iter().map(|name| (name.clone(), statements.next().flatten().unwrap_or_default())).collect();
     let outcome = if row.open {
-        Some(if row.waiting { QUIT_WAITING } else { QUIT_RUNNING }.to_string())
+        let waiting = if row.clean { QUIT_WAITING } else { LOST_WAITING };
+        Some(if row.waiting { waiting } else { QUIT_RUNNING }.to_string())
     } else if row.uncommitted {
-        Some(QUIT_UNCOMMITTED.to_string())
+        Some(if row.clean { QUIT_UNCOMMITTED } else { LOST_UNCOMMITTED }.to_string())
     } else {
         row.outcome.clone()
     };
@@ -397,7 +422,7 @@ impl AgentSteps {
                 }
             }
             if e.file.is_none()
-                && let Some(file) = place.file.as_ref().and_then(|path| files.iter().find(|f| f.read(cx).file_path() == Some(path.as_path())))
+                && let Some(file) = place.file.as_ref().and_then(|kept| files.iter().find(|f| f.read(cx).file_path().is_some_and(|p| short(p, cx) == *kept)))
             {
                 e.file = Some(file.downgrade());
                 linked = true;
@@ -463,10 +488,25 @@ impl AgentSteps {
         self.keeps = keeps;
     }
 
-    /// Headless tests: what a quit and a start do to the record.
-    #[doc(hidden)]
-    pub fn restart_for_test(&mut self, cx: &mut Context<Self>) {
+    /// A quit: the rows still open or uncommitted are marked as what they
+    /// were when Jnana closed, and the file is waited for.
+    pub(super) fn quit_kept(&mut self, cx: &mut Context<Self>) {
+        self.quitting = true;
+        let open: Vec<(Uuid, usize)> = self.by_connection.iter().flat_map(|(id, c)| c.unsettled.iter().map(move |ix| (*id, *ix))).collect();
+        self.dirty.extend(open);
         self.flush_kept(cx);
+    }
+
+    /// Headless tests: what a quit (`clean`) or a crash, then a start, do to
+    /// the record.
+    #[doc(hidden)]
+    pub fn restart_for_test(&mut self, clean: bool, cx: &mut Context<Self>) {
+        if clean {
+            self.quit_kept(cx);
+        } else {
+            self.flush_kept(cx);
+        }
+        self.quitting = false;
         self.by_connection.clear();
         self.watched.clear();
         self.selected = None;

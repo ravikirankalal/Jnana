@@ -889,7 +889,9 @@ pub(super) fn not_connected_answer(tab: &Entity<TerminalTab>, sql: &str, cx: &Ap
 /// still the agent's step: its line on the Agent page (under its code
 /// run's head when a run made it) says it didn't run and why.
 pub(super) fn not_run_step(tab: &Entity<TerminalTab>, args: &Value, title: &str, reason: &str, answer: &Value, cx: &mut AsyncApp) -> u32 {
-    let (step, entry) = super::collab_tools::begin_step(tab, jnana_terminal::RunBy::Agent, title, reason, crate::agent_steps::AgentState::Idle, cx);
+    // With no title of its own, the title is the statement (from history).
+    let sql = str_arg(args, "_sql").or_else(|| str_arg(args, "sql")).or_else(|| str_arg(args, "_title").is_none().then_some(title));
+    let (step, entry) = super::collab_tools::begin_step_of(tab, jnana_terminal::RunBy::Agent, title, sql, reason, crate::agent_steps::AgentState::Idle, cx);
     super::record::claim_tab(args, tab, entry, cx);
     let outcome = not_run_outcome(answer);
     cx.update(|cx| {
@@ -1159,10 +1161,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
         None => None,
     };
-    let (step, entry) = super::collab_tools::begin_step(
+    let (step, entry) = super::collab_tools::begin_step_of(
         &tab,
         jnana_terminal::RunBy::Agent,
         str_arg(args, "_title").unwrap_or(&sql),
+        Some(str_arg(args, "_sql").unwrap_or(&sql)),
         &reason,
         crate::agent_steps::AgentState::Working("Running a statement".into()),
         cx,
