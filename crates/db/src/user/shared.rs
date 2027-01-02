@@ -13,6 +13,12 @@ use crate::session::{AgentParty, Party, is_savepoint_statement};
 /// to.
 pub(super) const ONLY_THIS_UNDONE: &str = "Only this statement was undone: the transaction goes on, with what was in it.";
 
+/// Said where PostgreSQL found a conflict with another session (SQLSTATE
+/// 40001): going back works, and the COMMIT may fail all the same, losing
+/// everything in the transaction.
+pub(super) const CONFLICT_MAY_LOSE_ALL: &str =
+    "Only this statement was undone, but the server found a conflict with another session: the transaction’s COMMIT may still fail, and everything in it would be lost.";
+
 /// Said where going back to that savepoint failed.
 pub(super) const NOT_KNOWN_KEPT: &str =
     "Jnana couldn’t go back to before this statement, so what is left of the transaction isn’t known: nothing of it is to be counted on.";
@@ -97,11 +103,12 @@ impl UserSession {
             let said = if open.is_none() {
                 Some(TXN_GONE)
             } else {
+                let conflict = crate::DbError::parse(Engine::Postgres, e).sqlstate.as_deref() == Some("40001");
                 match self.own_step(&format!("ROLLBACK TO SAVEPOINT {name}")).await {
                     Ok(()) => {
                         self.actor.apply(session::Input::Restored);
                         let _ = self.own_step(&format!("RELEASE SAVEPOINT {name}")).await;
-                        Some(ONLY_THIS_UNDONE).filter(|_| went)
+                        Some(if conflict { CONFLICT_MAY_LOSE_ALL } else { ONLY_THIS_UNDONE }).filter(|_| went)
                     }
                     Err(_) => Some(NOT_KNOWN_KEPT),
                 }

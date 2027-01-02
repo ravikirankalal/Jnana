@@ -532,9 +532,9 @@ impl UserSession {
         // Terminals only: a file's or a table tab's transaction is refused as
         // a whole, before this.
         let Some(txn) = self.snapshot().txn.filter(|_| self.id.is_terminal()) else { return session::Verdict::Runs(None) };
-        if !matches!(self.party_of(who.clone()), Some(session::Party::Agent(_))) {
-            return session::Verdict::Runs(None);
-        }
+        let Some(session::Party::Agent(agent)) = self.party_of(who.clone()) else { return session::Verdict::Runs(None) };
+        let shared = self.shared_with_others(&agent);
+        let by = session::Party::Agent(agent);
         let engine = self.engine();
         let word = match who {
             gate::Who::Agent(Some(note)) => note.word,
@@ -546,7 +546,8 @@ impl UserSession {
                 stmt,
                 engine,
                 step: session::TxnStep::with(stmt, engine, false),
-                own_id: self.server_session_id(),
+                by,
+                shared,
                 rolls_back_yours: self.actor.rolls_back_yours(stmt),
                 word,
             },
@@ -1853,7 +1854,9 @@ impl UserSession {
                 matches!(sql::first_keyword(stmt).as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "WITH");
             let rolled = !commits_itself && (sql::server_rolled_back(engine, e) || open == Some(false) && cant_commit);
             rolled_all = rolled && open == Some(false);
-            let unproven = sql::commit_unproven(engine, e);
+            // A wait that ran out doesn't leave open what a statement that
+            // commits by itself had already saved, before it waited.
+            let unproven = sql::commit_unproven(engine, e) && !(commits_itself && e.starts_with("ERROR 1205 "));
             gone = match open {
                 _ if rolled => None,
                 // Nothing counted that could be saved or lost: nothing to
@@ -1875,7 +1878,13 @@ impl UserSession {
                 }
                 None => None,
             };
-            if let Some(said) = said.filter(|_| held_changes) {
+            // Never quiet where something of the person's may be open or
+            // gone: also with no write counted (a lock, an unseen write).
+            let said = said.filter(|_| held_changes).or_else(|| {
+                let theirs = self.snapshot().txn.is_some_and(|t| session::persons_stake(&t.writes));
+                (open.is_none() && !rolled && theirs).then(|| OPEN_NOT_KNOWN.to_string())
+            });
+            if let Some(said) = said {
                 e.push('\n');
                 e.push_str(&said);
             }
@@ -2639,14 +2648,20 @@ impl Drop for InUse {
 /// opened for a statement that failed.
 pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
 
+/// Said where the server didn't say, after an error, whether the transaction
+/// with something of the person's in it is still open.
+const OPEN_NOT_KNOWN: &str =
+    "The server didn’t say whether the transaction is still open, so what is in it isn’t known: check before you rely on it.";
+
 /// An agent's statement that needs the person's word (#282): the terminal
 /// tells it by this.
 pub const NEEDS_WORD: &str =
     "Not run: this needs the user’s word, as their changes are in the open transaction: it is theirs to commit or roll back.";
 
-/// An agent's `BEGIN` where one is open with something of the person's in it.
+/// An agent's `BEGIN`, or a statement that sets how it runs, in a
+/// transaction that isn't all its own.
 const ALREADY_OPEN: &str =
-    "Not run: a transaction is already open here, with the user’s changes in it. Go on in that one.";
+    "Not run: a transaction is already open here, which isn’t yours alone. Go on in it as it is: don’t begin another, or set how it runs.";
 
 /// An agent's savepoint statement that would move or take away one of the
 /// person's.

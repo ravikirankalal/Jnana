@@ -33,7 +33,8 @@ pub struct Stake {
     pub setting: bool,
 }
 
-/// What a permission was given at: good for exactly that.
+/// What a permission was given at: good for exactly that, and for what the
+/// agent it was given to changes itself (the input it was asked for).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Seen {
     pub txn: TxnId,
@@ -115,8 +116,10 @@ pub(crate) struct Judged<'a> {
     pub stmt: &'a str,
     pub engine: Engine,
     pub step: TxnStep,
-    /// The server's id of this session, for a `KILL` of it.
-    pub own_id: Option<i64>,
+    /// The agent whose statement it is.
+    pub by: Party,
+    /// The transaction isn't all the agent's own.
+    pub shared: bool,
     /// It goes back past something of the person's
     /// (`SessionCore::rolls_back_yours`).
     pub rolls_back_yours: bool,
@@ -125,6 +128,12 @@ pub(crate) struct Judged<'a> {
 
 /// The verdict on an agent's statement in the open transaction `txn`.
 pub(crate) fn judge(txn: &TxnInfo, ask: Judged<'_>) -> Verdict {
+    // Also with nothing of the person's in it yet: their statements would
+    // run by what this sets.
+    // (A compound statement begins with BEGIN too: it has its own door.)
+    if ask.shared && ask.engine != Engine::Oracle && changes_how_it_runs(ask.stmt) && !cant_tell(ask.stmt, ask.engine) {
+        return Verdict::NotSent;
+    }
     let parts = stakes(&txn.writes);
     if parts.first().is_none_or(|s| s.by != Party::You) {
         return Verdict::Runs(None);
@@ -136,7 +145,7 @@ pub(crate) fn judge(txn: &TxnInfo, ask: Judged<'_>) -> Verdict {
     if begins && !program && ask.engine != Engine::Oracle {
         return Verdict::NotSent;
     }
-    let door = if ends_the_session(ask.stmt, ask.engine, ask.own_id) || sql::prepared_as(ask.stmt).is_some() && ask.engine == Engine::Postgres {
+    let door = if ends_a_session(ask.stmt, ask.engine) ||sql::prepared_as(ask.stmt).is_some() && ask.engine == Engine::Postgres {
         Door::Loses
     } else if program {
         Door::CantTell
@@ -150,7 +159,7 @@ pub(crate) fn judge(txn: &TxnInfo, ask: Judged<'_>) -> Verdict {
             _ => return Verdict::Runs(None),
         }
     };
-    let seen = Seen { txn: txn.id, changes: txn.writes.held.changes };
+    let seen = Seen { txn: txn.id, changes: txn.writes.held.changes_but(&ask.by) };
     let allowed = match ask.word {
         Some(Word::Always) => door != Door::Loses,
         Some(Word::Once(then)) => then == seen,
@@ -177,18 +186,26 @@ fn only_comments(stmt: &str) -> bool {
         && sql::tokenize(stmt, Engine::MySql).iter().all(|t| matches!(t.kind, TokenKind::Comment | TokenKind::Whitespace))
 }
 
-/// `SHUTDOWN`, `RESTART`, or a `KILL` of this very connection.
-fn ends_the_session(stmt: &str, engine: Engine, own_id: Option<i64>) -> bool {
-    if engine != Engine::MySql {
-        return false;
-    }
-    let words = sql::leading_keywords(stmt, 4);
-    match words.first().map(String::as_str) {
-        Some("SHUTDOWN" | "RESTART") => true,
-        Some("KILL") if !words.iter().any(|w| w == "QUERY") => {
-            let last = stmt.split_whitespace().last().map(|w| w.trim_end_matches(';'));
-            stmt.to_ascii_uppercase().contains("CONNECTION_ID") || own_id.is_some() && last.and_then(|w| w.parse::<i64>().ok()) == own_id
-        }
+/// `SHUTDOWN`, `RESTART`, or any `KILL`: whose connection an expression names
+/// isn't known, and it may be this one.
+fn ends_a_session(stmt: &str, engine: Engine) -> bool {
+    engine == Engine::MySql
+        && sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "SHUTDOWN" || w == "RESTART" || w == "KILL")
+}
+
+/// A statement that sets how the transaction it is in, or the session's next
+/// ones, behave (read-only, the isolation level): `BEGIN` or `START
+/// TRANSACTION` with anything after it, `SET … TRANSACTION`, `SET SESSION
+/// CHARACTERISTICS`, and the same settings by name.
+fn changes_how_it_runs(stmt: &str) -> bool {
+    let words = sql::leading_keywords(stmt, 6);
+    let word = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
+    match word(0) {
+        "BEGIN" => !matches!(word(1), "" | "WORK" | "TRANSACTION") || !word(2).is_empty(),
+        "START" => word(1) == "TRANSACTION" && !word(2).is_empty(),
+        "SET" => words.iter().any(|w| {
+            w == "TRANSACTION" || w == "CHARACTERISTICS" || w.starts_with("TRANSACTION_") || w.starts_with("DEFAULT_TRANSACTION_") || w.starts_with("TX_")
+        }),
         _ => false,
     }
 }

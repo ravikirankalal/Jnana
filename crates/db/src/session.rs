@@ -854,7 +854,12 @@ impl SessionCore {
                     // PostgreSQL: rolling back to a savepoint ends the abort.
                     txn.writes.aborted = false;
                     txn.writes.rewind(m.writes);
+                    // Taking back its own, not spending its permission; what
+                    // of the person's would go with it has its own door.
                     txn.writes.held.changes += 1;
+                    if let Some(by @ Party::Agent(_)) = &self.by {
+                        txn.writes.held.share(by).changes += 1;
+                    }
                     txn.rows_changed = m.rows_changed;
                     self.pending_ddl.truncate(m.pending_ddl);
                 }

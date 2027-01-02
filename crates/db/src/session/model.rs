@@ -185,6 +185,8 @@ pub struct Share {
     /// They changed a setting of the session in it (PostgreSQL takes it back
     /// with a rollback).
     pub setting: bool,
+    /// How much of [`Held::changes`] is an agent's own.
+    pub(super) changes: u64,
 }
 
 /// One counted write: its statement, whose it was (`None`: Jnana's), whether
@@ -228,9 +230,17 @@ impl Held {
     /// person's).
     pub(super) fn changed(&mut self, by: Option<&Party>) {
         self.changes += 1;
-        if !matches!(by, Some(Party::Agent(_))) {
-            self.yours_changes += 1;
+        match by {
+            Some(agent @ Party::Agent(_)) => self.share(agent).changes += 1,
+            _ => self.yours_changes += 1,
         }
+    }
+
+    /// The changes counted that aren't `agent`'s own: what spends a
+    /// permission given to it. What it let go of counts among them.
+    pub(super) fn changes_but(&self, agent: &Party) -> u64 {
+        let own: u64 = self.shares.iter().filter(|s| &s.by == agent && !s.released).map(|s| s.changes).sum();
+        self.changes - own
     }
 
     /// The share `by`'s next statement goes into, called by its latest name.
@@ -238,7 +248,7 @@ impl Held {
         let at = match self.shares.iter().position(|s| &s.by == by && !s.released) {
             Some(at) => at,
             None => {
-                self.shares.push(Share { by: by.clone(), released: false, ran: false, wrote: false, uncounted: false, locked: false, setting: false });
+                self.shares.push(Share { by: by.clone(), released: false, ran: false, wrote: false, uncounted: false, locked: false, setting: false, changes: 0 });
                 self.shares.len() - 1
             }
         };
@@ -394,7 +404,17 @@ impl SavepointOp {
     /// `SAVEPOINT x`, `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] x`,
     /// `RELEASE [SAVEPOINT] x`; `None` for any other statement.
     pub(super) fn of(stmt: &str) -> Option<Self> {
-        let w = crate::safety::words_by(stmt, &crate::sql::LexRules::STANDARD);
+        use crate::sql::TokenKind;
+        // A quoted name too, and without regard to case, as MySQL and MariaDB
+        // take it: where a server tells two apart, one of yours is the one in
+        // doubt.
+        let w: Vec<String> = crate::safety::lexemes_by(stmt, &crate::sql::LexRules::STANDARD)
+            .into_iter()
+            .filter(|l| {
+                matches!(l.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Function | TokenKind::Type | TokenKind::QuotedIdent)
+            })
+            .map(|l| l.text.trim_matches(['"', '`', '[', ']']).to_string())
+            .collect();
         let mut it = w.into_iter().peekable();
         let first = it.next()?;
         fn skip(it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, words: &[&str]) {
