@@ -63,7 +63,7 @@ use terminals::{Pick, adoptable, pick_terminal};
 use terminals::{Left, may_adopt, terminal_key};
 mod transaction;
 pub(crate) use transaction::since_clock;
-pub(super) use transaction::{ABORTED, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
+pub(super) use transaction::{ABORTED, TAKEN, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
 #[cfg(test)]
 use transaction::{aborted_transaction, agents_own_transaction, ended_transaction, open_transaction, users_transaction};
 use block_json::INCOMPLETE_NEXT;
@@ -447,7 +447,7 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
                 tab.update(cx, |t, cx| {
                     // The user's statement is theirs to cancel: on PostgreSQL
                     // a cancel aborts their transaction.
-                    if t.persons_run_under_way() {
+                    if t.persons_statement_running() {
                         return (false, None, false, true);
                     }
                     let running = t.is_running();

@@ -892,6 +892,19 @@ impl TerminalTab {
         self.simulated_stop_refusal = Some(words.to_string());
     }
 
+    /// Whether the statement running now is the person's: an agent's `stop`
+    /// cancels no other. What only waits behind an agent's is not it.
+    pub fn persons_statement_running(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| self.blocks.iter().any(|b| b.id == r.block && b.run_by != block::RunBy::Agent))
+    }
+
+    /// Headless tests: a command of the settings sheet's, run as a press on
+    /// it does (after the run in progress).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn run_setting_for_test(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_setting(command.to_string(), window, cx);
+    }
+
     /// Whether a statement of the person's (not an agent's) is under way
     /// here: at the server, waiting for one that isn't answering, or still
     /// to be sent behind the one running.

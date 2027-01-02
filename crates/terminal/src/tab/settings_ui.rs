@@ -155,7 +155,7 @@ impl TerminalTab {
 
     /// Runs a command for the sheet as its own block ("Terminal settings ·
     /// 14:07:01"); after the run in progress when there is one.
-    fn run_setting(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_setting(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() || self.held || !self.settings_queue.is_empty() {
             self.settings_queue.push_back(command);
         } else {

@@ -222,7 +222,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // An agent sends nothing into your transaction, reads too.
     let (first, last) = statement.map_or((1, count), |n| (n, n));
     if cx.update(|cx| file.read(cx).agent_kept_out(first, last, cx)) {
-        return Err(err(Code::NeedsUser, format!("{KEPT_OUT}: nothing was run. Run it in a terminal of your own (run with connection), or call wait_transaction.")));
+        let why = if cx.update(|cx| file.read(cx).users_ran_in_agents_txn()) { crate::agents::tools::TAKEN } else { KEPT_OUT };
+        return Err(err(Code::NeedsUser, format!("{why}: nothing was run. Run it in a terminal of your own (run with connection), or call wait_transaction.")));
     }
     // Closed while the card waited: nothing is written into it or sent.
     if cx.update(|cx| tab_closed(&file, t, cx)) {
@@ -510,7 +511,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // writes too (never sent behind the user's back): it and the statements
     // after it are listed as not run.
     if let Some(h) = &all.held {
-        let mut not_run: Vec<Value> = vec![json!({ "statement": h.statement + 1, "sql": h.sql, "why": "this COMMIT would also commit the user's writes, so it is held for the user's Commit bar" })];
+        let mut not_run: Vec<Value> = vec![json!({ "statement": h.statement + 1, "sql": h.sql, "why": "the transaction is the user's to end, so this COMMIT is held for their Commit bar" })];
         not_run.extend(
             statements
                 .iter()
@@ -532,7 +533,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             "sql": h.sql,
             "held": true,
             "status": "waits_for_user",
-            "message": "The open transaction holds the user's writes too, so your COMMIT wasn't run (nor anything after it): it waits for the user's Commit. Call wait_transaction with this file.",
+            "message": "The open transaction is the user's to end, so your COMMIT wasn't run (nor anything after it): it waits for the user's Commit. Call wait_transaction with this file.",
             "next": "wait_transaction",
         });
     }

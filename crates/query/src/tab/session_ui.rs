@@ -1162,8 +1162,8 @@ impl QueryTab {
     }
 
     /// Whether the transaction open in this tab's session is not an agent's
-    /// own: you wrote or ran something in it, or no run of an agent's opened
-    /// it and none of its writes are recorded. An agent runs nothing here
+    /// own: you ran something in it, or no run of an agent's opened it and
+    /// none of its writes are recorded. An agent runs nothing here
     /// then.
     pub fn users_txn_open(&self, cx: &App) -> bool {
         let Some(key) = self.own_session_key(cx) else { return false };
@@ -1185,8 +1185,14 @@ impl QueryTab {
         !commits && self.users_txn_open(cx)
     }
 
+    /// Whether the transaction open here was an agent's own until you ran
+    /// something in it.
+    pub fn users_ran_in_agents_txn(&self) -> bool {
+        self.users_ran && self.agents_txn
+    }
+
     /// A run is starting (`run_by` says whose): notes whose the transaction
-    /// open now, or opened by it, is.
+    /// open now, or opened by it, is. Anything you run in it makes it yours.
     pub(super) fn note_run_for_txn(&mut self, cx: &App) {
         let agent = self.run_by.is_some();
         let key = self.own_session_key(cx);

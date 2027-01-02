@@ -156,9 +156,17 @@ impl TerminalTab {
         writers(self.blocks.iter().filter(|b| b.id >= from), self.engine)
     }
 
+    /// Whether the open transaction was an agent's own until you ran a
+    /// statement in it.
+    pub fn took_agents_txn(&self) -> bool {
+        let Some(from) = self.txn_block else { return false };
+        let blocks = self.blocks.iter().filter(|b| b.id >= from);
+        you_ran(blocks.clone()) && agent_opened(blocks, self.engine).is_some()
+    }
+
     /// The agent whose own transaction is open here: it began it on
     /// purpose (its BEGIN / START TRANSACTION), or its write opened it, and
-    /// you wrote nothing in it. The user's decision (13 Dec): it is the
+    /// you have run nothing in it. The user's decision (13 Dec): it is the
     /// agent's to end: no Commit bar for it, its COMMIT or ROLLBACK runs.
     pub fn agent_own_txn(&self) -> Option<String> {
         let from = self.txn_block?;

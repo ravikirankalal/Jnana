@@ -198,6 +198,42 @@ fn an_agents_stop_leaves_the_persons_statement_running(cx: &mut TestAppContext) 
     assert!(tab.read_with(cx, |t, _| t.is_running() && t.persons_run_under_way()), "and it runs on");
 }
 
+/// A command of the user's settings sheet waiting behind the agent's run is
+/// not what runs: the agent's `stop` stops its own, and theirs runs after.
+#[gpui_kit::test]
+fn an_agents_stop_stops_its_own_and_leaves_what_waits_for_the_user(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.hold_answer_for_stop_for_test()));
+    let task = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Freeze", "preview_ms": 0 }));
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.run_setting_for_test("SET statement_timeout = 0;", window, cx)));
+    let stop = call(&ui, cx, "stop", json!({}));
+    let stop = answer(&ui, cx, stop);
+    assert_ne!(stop["message"], json!("The statement running there is the user's: not stopped."), "{stop}");
+    pump(&ui, cx, |_| sent.borrow().iter().any(|s| s.contains("statement_timeout")));
+    answer(&ui, cx, task);
+}
+
+/// Any statement of the user's in the agent's own transaction, a mere SELECT
+/// too, makes it theirs alone to end.
+#[gpui_kit::test]
+fn a_statement_of_the_users_takes_the_agents_transaction(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    ran_opening(&ui, cx, &tab, &sent, WRITE, jnana_db::Writes::for_test(vec![WRITE.into()]));
+    let read = call(&ui, cx, "run", json!({ "sql": "select 2;", "reason": "Look", "preview_ms": 0 }));
+    let read = answer(&ui, cx, read);
+    assert!(sent.borrow().iter().any(|s| s.contains("select 2")), "its own: {read}");
+    let before = sent.borrow().len();
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("SELECT count(*) FROM accounts;", window, cx)));
+    pump(&ui, cx, |cx| sent.borrow().len() > before && !tab.read_with(cx, |t, _| t.is_running()));
+    let refused = call(&ui, cx, "run", json!({ "sql": "select 3;", "reason": "Look", "preview_ms": 0 }));
+    let refused = answer(&ui, cx, refused);
+    assert!(refused["message"].as_str().is_some_and(|m| m.contains("The user ran a statement in this transaction")), "{refused}");
+    assert!(!sent.borrow().iter().any(|s| s.contains("select 3")), "{:?}", sent.borrow());
+}
+
 #[gpui_kit::test]
 fn an_agent_cannot_force_close_over_the_persons_running_statement(cx: &mut TestAppContext) {
     let ui = boot(cx);
