@@ -366,6 +366,8 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 
 ## Principles
 
+What every screen is held against, in short, is `docs/DESIGN-RULES.md`.
+
 1. **Transparent agency** (the core philosophy; judge every agent feature
    and fix against it). Everything an agent does happens in plain sight and
    is told truthfully, both ways:
