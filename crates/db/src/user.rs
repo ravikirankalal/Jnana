@@ -1454,7 +1454,9 @@ impl UserSession {
         // Only what can't write is cancelled at the row limit: a cancel can
         // take back the whole of an UPDATE … RETURNING, or of a SELECT of a
         // function that writes (#286). In doubt it is read to its end.
-        let only_reads = class == StatementClass::Read && crate::bare_read::calls_nothing_that_writes(stmt, engine);
+        // Inside Jnana's own READ ONLY transaction it can't write either.
+        let only_reads = class == StatementClass::Read
+            && (said.in_read_guard || crate::bare_read::calls_nothing_that_writes(stmt, engine));
         let early_stop = if !only_reads || !caps.cancels_early_stop || (caps.cancel_aborts_txn && in_txn.is_some()) {
             // Cancelling inside a transaction would abort it: drained instead.
             None

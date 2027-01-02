@@ -6156,6 +6156,12 @@ fn live_286_a_write_cut_at_the_row_limit_stays_done() {
         // `typed_by` keeps 100 rows.
         ok_by(&t, User, "UPDATE jnana_wide SET n = n + 1 WHERE n > 0 RETURNING *").await;
         ok_by(&t, User, "SELECT jnana_wide_bump(g + 1) FROM generate_series(1, 3000) g").await;
+        // A read of a function that writes nothing, with nothing open, is cut
+        // at the limit all the same (inside Jnana's READ ONLY where it guards).
+        done(&conn, "CREATE OR REPLACE FUNCTION jnana_wide_same(v text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT v'").await;
+        commit_open(&conn).await;
+        ok_by(&t, User, "SELECT jnana_wide_same(pad) FROM jnana_wide").await;
+        done(&conn, "DROP FUNCTION jnana_wide_same(text)").await;
         let got = one(&conn, "SELECT count(*) FROM jnana_wide WHERE n > 10000", 5).await;
         assert_eq!(rows(&got).cell(0, 0), Some("3000"), "{got:?}");
         commit_open(&conn).await;
