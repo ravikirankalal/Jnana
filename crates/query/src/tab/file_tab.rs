@@ -495,7 +495,8 @@ impl QueryTab {
         file.note_sent(&text);
         let outcome = match jnana_scripts::write_script(&file.path, &text) {
             Ok(()) => {
-                file.saver.update(cx, |saver, cx| saver.discard(cx));
+                // Behind a write still under way, so that this text lands last.
+                file.saver.update(cx, |saver, cx| saver.written(text, cx));
                 let path = file.path.clone();
                 jnana_scripts::note_written(&path, cx);
                 SaveOutcome::Saved

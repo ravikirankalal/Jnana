@@ -125,6 +125,16 @@ impl Autosaver {
         }
     }
 
+    /// `text` has just been written by other means (⌘S): nothing waits,
+    /// except that a write under way would land over it, so it goes again
+    /// after that one.
+    pub fn written(&mut self, text: String, cx: &mut Context<Self>) {
+        self.discard(cx);
+        if self.writing {
+            self.pending = Some(text);
+        }
+    }
+
     fn set_state(&mut self, state: SaveState, cx: &mut Context<Self>) {
         if self.state != state {
             self.state = state;
@@ -182,6 +192,9 @@ impl Autosaver {
                 let written = self.path.clone();
                 crate::note_written(&written, cx);
                 if self.pending.is_some() {
+                    // The file holds this write's text, also where a ⌘S wrote
+                    // newer text before it landed.
+                    watch::note_contents(&written, text.as_bytes());
                     // Newer text arrived meanwhile: write it unless its
                     // debounce is still running.
                     if self.debounce.is_none() {
@@ -323,6 +336,24 @@ mod tests {
         cx.run_until_parked();
         assert!(!old.exists(), "no second copy under the old name");
         assert_eq!(read(&new), "v3");
+    }
+
+    #[gpui_kit::test]
+    fn a_save_by_hand_during_a_write_lands_last(cx: &mut TestAppContext) {
+        let path = dir().join("daily.sql");
+        std::fs::write(&path, "v1").unwrap();
+        read_script(&path).unwrap();
+        let saver = cx.new(|_| Autosaver::new(path.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        // ⌘S while that write is under way.
+        write_script(&path, "v3").unwrap();
+        saver.update(cx, |s, cx| s.written("v3".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(read(&path), "v3");
+        // And the next autosave sees no other program's text.
+        saver.update(cx, |s, cx| s.save_now("v4".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(read(&path), "v4");
     }
 
     #[gpui_kit::test]

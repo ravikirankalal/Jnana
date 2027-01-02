@@ -132,22 +132,34 @@ pub fn watch<T: 'static>(
     let dir = path.parent().map(Path::to_path_buf);
     // A new connection's folder is made by its first file's first write: until
     // then there is nothing to watch.
-    let watcher = dir.as_deref().filter(|dir| dir.is_dir()).and_then(|dir| attach(dir, name.clone(), tx.clone()));
+    // Not tried yet where the folder is missing now; it may be there by the
+    // time the task runs (the first write makes it).
+    let there = dir.as_deref().is_some_and(Path::is_dir);
+    let watcher = dir.as_deref().filter(|_| there).and_then(|dir| attach(dir, name.clone(), tx.clone()));
     let file = path.clone();
     let task = cx.spawn(async move |this, cx| {
         let mut watcher = watcher;
+        let mut tried = there;
         let mut last: Option<DiskChange> = None;
         loop {
             if watcher.is_none()
-                && let Some(dir) = dir.as_deref().filter(|dir| !dir.is_dir())
+                && !tried
+                && let Some(dir) = dir.as_deref()
             {
-                while !dir.is_dir() {
+                // Looked for off the window's thread: a hung network folder
+                // must not freeze it.
+                loop {
+                    let look = dir.to_path_buf();
+                    if cx.background_executor().spawn(async move { look.is_dir() }).await {
+                        break;
+                    }
                     cx.background_executor().timer(FOLDER_RETRY).await;
                     if this.upgrade().is_none() {
                         return;
                     }
                 }
                 watcher = attach(dir, name.clone(), tx.clone());
+                tried = true;
                 // Look once at what happened before the watch stood.
                 let _ = tx.unbounded_send(());
             }
@@ -157,10 +169,18 @@ pub fn watch<T: 'static>(
             cx.background_executor().timer(SETTLE).await;
             while rx.try_recv().is_ok() {}
             let read_path = file.clone();
-            let read = cx.background_executor().spawn(async move { std::fs::read(&read_path) }).await;
+            let (read, folder_gone) = cx
+                .background_executor()
+                .spawn(async move {
+                    let read = std::fs::read(&read_path);
+                    let gone = read.is_err() && read_path.parent().is_some_and(|dir| !dir.is_dir());
+                    (read, gone)
+                })
+                .await;
             // The folder went with the file: watch it again when it is back.
-            if read.is_err() && dir.as_deref().is_some_and(|dir| !dir.is_dir()) {
+            if folder_gone {
                 watcher = None;
+                tried = false;
             }
             let change = match read {
                 Ok(bytes) if is_own_contents(&file, &bytes) => {
@@ -284,21 +304,28 @@ mod tests {
         struct Tab;
         // The OS watcher has its own thread.
         cx.executor().allow_parking();
-        let dir = std::env::temp_dir().join(format!("jnana-watch-{}", uuid::Uuid::new_v4()));
-        let path = dir.join("Query 1.sql");
-        let seen: Rc<RefCell<Vec<DiskChange>>> = Rc::default();
-        let tab = cx.new(|_| Tab);
-        let heard = seen.clone();
-        let file = path.clone();
-        let _watch = tab.update(cx, |_, cx| watch(file, cx, move |_, change, _| heard.borrow_mut().push(change)));
-        cx.run_until_parked();
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&path, "select 2;").unwrap();
-        for _ in 0..2 {
-            cx.executor().advance_clock(FOLDER_RETRY);
+        // The folder made before the watch's task first runs (the first
+        // write's own step), and after it.
+        for made_at_once in [true, false] {
+            let dir = std::env::temp_dir().join(format!("jnana-watch-{}", uuid::Uuid::new_v4()));
+            let path = dir.join("Query 1.sql");
+            let seen: Rc<RefCell<Vec<DiskChange>>> = Rc::default();
+            let tab = cx.new(|_| Tab);
+            let heard = seen.clone();
+            let file = path.clone();
+            let _watch = tab.update(cx, |_, cx| watch(file, cx, move |_, change, _| heard.borrow_mut().push(change)));
+            if !made_at_once {
+                cx.run_until_parked();
+            }
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, "select 2;").unwrap();
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.executor().advance_clock(FOLDER_RETRY);
+            }
             cx.run_until_parked();
+            assert_eq!(*seen.borrow(), [DiskChange::Changed("select 2;".into())], "made at once: {made_at_once}");
         }
-        assert_eq!(*seen.borrow(), [DiskChange::Changed("select 2;".into())]);
     }
 
     #[test]
