@@ -249,6 +249,12 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
         super::session_state::stamp(client, tool, args, &mut result, t, cx);
         return result;
     }
+    // A step of a code run that stopped or ended meanwhile (while it was
+    // held, or on its way here) does nothing, whatever the tool.
+    if let Some(why) = cx.update(|cx| super::halt::run_over(args, cx)) {
+        let what = str_arg(args, "sql").unwrap_or(tool);
+        return Ok(super::halt::kept_back(why, what));
+    }
     // Run 9: the time it waited goes with its run (its block's timing) and
     // into its answer (held_ms).
     let marked = hold.mark(args);
@@ -1113,7 +1119,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         // Always allow and Read and write are permission to write, never to
         // commit: the write leaves the agent's own transaction open for its
         // COMMIT or ROLLBACK.
-        match super::approval::approve(client, args, &tab, &sql, &reason, t, cx).await? {
+        match super::approval::approve(client, args, &tab, &sql, &reason, super::approval::Joins::Terminal, t, cx).await? {
             super::approval::Approval::NotNeeded => {}
             // The user's Always allow: the block says so, and so does the
             // answer (`by: "always_allow"`), never silent.

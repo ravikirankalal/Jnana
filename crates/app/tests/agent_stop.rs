@@ -306,6 +306,72 @@ fn always_allow_on_the_card_is_kept_for_the_program(cx: &mut TestAppContext) {
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
 }
 
+/// Starts `code` and answers paused once `wait_ms` passed, with the run.
+fn paused_code(ui: &Ui, cx: &mut TestAppContext, code: &str) -> Value {
+    let task = call(ui, cx, "codemode", json!({ "code": code, "reason": "Freeze the account", "wait_ms": 300 }));
+    let paused = answer(ui, cx, task);
+    assert_eq!(paused["status"], "paused", "{paused}");
+    paused
+}
+
+fn stop_run(ui: &Ui, cx: &mut TestAppContext, run: &Value) {
+    let stop = call(ui, cx, "stop", json!({ "run": run }));
+    answer(ui, cx, stop);
+}
+
+/// Lets the waits see what happened, well past any poll.
+fn settle(ui: &Ui, cx: &mut TestAppContext) {
+    for _ in 0..40 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        ui.look(cx, |_, _| ());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A write held while the user decides never goes out for a run stopped
+/// meanwhile, and no card follows once they are done.
+#[gpui_kit::test]
+fn a_call_held_when_its_run_stops_is_never_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    ui.press(cx, if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," });
+    let code = format!("async () => await jnana.run({{ sql: \"{WRITE}\", reason: \"Freeze\", preview_ms: 0 }})");
+    let paused = paused_code(&ui, cx, &code);
+    stop_run(&ui, cx, &paused["run"]);
+    ui.press(cx, "escape");
+    settle(&ui, cx);
+    assert!(!tab.read_with(cx, |t, _| t.awaits_approval()), "no card for a run that stopped");
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+}
+
+/// A statement handed to the user leaves their prompt when the run stops.
+#[gpui_kit::test]
+fn a_handed_over_statement_leaves_with_its_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    let code = "async () => await jnana.ask_to_run({ sql: \"select 1;\", name: \"Look\", reason: \"Look\" })";
+    let paused = paused_code(&ui, cx, code);
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.ask().is_some()));
+    stop_run(&ui, cx, &paused["run"]);
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.ask().is_none()));
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+}
+
+/// Code that returns with a write still asked for takes its card with it.
+#[gpui_kit::test]
+fn a_card_left_by_code_that_returned_closes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    let code = format!("async () => {{ await jnana.run({{ sql: \"{WRITE}\", reason: \"Freeze\", preview_ms: 0, async: true }}); return 1; }}");
+    let task = call(&ui, cx, "codemode", json!({ "code": code, "reason": "Freeze" }));
+    let done = answer(&ui, cx, task);
+    assert_eq!(done["result"], 1, "{done}");
+    settle(&ui, cx);
+    assert!(!tab.read_with(cx, |t, _| t.awaits_approval()), "its run is over");
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+}
+
 /// The stop is never held by the card it cancels.
 #[gpui_kit::test]
 fn stop_is_not_held_by_the_card(cx: &mut TestAppContext) {

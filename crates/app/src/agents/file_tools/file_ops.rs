@@ -98,7 +98,7 @@ pub(super) async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: 
                 Ok(None) => {}
                 Err(_) => break jnana_query::DeleteAnswer::NoAnswer,
             }
-            if begun.elapsed() > wait {
+            if begun.elapsed() > wait || cx.update(|cx| crate::agents::halt::run_over(args, cx)).is_some() {
                 cx.update(|cx| file.update(cx, |f, cx| f.cancel_delete_ask(cx)));
                 break rx.try_recv().ok().flatten().unwrap_or(jnana_query::DeleteAnswer::NoAnswer);
             }
@@ -109,6 +109,13 @@ pub(super) async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: 
     if let Some(gone) = connection.and_then(|c| cx.update(|cx| crate::agents::closing::gone_since(c, asked_at, cx))) {
         finish(&file, ix, Some(format!("not run: {}", gone.why())), cx);
         return Ok(json!({ "step": step, "status": "not_run", "path": shown, "message": format!("The file was not deleted: {}.", gone.why()) }));
+    }
+    // Nor is a Delete taken for a code run that stopped or ended.
+    if let Some(why) = cx.update(|cx| crate::agents::halt::run_over(args, cx))
+        && !matches!(answer, jnana_query::DeleteAnswer::Deleted)
+    {
+        finish(&file, ix, Some(format!("not run: {why}")), cx);
+        return Ok(json!({ "step": step, "status": "not_run", "path": shown, "message": format!("The file was not deleted: {why}.") }));
     }
     let status = answer.status();
     // The page says it in words ("No answer", not "No_answer"); the agent

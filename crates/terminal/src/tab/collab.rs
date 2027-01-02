@@ -657,6 +657,15 @@ impl TerminalTab {
         self.collab.take_ask_outcome()
     }
 
+    /// [`Self::take_ask_outcome`] for the ask of step `step` alone: another
+    /// step's stays for its own.
+    pub fn take_ask_outcome_of(&mut self, step: u32) -> Option<AskOutcome> {
+        match &self.collab.last_ask_for {
+            Some((_, Some(of))) if *of == step => self.collab.take_ask_outcome(),
+            _ => None,
+        }
+    }
+
     /// Whether an ask's statement sits in the prompt and the user hasn't put
     /// the keyboard on it: ↵ there must not run it.
     pub(super) fn ask_unarmed(&self, window: &Window, cx: &App) -> bool {

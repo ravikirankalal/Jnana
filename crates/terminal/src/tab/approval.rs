@@ -599,8 +599,8 @@ impl TerminalTab {
     /// The agent stopped waiting (no answer in time): the card goes, and
     /// nothing runs. Its statement stays as the agent's block, struck,
     /// "⊘ Not run · no answer" (AN9), and the prompt is back.
-    pub fn withdraw_approval(&mut self, cx: &mut Context<Self>) {
-        self.withdraw_with(format!("Not run. No answer in 10 minutes · {}", now()), NO_ANSWER.to_string(), cx);
+    pub fn withdraw_approval(&mut self, waited: &str, cx: &mut Context<Self>) {
+        self.withdraw_with(format!("Not run. No answer in {waited} · {}", now()), NO_ANSWER.to_string(), cx);
     }
 
     /// The approval is withdrawn for another reason than the wait (the

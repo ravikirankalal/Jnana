@@ -21,7 +21,12 @@ fn signature(tool: &Value) -> Option<String> {
     let required: Vec<&str> = schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
     let properties = schema.get("properties").and_then(Value::as_object)?;
     let optional = properties.keys().map(String::as_str).filter(|k| !required.contains(k) && !LEFT_OUT.contains(k)).map(|k| format!("{k}?"));
-    let args: Vec<String> = required.iter().map(|k| k.to_string()).chain(optional).collect();
+    let mut args: Vec<String> = required.iter().map(|k| k.to_string()).chain(optional).collect();
+    // Neither is required, but one of the two must be given.
+    if name == "describe" && args.iter().any(|a| a == "object?") && args.iter().any(|a| a == "objects?") {
+        args.retain(|a| a != "object?" && a != "objects?");
+        args.insert(0, "object | objects".to_string());
+    }
     Some(format!("{name}({{{}}})", args.join(", ")))
 }
 
@@ -56,6 +61,7 @@ mod tests {
             assert!(text.contains(&format!("jnana.{name}({{")), "{name}: {text}");
         }
         assert!(text.contains("jnana.run({sql, reason, ") || text.contains("jnana.run({reason, sql, "), "{text}");
+        assert!(text.contains("jnana.describe({object | objects, "), "one of them is needed: {text}");
         for field in BLOCK {
             assert!(block().contains(field), "{field} left the declared block");
         }

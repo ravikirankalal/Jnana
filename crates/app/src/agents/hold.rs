@@ -145,7 +145,10 @@ pub(super) async fn hold(client: ClientId, tool: &str, args: &Value, t: &Target,
     log::debug!("hold: {tool} held ({}), wait {} ms", first.what, wait.as_millis());
     let clock = cx.background_executor().clone();
     let begun = clock.now();
-    let outcome = held(first, wait, |cx| in_the_way(t, cx), |d, cx| show(d, cx), cx).await;
+    // A hold ends too when its code run stops or ends: `run_tool` then keeps
+    // the call back.
+    let still = |cx: &mut AsyncApp| if cx.update(|cx| super::halt::run_over(args, cx)).is_some() { None } else { in_the_way(t, cx) };
+    let outcome = held(first, wait, still, |d, cx| show(d, cx), cx).await;
     let ms = clock.now().duration_since(begun).as_millis() as u64;
     log::debug!("hold: {tool} {} after {ms} ms", if outcome.is_some() { "answered user_deciding" } else { "goes on" });
     let for_what = shown.as_deref().map(|w| w.strip_prefix("Waiting for ").unwrap_or(w).to_string()).unwrap_or_default();

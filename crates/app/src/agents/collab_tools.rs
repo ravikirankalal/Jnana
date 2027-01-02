@@ -739,8 +739,22 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 "not_run": [sql],
             }));
         }
-        if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome())) {
+        // Only this ask's outcome: a later one in the tab is another step's.
+        if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome_of(step))) {
             break Some(o);
+        }
+        // Its code run stopped or ended: the statement leaves the prompt.
+        if let Some(why) = cx.update(|cx| super::halt::run_over(args, cx)) {
+            let _ = cx.update_window(t.window, |_, window, cx| tab.update(cx, |t, cx| t.end_request_unanswered(&sql, window, cx)));
+            end_step(connection, step, &format!("not run: {why}"), cx);
+            set_state(&tab, AgentState::Idle, cx);
+            return Ok(json!({
+                "step": step,
+                "status": "not_run",
+                "why": "run_over",
+                "message": format!("Your statement was taken out of the user's prompt: {why}. It didn't run and won't."),
+                "not_run": [sql],
+            }));
         }
         // The user released the connection: the statement left the prompt.
         if let Some(released) = cx.update(|cx| super::release::during(client, connection, started, cx)) {
@@ -760,7 +774,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             // says "Not run · no answer". The user's run may have started
             // just now: that outcome wins.
             let ended = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.end_request_unanswered(&sql, window, cx))).unwrap_or(false);
-            let late = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome()));
+            let late = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome_of(step)));
             break late.or(ended.then_some(AskOutcome::NoAnswer));
         }
         sleep(cx, POLL).await;

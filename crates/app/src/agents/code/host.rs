@@ -155,7 +155,7 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
         args["wait_ms"] = json!(given.unwrap_or(life));
     }
     if args.get("approval_wait_ms").is_none() {
-        args["approval_wait_ms"] = json!(life);
+        args["approval_wait_ms"] = json!(given.unwrap_or(life));
     }
     // Its run and step go with the call: a statement its card lets run
     // after the run ended still carries them (QA pass 3, 64).

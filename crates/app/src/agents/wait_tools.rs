@@ -446,7 +446,7 @@ pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
 
 /// Waits up to `wait` for transaction `txn` of session `key` to end: how
 /// it ended, or that it is still open (aborted or not).
-async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::TxnId, wait: Duration, cx: &mut AsyncApp) -> Value {
+async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::TxnId, wait: Duration, args: &Value, cx: &mut AsyncApp) -> Value {
     let begun = Instant::now();
     loop {
         let now = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed, t.aborted())));
@@ -467,7 +467,9 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
                 }
                 // Timed out, or the agent went: the line goes.
                 let gone = cx.update(|cx| Hub::global(cx).read(cx).session_token(client).is_none());
-                if begun.elapsed() > wait || gone {
+                // Its code run stopped or ended: nothing waits on for it.
+                let over = cx.update(|cx| super::halt::run_over(args, cx)).is_some();
+                if begun.elapsed() > wait || gone || over {
                     return if aborted { still_open_aborted(writes, rows) } else { still_open(writes, rows) };
                 }
             }
@@ -531,7 +533,8 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
             super::session_state::news::agent_did(client, jnana_connections::acts::Did::Ended, tab, cx);
         }
     });
-    let mut out = watch_transaction(client, key, txn, Duration::from_secs(5), cx).await;
+    // A ROLLBACK already sent: its end is waited for whatever the run does.
+    let mut out = watch_transaction(client, key, txn, Duration::from_secs(5), &Value::Null, cx).await;
     let done = out["status"] != "still_open";
     if done {
         out["ended_by"] = json!("agent");
@@ -605,7 +608,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         cx,
     )?;
     super::record::claim_file(args, &file, ix, cx);
-    let mut out = watch_transaction(client, key, txn, wait, cx).await;
+    let mut out = watch_transaction(client, key, txn, wait, args, cx).await;
     let outcome = match out["status"].as_str() {
         Some("still_open") => "still open",
         Some("committed") => "committed",
@@ -686,7 +689,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     if !auto {
         set_waiter(&tab, Some(agent), cx);
     }
-    let mut answer = watch_transaction(client, key, txn, wait, cx).await;
+    let mut answer = watch_transaction(client, key, txn, wait, args, cx).await;
     set_waiter(&tab, None, cx);
     // Said only when Jnana's COMMIT did end it (ended_by jnana): a failed
     // automatic COMMIT leaves the transaction open, and the answer says so.
