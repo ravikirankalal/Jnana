@@ -1148,6 +1148,9 @@ impl ResultsControls {
                 .on_action(cx.listener(move |this, _: &CardAllow, window, cx| {
                     if allow.is_focused(window) {
                         this.agent_answer(id, WriteAnswer::Allow, cx);
+                    } else {
+                        // A focused button's own ↵: Deny's denies.
+                        cx.propagate();
                     }
                 }))
                 .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {

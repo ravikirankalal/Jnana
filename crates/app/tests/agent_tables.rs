@@ -967,7 +967,7 @@ fn the_users_stop_ends_a_waiting_edit(cx: &mut TestAppContext) {
     let task = asked(&ui, cx, &tab, "x");
     ui.click(cx, "query-agent-stop");
     let out = finish(&ui, cx, task);
-    assert_eq!(out["status"], "declined", "{out}");
+    assert_eq!(out["status"], "cancelled", "nobody chose Deny: {out}");
     assert!(out["message"].as_str().is_some_and(|m| m.contains("the user chose Stop")), "{out}");
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 
@@ -1322,6 +1322,40 @@ fn an_edit_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppCon
     let again = call(&ui, cx, &tab, "table_edit", set_name("y"));
     assert_eq!(again["status"], "ran", "told once: {again}");
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// Puts the keyboard on the card's button `id`: a click on the card, then
+/// Tab until it has it.
+fn tab_to(ui: &Ui, cx: &mut TestAppContext, id: &'static str) {
+    ui.click(cx, "table-agent-card");
+    for _ in 0..6 {
+        if ui.look(cx, |window, _| window.find(id).focused() == Some(true)) {
+            return;
+        }
+        ui.press(cx, "tab");
+    }
+    panic!("Tab doesn't reach {id}");
+}
+
+/// ↵ on a focused button of the card presses that button, and nothing else.
+#[gpui_kit::test]
+fn enter_on_a_card_button_presses_that_button(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = asked(&ui, cx, &tab, "x");
+    tab_to(&ui, cx, "table-agent-card-deny");
+    ui.press(cx, "enter");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "declined", "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    tab_to(&ui, cx, "table-agent-card-allow");
+    ui.press(cx, "enter");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
 }
 
 /// E7: an argument the tool doesn't take is named, and nothing runs.

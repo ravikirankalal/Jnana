@@ -127,6 +127,8 @@ fn state_of_outcome(outcome: &str) -> Option<State> {
         "error" | "failed" => State::Failed,
         "refused" | "not sent" => State::Refused,
         "stopped" | "cancelled" => State::Cancelled,
+        // A call stopped while it waited, saying by whom.
+        o if o.starts_with(STOPPED_BY) => State::Cancelled,
         "committed automatically" => State::Autocommitted,
         "committed" => State::Committed,
         o if o.starts_with("rolled back") => State::RolledBack,
@@ -352,6 +354,7 @@ pub fn row(f: &Facts) -> Row {
     let edit = f.told.as_ref().filter(|t| !t.2).and_then(|t| serde_json::from_str::<serde_json::Value>(&t.1).ok()).and_then(|v| edit_words(&v, f.place.as_deref()));
     let also = match (&state, &edit) {
         (Some(State::NotRun), _) if outcome == "declined" || outcome.contains("you chose") => Some("you chose Deny".to_string()),
+        (Some(State::Cancelled), _) if outcome.starts_with(STOPPED_BY) => Some(f.outcome.trim()[STOPPED_BY.len()..].trim().to_string()),
         // "⊘ Not run · nothing to commit", "· no answer".
         (Some(State::NotRun), _) if outcome.ends_with("nothing to commit") => Some("nothing to commit".to_string()),
         (Some(State::NotRun), _) if outcome == "not run: no answer" => Some("no answer".to_string()),
@@ -912,6 +915,15 @@ mod tests {
         assert_eq!(r.detail.prose, [("Not run: nothing was sent.".to_string(), Ink::Muted)]);
         assert_eq!(r.detail.stamp.as_deref(), Some("You chose Deny at 16:20:10."));
         assert_eq!(r.detail.told.as_deref(), Some("declined, not run"));
+        // Stopped while its card waited: never read as your Deny.
+        let mut f = facts(rb(), Some(6), "x");
+        f.name = Some("Delete test rows".into());
+        f.tag = Some(ASKED.into());
+        f.outcome = format!("{STOPPED_BY}RaviBot stopped it");
+        f.told = Some((String::new(), r#"{"status":"cancelled"}"#.into(), false));
+        let r = row(&f);
+        assert_eq!((r.state.clone(), r.also.as_deref()), (Some(State::Cancelled), Some("RaviBot stopped it")));
+        assert!(!r.detail.stamp.as_deref().is_some_and(|s| s.contains("Deny")), "{:?}", r.detail.stamp);
         // Refused before it was sent.
         let mut f = facts(rb(), Some(7), "Was refused");
         f.outcome = "not run: read only".into();

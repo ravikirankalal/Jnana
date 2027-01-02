@@ -2254,15 +2254,18 @@ mod tests {
     #[test]
     fn the_agents_own_transaction_is_told_as_its_own() {
         for confirms in [true, false] {
-            let t = agents_own_transaction(open_transaction(1, false, 1, confirms));
+            let t = agents_own_transaction(open_transaction(1, false, 1, confirms), None);
+            assert!(!t["message"].as_str().is_some_and(|m| m.contains("rolled back") || m.contains("rollback limit")), "the limit is off: nothing of it is said, {t}");
             assert_eq!((t["opened_by"].as_str(), t["waits_for_user"].as_bool(), t["next"].as_str()), (Some("agent"), Some(false), Some("COMMIT")));
             let message = t["message"].as_str().unwrap();
             assert!(message.contains("yours to end") && message.contains("send COMMIT"), "{message}");
             assert!(!message.contains("Confirm commits is on") && !message.contains("don't send COMMIT"), "{message}");
         }
-        let aborted = agents_own_transaction(aborted_transaction(open_transaction(1, false, 1, true)));
+        let limited = agents_own_transaction(open_transaction(1, false, 1, true), Some(Duration::from_secs(300)));
+        assert!(limited["message"].as_str().is_some_and(|m| m.contains("Left idle for 5 minutes, it is rolled back")), "{limited}");
+        let aborted = agents_own_transaction(aborted_transaction(open_transaction(1, false, 1, true)), None);
         assert_eq!(aborted["next"], json!("ROLLBACK"));
-        assert_eq!(agents_own_transaction(json!({ "open": false })), json!({ "open": false }));
+        assert_eq!(agents_own_transaction(json!({ "open": false }), None), json!({ "open": false }));
         let pg = Engine::Postgres;
         assert!(agents_own_commit(true, true, "commit;", pg), "its own open transaction");
         assert!(agents_own_commit(false, false, "begin; update t set a = 1 where id = 1; commit;", pg), "begun by the same input");

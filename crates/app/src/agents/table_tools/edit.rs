@@ -131,7 +131,17 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
     let begun = clock_now(cx);
     let wait = wait_of(args);
     let ended = |status: &str, message: String, why: &str, cx: &mut AsyncApp| -> Res {
-        finish(&tab, ix, Some(if status == "no_answer" { "no answer".into() } else { status.replace('_', " ") }), cx);
+        let outcome = match status {
+            "no_answer" => "no answer".into(),
+            // Who stopped it, never read as the user's Deny.
+            "cancelled" => format!("stopped · {}", match why {
+                "the user chose Stop" => "you stopped it".to_string(),
+                "you called stop" => format!("{me} stopped it"),
+                why => why.to_string(),
+            }),
+            _ => status.replace('_', " "),
+        };
+        finish(&tab, ix, Some(outcome), cx);
         let out = json!({ "status": status, "message": message, "not_run": not_run(why) });
         Ok(answered(client, &tab, step, out, cx))
     };
@@ -242,9 +252,8 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                     break Ok(answer);
                 }
                 if let Some(why) = stopped(cx) {
-                    // The user said no to the call, not to the card, when
-                    // the connection went.
-                    let status = if super::super::closing::is_gone(why) { "not_run" } else { "declined" };
+                    // Stopped, not declined: nobody answered the card.
+                    let status = if super::super::closing::is_gone(why) { "not_run" } else { "cancelled" };
                     break Err((status, why));
                 }
                 if waited_since(asked, cx) >= wait {

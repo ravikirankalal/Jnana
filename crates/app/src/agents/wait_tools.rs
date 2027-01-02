@@ -277,16 +277,20 @@ fn undone_words(writes: Option<usize>, rows: u64) -> Option<String> {
 pub(super) fn rollback_why_with(cause: RollbackCause, limit: Option<std::time::Duration>) -> String {
     match (cause, limit) {
         (RollbackCause::Timeout, Some(limit)) => {
-            let secs = limit.as_secs();
-            let span = if secs % 60 == 0 {
-                let m = secs / 60;
-                format!("{m} minute{}", if m == 1 { "" } else { "s" })
-            } else {
-                format!("{secs} seconds")
-            };
-            format!("it was left open longer than {span}, the connection's automatic rollback limit")
+            format!("it was left open longer than {}, the connection's automatic rollback limit", span_words(limit))
         }
         _ => rollback_why(cause).to_string(),
+    }
+}
+
+/// "5 minutes", "90 seconds".
+pub(super) fn span_words(span: std::time::Duration) -> String {
+    let secs = span.as_secs();
+    if secs % 60 == 0 {
+        let m = secs / 60;
+        format!("{m} minute{}", if m == 1 { "" } else { "s" })
+    } else {
+        format!("{secs} seconds")
     }
 }
 

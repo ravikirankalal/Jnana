@@ -114,6 +114,7 @@ pub(in crate::agents) fn transaction_of(key: Option<jnana_connections::SessionKe
     let registry = ConnectionRegistry::global(cx).read(cx);
     let txn = registry.txn(key?)?;
     let confirms = registry.profile(connection).is_some_and(|p| p.confirms_commits());
+    let limit = registry.profile(connection).and_then(|p| p.auto_rollback);
     let open = open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms);
     // A query tab's runs record who wrote: only agents' writes make it the
     // agent's own to end.
@@ -123,7 +124,7 @@ pub(in crate::agents) fn transaction_of(key: Option<jnana_connections::SessionKe
             .unwrap_or(false)
     });
     let open = if txn.aborted() { aborted_transaction(open) } else { open };
-    Some(if agents { agents_own_transaction(open) } else { open })
+    Some(if agents { agents_own_transaction(open, limit) } else { open })
 }
 
 /// The open transaction in terminal `t`, for a tool's answer: as
@@ -136,7 +137,8 @@ pub(in crate::agents) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &Ap
     Some(if agent.is_none() && yours {
         users_transaction(txn)
     } else if t.agent_own_txn().is_some() {
-        agents_own_transaction(txn)
+        let limit = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).and_then(|p| p.auto_rollback);
+        agents_own_transaction(txn, limit)
     } else {
         txn
     })
@@ -145,8 +147,9 @@ pub(in crate::agents) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &Ap
 /// A transaction the agent began itself (its BEGIN; none of the user's
 /// writes), as the agent hears it: the user's decision (13 Dec) is that it
 /// is the agent's own to end, Confirm commits or not. No Commit bar for
-/// it; Jnana's automatic rollback of an idle transaction still applies.
-pub(in crate::agents) fn agents_own_transaction(mut open: Value) -> Value {
+/// it; the connection's automatic rollback of an idle transaction, `limit`
+/// (`None`: off, and nothing is said of it), still applies.
+pub(in crate::agents) fn agents_own_transaction(mut open: Value, limit: Option<std::time::Duration>) -> Value {
     if open["open"].as_bool() != Some(true) {
         return open;
     }
@@ -162,8 +165,9 @@ pub(in crate::agents) fn agents_own_transaction(mut open: Value) -> Value {
         Some(n) => format!("{n} writes"),
         None => "writes".to_string(),
     };
+    let idle = limit.map_or_else(String::new, |limit| format!(" Left idle for {}, it is rolled back: that is the connection's automatic rollback limit.", crate::agents::wait_tools::span_words(limit)));
     open["message"] = json!(format!(
-        "This transaction is yours (you began it, or your write left it open), so it is yours to end ({writes}, not committed yet): send COMMIT to save it or ROLLBACK to undo it. The user isn't asked to commit it, and nothing is saved until you do; Jnana's automatic rollback of idle transactions still applies to it."
+        "This transaction is yours (you began it, or your write left it open), so it is yours to end ({writes}, not committed yet): send COMMIT to save it or ROLLBACK to undo it. The user isn't asked to commit it, and nothing is saved until you do.{idle}"
     ));
     open["next"] = json!("COMMIT");
     open
