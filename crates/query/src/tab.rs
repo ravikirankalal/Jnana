@@ -885,6 +885,10 @@ pub struct QueryTab {
     /// The agent (its name, reason, code run and step) the tab's runs
     /// carry into Activity and History while an agent's step runs here.
     agent_note: Option<jnana_db::AgentNote>,
+    /// An agent's file run: the transaction it builds on, and whether the
+    /// session refused a part because that one was gone.
+    needs_txn: Option<TxnId>,
+    txn_gone: bool,
     /// The agent whose call the next table query runs for (`open_table`, a
     /// reload for a read); taken by that run, or dropped when the call ends
     /// with none on its way.
@@ -1142,6 +1146,8 @@ impl QueryTab {
             delete_ask: None,
             last_user_edit: None,
             agent_note: None,
+            needs_txn: None,
+            txn_gone: false,
             agent_table_run: None,
             #[cfg(any(test, feature = "test-support"))]
             table_run_agents: Vec::new(),

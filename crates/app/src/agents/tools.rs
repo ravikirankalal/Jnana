@@ -1065,7 +1065,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // COMMIT is not sent, once (`unsaved`). Asked before any card, and once
     // more as the last thing before the send.
     let writes = cx.update(|cx| super::unsaved::changes_or_commits(&sql, tab.read(cx).engine()));
-    if writes && let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab.entity_id(), &sql, cx)) {
+    if writes && let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab.entity_id(), Some(tab.read(cx).connection()), &sql, t, cx)) {
         return Err(e);
     }
     // 16 Dec (the user): an agent never asks to commit; see `split_held_commit`.
@@ -1229,16 +1229,21 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 return Err(Kept::Stopped(why));
             }
             // And a rollback that came since.
-            if writes && let Some(e) = super::unsaved::refuse(client, tab.entity_id(), &sql, cx) {
+            let (id, connection) = (tab.entity_id(), tab.read(cx).connection());
+            if writes && let Some(e) = super::unsaved::refuse(client, id, Some(connection), &sql, t, cx) {
                 tab.update(cx, |tab, cx| {
                     tab.agent_send_ended();
                     tab.record_lost(guest.as_deref(), &sql, &reason, Some(step), cx);
                 });
                 return Err(Kept::Lost(e));
             }
-            let own_rollback = super::unsaved::rolls_back(&sql, tab.read(cx).engine());
-            if writes || own_rollback {
-                super::unsaved::sending(client, tab.entity_id(), tab.read(cx).session_key(), own_rollback, cx);
+            let (key, engine) = (tab.read(cx).session_key(), tab.read(cx).engine());
+            // The session holds it to what it builds on, as it takes it.
+            if writes {
+                mark.needs_txn = super::unsaved::builds_on(client, key, cx);
+            }
+            if writes || super::unsaved::rolls_back(&sql, engine) {
+                super::unsaved::sending(client, id, key, &sql, engine, cx);
             }
             Ok(tab.update(cx, |tab, cx| {
                 if late_step.is_some() {
@@ -1310,6 +1315,28 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
         sleep(cx, POLL).await;
     };
+    // What is open now holds what this run wrote.
+    if writes {
+        cx.update(|cx| super::unsaved::ran(client, tab.entity_id(), tab.read(cx).session_key(), cx));
+    }
+    // The session refused it: what it builds on was rolled back as it was
+    // sent. The same refusal as before the send.
+    if let Some(id) = block_id
+        && cx.update(|cx| tab.read(cx).txn_gone(id))
+    {
+        let (tab_id, connection) = cx.update(|cx| (tab.entity_id(), tab.read(cx).connection()));
+        // The end's own event may still be on its way here.
+        for _ in 0..20 {
+            if cx.update(|cx| super::unsaved::pending(client, tab_id, Some(connection), t, cx)) {
+                break;
+            }
+            sleep(cx, POLL).await;
+        }
+        if let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab_id, Some(connection), &sql, t, cx)) {
+            super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
+            return Err(e);
+        }
+    }
     // The user took the connection away while it ran (a rollback cancels it
     // first): one story, never done.
     let gone = cx.update(|cx| super::closing::gone_since(tab.read(cx).connection(), begun, cx));

@@ -27,7 +27,7 @@ pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t
     let tab = table_tab(client, args, t, cx)?;
     // A COMMIT over changes rolled back behind it is not sent, once
     // (`unsaved`); a ROLLBACK goes through.
-    if commit && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), "table_commit", cx)) {
+    if commit && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), "table_commit", t, cx)) {
         return Err(e);
     }
     cx.update(|cx| unchanged(client, args, &tab, Call::End, cx))?;
@@ -48,7 +48,7 @@ pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t
         let out = if changes.is_empty() { json!({ "status": "not_run", "message": "Nothing of yours is uncommitted in this tab, so nothing was run; table_read's last_end says how your changes ended." }) } else { table_end::not_yours() };
         return Ok(answered(client, &tab, step, out, cx));
     }
-    cx.update(|cx| crate::agents::unsaved::sending(client, tab.entity_id(), tab.read(cx).own_session_key(cx), !commit, cx));
+    cx.update(|cx| crate::agents::unsaved::sending_table(client, &tab, if commit { "COMMIT" } else { "ROLLBACK" }, cx));
     if !cx.update(|cx| controls.update(cx, |c, cx| c.agent_end(commit, note, &session, cx))) {
         finish(&tab, ix, Some("not run".into()), cx);
         let out = json!({ "status": "not_run", "message": "A change of yours has not run, so neither COMMIT nor ROLLBACK was sent; table_read shows where it stands." });
@@ -69,6 +69,16 @@ pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t
                 "not_sent" => jnana_db::EditFailureKind::NotRun,
                 _ => jnana_db::EditFailureKind::CommitRefused,
             };
+            // Found gone as the COMMIT was sent: the same refusal as before
+            // the send.
+            if commit
+                && kind == jnana_db::EditFailureKind::Ended
+                && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), "table_commit", t, cx))
+            {
+                cx.update(|cx| controls.update(cx, |c, cx| c.agent_drop_failed(&session, cx)));
+                finish(&tab, ix, Some("not run: its earlier changes were rolled back".into()), cx);
+                return Err(e);
+            }
             let failure = jnana_db::EditFailure { kind, error: words.clone(), change: None, end: None };
             let out = table_end::end_answer(commit, Err(&failure));
             if kind != jnana_db::EditFailureKind::CommitUnknown {

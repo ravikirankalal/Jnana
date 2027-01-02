@@ -215,7 +215,7 @@ Every error is one shape, the JSON text of the MCP error result (`isError: true`
 | `user_prompt_open` | One of Jnana's questions is open and waits for the user (see Blocking confirmations); the answer has `prompt`, `request` and `next` |
 | `unsaved_changes` | A file has changes the user hasn't saved (`delete_file`), or the user's values or typing stand in the way (`table_edit`, `table_query`) |
 | `tab_changed` | The table tab changed since the agent looked; nothing was run (`tab_state`, `changed_since`) |
-| `transaction_lost` | The agent's uncommitted writes in this tab were rolled back by something other than its own ROLLBACK (the idle limit, the server, a lost session, the user's Roll back). Its next write or COMMIT there is not sent, once: `status: "not_run"`, `not_run`, `transaction_lost`. Reads go through and say it; after the refusal things go as usual |
+| `transaction_lost` | The agent's uncommitted writes in this tab were rolled back by something other than its own ROLLBACK (the idle limit, the server, a lost session, the user's Roll back). Its next write or COMMIT there is not sent, once: `status: "not_run"`, `not_run`, `transaction_lost`. Reads go through and say it; after the refusal things go as usual. If the tab was closed meanwhile, the next write on that connection is the one refused. The session itself holds a write or COMMIT to that transaction as it takes it, so a Roll back under way at that moment refuses it too |
 
 `bad_args` also covers a name that breaks the naming rule, and a second `register` with another name.
 

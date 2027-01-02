@@ -27,17 +27,16 @@ fn hold(ui: &Ui, cx: &mut TestAppContext) {
     ui.look(cx, |_, _| ());
 }
 
-/// A file's run after the agent's writes there were rolled back behind it
-/// is not sent, once.
-#[gpui_kit::test]
-fn a_file_run_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppContext) {
+/// The agent runs a file of `text` in a transaction that then ends by
+/// `cause`, and runs it again; `lost`: whether that second run is refused.
+fn file_run_after_a_rollback(cx: &mut TestAppContext, text: &str, cause: jnana_db::RollbackCause, lost: bool) {
     let ui = boot(cx);
     hold(&ui, cx);
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
     ui.press(cx, "ctrl-`");
     let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
     cx.update(|cx| jnana::agents::give_terminal_for_test(&terminal, cx));
-    let open = json!({ "path": "agent-lost.sql", "text": "update accounts set status = 'x';", "connection": PROFILE_NAME, "reason": "Freeze" });
+    let open = json!({ "path": "agent-lost.sql", "text": text, "connection": PROFILE_NAME, "reason": "Freeze" });
     let opened = answer(&ui, cx, "open_file", open);
     let holds = |cx: &mut TestAppContext| ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, cx| t.sql(cx).contains("status = 'x'")));
     pump(&ui, cx, |cx| holds(cx).is_some());
@@ -53,8 +52,6 @@ fn a_file_run_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestApp
         })
     });
     let run = json!({ "file": opened["handle"], "reason": "Freeze the accounts" });
-    let first = answer(&ui, cx, "run_file", run.clone());
-    assert_eq!(sent.borrow().len(), 1, "{first}");
     let id = profile().id;
     let txn = jnana_db::TxnId::for_test(9);
     let published = |rev: u64, open: bool| {
@@ -72,18 +69,39 @@ fn a_file_run_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestApp
         let snapshot = jnana_db::SessionSnapshot { rev, link: jnana_db::Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
         jnana_db::SessionEvent::State(snapshot)
     };
-    let opened_events = vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, true)];
-    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 1, rows_changed: 1 };
-    for events in [opened_events, vec![ended, published(2, false)]] {
+    let push = |cx: &mut TestAppContext, events: Vec<jnana_db::SessionEvent>| {
         cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
         cx.run_until_parked();
-    }
+    };
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, true)]);
+    let first = answer(&ui, cx, "run_file", run.clone());
+    assert_eq!(sent.borrow().len(), 1, "{first}");
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause, statements: 1, rows_changed: 1 };
+    push(cx, vec![ended, published(2, false)]);
     let out = answer(&ui, cx, "run_file", run.clone());
-    assert_eq!((out["code"].as_str(), out["status"].as_str()), (Some("transaction_lost"), Some("not_run")), "{out}");
-    assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
-    let again = answer(&ui, cx, "run_file", run);
-    assert_eq!(sent.borrow().len(), 2, "told once: {again}");
+    if !lost {
+        assert_eq!(sent.borrow().len(), 2, "its own answer said it: {out}");
+    } else {
+        assert_eq!((out["code"].as_str(), out["status"].as_str()), (Some("transaction_lost"), Some("not_run")), "{out}");
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        let again = answer(&ui, cx, "run_file", run);
+        assert_eq!(sent.borrow().len(), 2, "told once: {again}");
+    }
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// A file's run after the agent's writes there were rolled back behind it
+/// is not sent, once.
+#[gpui_kit::test]
+fn a_file_run_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppContext) {
+    file_run_after_a_rollback(cx, "update accounts set status = 'x';", jnana_db::RollbackCause::Timeout, true);
+}
+
+/// A COMMIT the server turned into a rollback says so itself: the next run
+/// is not refused for it again.
+#[gpui_kit::test]
+fn a_commit_the_server_rolled_back_is_not_refused_again(cx: &mut TestAppContext) {
+    file_run_after_a_rollback(cx, "update accounts set status = 'x';\ncommit;", jnana_db::RollbackCause::Server, false);
 }
 
 fn call(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Task<Result<Value, Value>> {

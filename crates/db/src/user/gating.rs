@@ -158,6 +158,11 @@ impl UserSession {
         if source != gate::Source::Internal && self.waits_for_reconnect() {
             return Err(self.refused(gate::refuse(RefuseReason::SessionLost, first, &name)));
         }
+        // Under the run lock, which a COMMIT, a Roll back and the idle
+        // rollback take too: none of them can come between this and the send.
+        if gate::txn_gone(req.needs_txn, &state, |txn| self.actor.committed(txn)) {
+            return Err(self.refused(gate::refuse(RefuseReason::TxnGone, first, &name)));
+        }
         if source != gate::Source::Internal {
             if self.agent_must_wait() {
                 return Err(self.refused(gate::refuse(RefuseReason::AgentWaits, first, &name)));

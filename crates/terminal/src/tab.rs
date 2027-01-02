@@ -278,6 +278,8 @@ struct Running {
     /// Run 9: how long the app held the agent's call before it came here,
     /// and why ("to close Preferences"): part of what the user waited.
     held: Option<(Duration, SharedString)>,
+    /// An agent's run: the transaction its first statement builds on.
+    needs_txn: Option<jnana_db::TxnId>,
     /// The statement's time limit passed and it was left running: the words
     /// for that, as said in the block.
     past_limit: Option<Arc<str>>,

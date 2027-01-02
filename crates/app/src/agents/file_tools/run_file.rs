@@ -111,7 +111,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         };
         (crate::agents::unsaved::changes_or_commits(&chosen, engine), crate::agents::unsaved::rolls_back(&chosen, engine), chosen)
     });
-    if writes && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, file.entity_id(), &what, cx)) {
+    if writes && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, file.entity_id(), file.read(cx).connection(cx), &what, t, cx)) {
         return Err(e);
     }
     match access {
@@ -362,22 +362,39 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     let log_mark = cx.update(|cx| jnana_connections::StatementLog::try_global(cx).map_or(0, |l| l.read(cx).activity().last_seq()));
     // Asked before each part is sent: a rollback that came since the call
     // began keeps the rest back.
-    let halted = |cx: &gpui_kit::App| ticket.stopped(t, cx).or_else(|| (writes && crate::agents::unsaved::pending(client, file.entity_id(), cx)).then_some(crate::agents::unsaved::REST_NOT_SENT));
-    // Noted on the tab's session as it stands, and again once the run has
-    // one (a tab takes its session as it first runs).
-    let note = |cx: &mut gpui_kit::App| {
-        if (writes || rolls_back) && !crate::agents::unsaved::pending(client, file.entity_id(), cx) {
-            crate::agents::unsaved::sending(client, file.entity_id(), file.read(cx).own_session_key(cx), rolls_back, cx);
-        }
+    let halted = |cx: &gpui_kit::App| {
+        ticket.stopped(t, cx).or_else(|| {
+            let f = file.read(cx);
+            (writes && (f.txn_gone() || crate::agents::unsaved::pending(client, file.entity_id(), f.connection(cx), t, cx))).then_some(crate::agents::unsaved::REST_NOT_SENT)
+        })
     };
-    cx.update(|cx| note(cx));
-    let card = carded.as_ref().map(|(_, card)| card);
-    let all = run_segments(&file, segments, &statements, request, &name, &reason, card, wait, &halted, t.window, cx).await?;
     cx.update(|cx| {
-        if file.read(cx).own_session_key(cx).is_some_and(|k| jnana_connections::ConnectionRegistry::global(cx).read(cx).txn(k).is_some()) {
-            note(cx);
+        if !writes && !rolls_back {
+            return;
+        }
+        let key = file.read(cx).own_session_key(cx);
+        // The session holds it to what it builds on, as it takes each part;
+        // not a run that ends that one itself.
+        let builds = crate::agents::unsaved::builds_on(client, key, cx).filter(|_| writes && !rolls_back);
+        file.update(cx, |f, _| f.set_needs_txn(builds));
+        crate::agents::unsaved::sending(client, file.entity_id(), key, &what, engine, cx);
+    });
+    let card = carded.as_ref().map(|(_, card)| card);
+    let all = run_segments(&file, segments, &statements, request, &name, &reason, card, wait, &halted, t.window, cx).await;
+    // The session refused a part: what it builds on was rolled back as it
+    // was sent.
+    let refused = cx.update(|cx| {
+        let refused = file.read(cx).txn_gone();
+        file.update(cx, |f, _| f.set_needs_txn(None));
+        refused
+    });
+    cx.update(|cx| {
+        // A tab takes its session as it first runs: noted on it then.
+        if writes {
+            crate::agents::unsaved::ran(client, file.entity_id(), file.read(cx).own_session_key(cx), cx);
         }
     });
+    let all = all?;
     let timed_out = all.timed_out;
     // The row says how many statements failed ("1 failed").
     // (Not the statement a closed tab cancelled.)
@@ -661,8 +678,17 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     calm_strip(client, &file, step, cx);
     // Rolled back behind the run as it came to a part: thrown, as a call
     // that began after it would be, with what did and didn't go.
-    if all.halted == Some(crate::agents::unsaved::REST_NOT_SENT)
-        && let Some(mut e) = cx.update(|cx| crate::agents::unsaved::refuse(client, file.entity_id(), &what, cx))
+    if refused {
+        // The end's own event may still be on its way here.
+        for _ in 0..20 {
+            if cx.update(|cx| crate::agents::unsaved::pending(client, file.entity_id(), file.read(cx).connection(cx), t, cx)) {
+                break;
+            }
+            sleep(cx, Duration::from_millis(50)).await;
+        }
+    }
+    if (refused || all.halted == Some(crate::agents::unsaved::REST_NOT_SENT))
+        && let Some(mut e) = cx.update(|cx| crate::agents::unsaved::refuse(client, file.entity_id(), file.read(cx).connection(cx), &what, t, cx))
     {
         if let (Some(extra), Value::Object(mut told)) = (e.extra.take(), out) {
             told.remove("message");

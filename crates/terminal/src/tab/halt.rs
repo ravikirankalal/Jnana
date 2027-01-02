@@ -59,6 +59,12 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// Whether the session refused block `block` because the transaction it
+    /// builds on was gone.
+    pub fn txn_gone(&self, block: u64) -> bool {
+        self.collab.txn_gone == Some(block)
+    }
+
     /// The agent's statement not sent because its earlier writes were rolled
     /// back behind it, on its own block (`guest` as above).
     pub fn record_lost(&mut self, guest: Option<&str>, sql: &str, reason: &str, step: Option<u32>, cx: &mut Context<Self>) {

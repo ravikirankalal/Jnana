@@ -181,6 +181,10 @@ pub(crate) struct Collab {
     /// agent's statement is on its way here now.
     pub halts: u64,
     pub send_pending: bool,
+    /// [`RunMark::needs_txn`] of the run being launched.
+    pub needs_txn: Option<jnana_db::TxnId>,
+    /// The block the session refused because that transaction was gone.
+    pub txn_gone: Option<u64>,
 }
 
 /// The agent's input line.
@@ -346,6 +350,9 @@ pub struct RunMark {
     pub always_allowed: Option<String>,
     /// Jnana sends it for the agent (see [`BlockAgent::sent_by`]).
     pub sent_by: Option<String>,
+    /// The transaction its write or COMMIT builds on: the session refuses
+    /// it once that one is gone ([`jnana_db::RunRequest::needs_txn`]).
+    pub needs_txn: Option<jnana_db::TxnId>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -538,6 +545,7 @@ impl TerminalTab {
         let code_run = self.collab.code_run.clone().or(approved_run);
         // Run 9: the app's hold before this call belongs to this run.
         self.collab.held_launch = held;
+        self.collab.needs_txn = mark.needs_txn;
         self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed, sent_by: mark.sent_by, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true

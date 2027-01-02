@@ -43,6 +43,7 @@ impl TerminalTab {
             rows: 0,
             // An agent's run takes the hold its call had (Run 9).
             held: self.collab.held_launch.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
+            needs_txn: self.collab.needs_txn.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
             past_limit: None,
             stop_refused: None,
             _task: task,
@@ -261,6 +262,12 @@ impl TerminalTab {
     #[cfg(feature = "test-support")]
     pub fn hold_answer_for_stop_for_test(&mut self) {
         self.collab.late_stop = true;
+    }
+
+    /// For the headless tests: the held answer arrives.
+    #[cfg(feature = "test-support")]
+    pub fn release_answer_for_test(&mut self) {
+        self.collab.late_stop = false;
     }
 
     /// For the headless tests: what a server session says at the running

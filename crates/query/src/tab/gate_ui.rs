@@ -316,6 +316,7 @@ impl QueryTab {
         let note = message.note.clone().unwrap_or_else(|| messages::NOTHING_SENT.to_string());
         self.push_not_sent(super::not_sent::for_refusal(refusal, &note), cx);
         self.messages.push(message);
+        self.txn_gone |= refusal.reason == RefuseReason::TxnGone;
         if refusal.reason == RefuseReason::SessionLost {
             self.keep_one_reconnect();
         }

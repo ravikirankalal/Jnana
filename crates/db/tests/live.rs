@@ -5722,6 +5722,41 @@ fn live_a_transaction_a_procedure_ended_is_unknown() {
     });
 }
 
+/// A run that builds on a transaction is not sent once it was rolled back,
+/// even queued behind the Roll back; after a commit it goes.
+#[test]
+fn live_a_run_that_builds_on_a_rolled_back_transaction_is_not_sent() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let mut p = profile(Engine::Postgres);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE IF EXISTS jnana_needs").await;
+        apply(&conn, "CREATE TABLE jnana_needs (a int)").await;
+        let insert = "INSERT INTO jnana_needs VALUES (1)";
+
+        one(&conn, insert, 10).await;
+        let mine = conn.snapshot().txn.expect("waits for Commit").id;
+        let needs = || RunRequest { needs_txn: Some(mine), ..RunRequest::default() };
+        let (rolled_back, sent) = tokio::join!(step("roll back", conn.rollback(mine)), step("the next write", conn.run_script(insert, 10, needs())));
+        rolled_back.expect("rolled back");
+        assert_eq!(refusal(sent), RefuseReason::TxnGone);
+        assert_eq!(conn.snapshot().txn.map(|t| t.id), None, "nothing new was opened");
+
+        one(&conn, insert, 10).await;
+        let mine = conn.snapshot().txn.expect("waits for Commit").id;
+        step("commit", conn.commit(mine)).await.expect("commit");
+        let after = step("after a commit", conn.run_script(insert, 10, RunRequest { needs_txn: Some(mine), ..RunRequest::default() })).await;
+        assert!(matches!(after, Gated::Ran(_)), "{after:?}");
+
+        commit_open(&conn).await;
+        apply(&conn, "DROP TABLE jnana_needs").await;
+        step("close", conn.close()).await;
+    });
+}
+
 #[test]
 fn live_lock_waits_name_the_blocker() {
     if !enabled() {

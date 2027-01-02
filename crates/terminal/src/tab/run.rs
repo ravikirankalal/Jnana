@@ -244,7 +244,8 @@ async fn run_sql(
                 })
                 .ok()
                 .flatten();
-            let request = record::named(record::request(&title, token, q.file.clone()), q.name.as_ref(), reason);
+            let mut request = record::named(record::request(&title, token, q.file.clone()), q.name.as_ref(), reason);
+            request.needs_txn = this.update(cx, |t, _| t.running.as_mut().filter(|r| r.block == id).and_then(|r| r.needs_txn.take())).ok()?;
             let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, request);
             let sent = Instant::now();
             this.update(cx, |t, cx| {
@@ -411,6 +412,9 @@ async fn run_sql(
             Some(Flow::Stop)
         }
         Gated::Refused(r) => {
+            if r.reason == jnana_db::RefuseReason::TxnGone {
+                this.update(cx, |t, _| t.collab.txn_gone = Some(id)).ok()?;
+            }
             let lines = this.read_with(cx, |t, cx| t.refusal_lines(&r.message, "", cx)).ok()?;
             push(this, id, lines, Mark::Refused, cx)?;
             Some(Flow::Stop)

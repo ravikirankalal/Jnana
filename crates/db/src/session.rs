@@ -215,6 +215,9 @@ pub struct SessionCore {
     ids: Arc<IdSource>,
     /// The transaction a COMMIT / ROLLBACK was asked for and not finished.
     ending: Option<TxnId>,
+    /// The last transaction that committed, for a run that expects one still
+    /// open ([`crate::RunRequest::needs_txn`]).
+    committed: Option<TxnId>,
     /// Transactions lost with their session (newest last, a few kept), so
     /// a late Commit says so.
     lost_txns: Vec<(TxnId, Epoch)>,
@@ -264,6 +267,7 @@ impl SessionCore {
             ending_as: None,
             ids,
             ending: None,
+            committed: None,
             lost_txns: Vec::new(),
             settings: Vec::new(),
             temp_objects: Vec::new(),
@@ -320,6 +324,11 @@ impl SessionCore {
     }
 
     /// The session as the gate sees it.
+    /// Whether `txn` was the last one to commit.
+    pub fn committed(&self, txn: TxnId) -> bool {
+        self.committed == Some(txn)
+    }
+
     pub fn gate_state(&self) -> GateState {
         GateState {
             epoch: self.epoch,
@@ -882,6 +891,9 @@ impl SessionCore {
         let txn = self.txn.take()?;
         if self.ending == Some(txn.id) {
             self.ending = None;
+        }
+        if end == TxnEnd::Commit {
+            self.committed = Some(txn.id);
         }
         out.push(Output::Event(match end {
             TxnEnd::Commit => SessionEvent::TxnCommitted(txn.id),

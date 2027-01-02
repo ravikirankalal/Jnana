@@ -1,32 +1,40 @@
-//! A session's own uncommitted writes that ended unsaved behind its back: noted per tab and session, and refused once at its next write or COMMIT.
+//! A session's own uncommitted writes that ended unsaved behind its back: the transaction noted per session, and the loss refused once at the tab's next write or COMMIT.
 //!
-//! Not here: how a transaction ended and the first `transaction_lost` entry (`wait_tools`), a card that closes with its transaction (`approval`).
+//! Not here: how a transaction ended and the first `transaction_lost` entry (`wait_tools`), a card that closes with its transaction (`approval`), the session's own refusal (`jnana_db::RunRequest::needs_txn`).
 
 use std::collections::HashMap;
 
-use gpui_kit::{App, EntityId, Global};
-use jnana_connections::SessionKey;
-use jnana_db::{AllowKind, Engine};
+use gpui_kit::{App, Entity, EntityId, Global};
+use jnana_connections::{ConnectionRegistry, SessionKey};
+use jnana_db::{AllowKind, Engine, RollbackCause, TxnId};
+use jnana_query::QueryTab;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::errors::{AgentError, Code, err};
-use super::{ClientId, Hub};
+use super::{ClientId, Hub, Target};
 
 /// Why the rest of a file's run is not sent, as its answer and rows say it.
 pub(super) const REST_NOT_SENT: &str = "your earlier changes were rolled back: nothing of them is saved";
 
-/// An agent sent a write into this session, and its transaction has not ended.
+/// An agent sent a write into this session.
 struct Wrote {
     token: String,
     /// The tab it was sent from: a tab may get another session after this
     /// one's transaction, and the loss stays the tab's.
     tab: EntityId,
-    /// The text held a ROLLBACK of the agent's own: the next rollback that
-    /// looks like the user's is that one.
+    /// The transaction its writes are in, once seen. Only that one's end is
+    /// the agent's loss: never a later one the user opens there.
+    txn: Option<TxnId>,
+    /// A ROLLBACK of the agent's own is on its way to that transaction: the
+    /// next rollback that looks like the user's is that one.
     own_rollback: bool,
+    /// The text commits: a rollback by the server is that COMMIT's, said by
+    /// its own answer.
+    commits: bool,
 }
 
-/// Writes undone that their session has not been refused for yet.
+/// Writes undone that the agent has not been refused for yet.
 struct Lost {
     key: SessionKey,
     writes: Option<usize>,
@@ -49,40 +57,100 @@ pub(super) fn changes_or_commits(sql: &str, engine: Engine) -> bool {
     }) || super::approval::holds_procedural_code(sql, engine)
 }
 
+/// A ROLLBACK of the whole transaction.
+fn is_rollback(statement: &str) -> bool {
+    let words = jnana_db::sql::leading_keywords(statement, 3);
+    words.first().is_some_and(|w| w == "ROLLBACK" || w == "ABORT") && !words.iter().any(|w| w == "TO")
+}
+
 /// Whether `sql` holds a ROLLBACK of the whole transaction.
 pub(super) fn rolls_back(sql: &str, engine: Engine) -> bool {
-    jnana_db::sql::split_statements(sql, engine).iter().any(|s| {
-        let words = jnana_db::sql::leading_keywords(s, 3);
-        words.first().is_some_and(|w| w == "ROLLBACK" || w == "ABORT") && !words.iter().any(|w| w == "TO")
-    })
+    jnana_db::sql::split_statements(sql, engine).iter().any(|s| is_rollback(s))
 }
 
 fn token_of(client: ClientId, cx: &App) -> Option<String> {
     Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client))
 }
 
-/// `client` is sending a write (or, `own_rollback`, its ROLLBACK) from `tab`
-/// on its session `key`.
-pub(super) fn sending(client: ClientId, tab: EntityId, key: Option<SessionKey>, own_rollback: bool, cx: &mut App) {
-    let (Some(key), Some(token)) = (key, token_of(client, cx)) else { return };
-    cx.default_global::<Unsaved>().wrote.insert(key, Wrote { token, tab, own_rollback });
+fn open_on(key: SessionKey, cx: &App) -> Option<TxnId> {
+    ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id)
 }
 
-/// The transaction on `key` ended. `running`: the agent's run is still
-/// going there, so what it writes next is its own too.
-pub(super) fn ended(key: SessionKey, e: &super::wait_tools::Ended, running: bool, cx: &mut App) {
+/// `client` is sending `sql`, a write, a COMMIT or a ROLLBACK, from `tab` on
+/// its session `key`.
+pub(super) fn sending(client: ClientId, tab: EntityId, key: Option<SessionKey>, sql: &str, engine: Engine, cx: &mut App) {
+    let (Some(key), Some(token)) = (key, token_of(client, cx)) else { return };
+    let txn = open_on(key, cx);
+    let statements = jnana_db::sql::split_statements(sql, engine);
+    let rollback = statements.iter().rposition(|s| is_rollback(s));
+    // With nothing open yet, only a ROLLBACK that nothing is written after
+    // ends what this run opens: `ROLLBACK; INSERT …` leaves a transaction
+    // whose rollback would be someone else's.
+    let own_rollback = rollback.is_some_and(|at| txn.is_some() || !statements[at + 1..].iter().any(|s| changes_or_commits(s, engine)));
+    let commits = statements.iter().any(|s| AllowKind::is_commit(s, engine));
+    cx.default_global::<Unsaved>().wrote.insert(key, Wrote { token, tab, txn, own_rollback, commits });
+}
+
+/// [`sending`] for a table tab: `sql` is "COMMIT", "ROLLBACK", or empty for
+/// a change.
+pub(super) fn sending_table(client: ClientId, tab: &Entity<QueryTab>, sql: &str, cx: &mut App) {
+    let f = tab.read(cx);
+    let (key, connection) = (f.own_session_key(cx), f.connection(cx));
+    let engine = connection.and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id)).map_or(Engine::Postgres, |p| p.engine);
+    sending(client, tab.entity_id(), key, sql, engine, cx);
+}
+
+/// The transaction the next write or COMMIT of `client`'s on `key` builds
+/// on, for the session to hold it to.
+pub(super) fn builds_on(client: ClientId, key: Option<SessionKey>, cx: &App) -> Option<TxnId> {
+    let (key, token) = (key?, token_of(client, cx)?);
+    cx.try_global::<Unsaved>()?.wrote.get(&key).filter(|w| w.token == token)?.txn
+}
+
+/// Transaction `txn` is open on `key` while the agent's run goes there: it
+/// holds what the run writes.
+pub(super) fn opened(key: SessionKey, txn: TxnId, running: bool, cx: &mut App) {
+    if running
+        && cx.has_global::<Unsaved>()
+        && let Some(wrote) = cx.global_mut::<Unsaved>().wrote.get_mut(&key)
+    {
+        wrote.txn = Some(txn);
+    }
+}
+
+/// A write of `client`'s from `tab` came to its answer: what is open on
+/// `key` holds it (a tab may take its session only as it runs).
+pub(super) fn ran(client: ClientId, tab: EntityId, key: Option<SessionKey>, cx: &mut App) {
+    let (Some(key), Some(token)) = (key, token_of(client, cx)) else { return };
+    let Some(txn) = open_on(key, cx) else { return };
+    let wrote = cx.default_global::<Unsaved>().wrote.entry(key).or_insert_with(|| Wrote { token: token.clone(), tab, txn: None, own_rollback: false, commits: false });
+    (wrote.token, wrote.tab, wrote.txn) = (token, tab, Some(txn));
+}
+
+/// How transaction `txn` on `key` ended. `writes`: how many statements it
+/// held, `None` where the server holds some that weren't counted.
+/// `running`: the agent's run is still going there.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ended(key: SessionKey, e: &super::wait_tools::Ended, cause: Option<RollbackCause>, writes: Option<usize>, running: bool, committing: bool, cx: &mut App) {
     if !cx.has_global::<Unsaved>() {
         return;
     }
     let all = cx.global_mut::<Unsaved>();
     let Some(wrote) = all.wrote.get_mut(&key) else { return };
+    // The agent's is the one noted, or one its run opened and ended at once.
+    if !(wrote.txn == Some(e.txn) || (wrote.txn.is_none() && running)) {
+        return;
+    }
+    wrote.txn = None;
+    let own = e.ended_by == "agent"
+        || (e.ended_by == "user" && std::mem::take(&mut wrote.own_rollback))
+        || ((committing || wrote.commits) && matches!(cause, Some(RollbackCause::Server | RollbackCause::Failed)));
     let (token, tab) = (wrote.token.clone(), wrote.tab);
-    let own = e.ended_by == "agent" || (e.ended_by == "user" && std::mem::take(&mut wrote.own_rollback));
     if !running {
         all.wrote.remove(&key);
     }
     // A commit saved them; a COMMIT nobody can vouch for is said as that.
-    if e.status != "rolled_back" || own || e.writes == Some(0) {
+    if e.status != "rolled_back" || own || writes == Some(0) {
         return;
     }
     let why = match &e.why {
@@ -92,8 +160,8 @@ pub(super) fn ended(key: SessionKey, e: &super::wait_tools::Ended, running: bool
     let at = super::sessions::clock(e.at);
     // Two losses before it was told: both counted.
     let writes = match all.lost.get(&(tab, token.clone())) {
-        Some(before) => before.writes.zip(e.writes).map(|(a, b)| a + b),
-        None => e.writes,
+        Some(before) => before.writes.zip(writes).map(|(a, b)| a + b),
+        None => writes,
     };
     all.lost.insert((tab, token), Lost { key, writes, at, why });
 }
@@ -107,14 +175,31 @@ fn entry(l: &Lost) -> Value {
     json!({ "status": "rolled_back", "writes": l.writes, "why": l.why, "at": l.at, "message": sentence(l) })
 }
 
+/// Whether `tab` is still open.
+fn is_open(tab: EntityId, t: &Target, cx: &App) -> bool {
+    let Some(ws) = t.startup.read(cx).workspace() else { return false };
+    let ws = ws.read(cx);
+    ws.terminal_tabs().iter().any(|o| o.entity_id() == tab) || ws.all_query_tabs().iter().any(|o| o.entity_id() == tab)
+}
+
+/// The loss a write of `token`'s from `tab` is refused for: the tab's own,
+/// or else one of a tab since closed on the same `connection`.
+fn lost_for(all: &Unsaved, token: &str, tab: EntityId, connection: Option<Uuid>, t: &Target, cx: &App) -> Option<(EntityId, String)> {
+    let own = (tab, token.to_string());
+    if all.lost.contains_key(&own) {
+        return Some(own);
+    }
+    all.lost.iter().find(|((id, tk), l)| tk == token && Some(l.key.connection) == connection && !is_open(*id, t, cx)).map(|(k, _)| k.clone())
+}
+
 /// Whether a write of `client`'s from `tab` would be refused now.
-pub(super) fn pending(client: ClientId, tab: EntityId, cx: &App) -> bool {
+pub(super) fn pending(client: ClientId, tab: EntityId, connection: Option<Uuid>, t: &Target, cx: &App) -> bool {
     let Some(token) = token_of(client, cx) else { return false };
-    cx.try_global::<Unsaved>().is_some_and(|u| u.lost.contains_key(&(tab, token)))
+    cx.try_global::<Unsaved>().is_some_and(|u| lost_for(u, &token, tab, connection, t, cx).is_some())
 }
 
 /// `client` was told of the loss on session `key` some other way (its card
-/// closed saying so).
+/// closed, or its answer said the rollback).
 pub(super) fn told(client: ClientId, key: Option<SessionKey>, cx: &mut App) {
     let (Some(key), Some(token)) = (key, token_of(client, cx)) else { return };
     if cx.has_global::<Unsaved>() {
@@ -125,12 +210,10 @@ pub(super) fn told(client: ClientId, key: Option<SessionKey>, cx: &mut App) {
 /// The refusal of `client`'s write or COMMIT from `tab`, once: `None` when
 /// nothing of its was lost there, or it was refused already. `sql`: what is
 /// therefore not run.
-pub(super) fn refuse(client: ClientId, tab: EntityId, sql: &str, cx: &mut App) -> Option<AgentError> {
+pub(super) fn refuse(client: ClientId, tab: EntityId, connection: Option<Uuid>, sql: &str, t: &Target, cx: &mut App) -> Option<AgentError> {
     let token = token_of(client, cx)?;
-    if !cx.has_global::<Unsaved>() {
-        return None;
-    }
-    let lost = cx.global_mut::<Unsaved>().lost.remove(&(tab, token.clone()))?;
+    let found = lost_for(cx.try_global::<Unsaved>()?, &token, tab, connection, t, cx)?;
+    let lost = cx.global_mut::<Unsaved>().lost.remove(&found)?;
     // The same loss is not said a second time by the next answer.
     let mut entries = super::wait_tools::take_lost(&token, cx);
     if entries.is_empty() {

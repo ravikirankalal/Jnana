@@ -166,7 +166,10 @@ impl TerminalTab {
                 let guest = self.agent.is_none().then(|| agent.clone());
                 let shown = self.shown_agent_name(&agent);
                 let reason = format!("Committed · {shown}'s COMMIT · its writes were allowed");
-                self.mark_next_run(RunMark::default());
+                // Saves what is open now, or nothing: never a COMMIT that
+                // finds it rolled back and reads as saved.
+                let needs_txn = self.session_key().and_then(|key| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id));
+                self.mark_next_run(RunMark { needs_txn, ..Default::default() });
                 if !self.run_as_agent("COMMIT;", &reason, step, guest.as_deref(), window, cx) {
                     self.mark_next_run(RunMark::default());
                     return AutoCommit::No;

@@ -695,7 +695,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     // A write or COMMIT over changes rolled back behind it is not even
     // handed over, once (`unsaved`).
     if super::unsaved::changes_or_commits(&sql, engine)
-        && let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab.entity_id(), &sql, cx))
+        && let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab.entity_id(), Some(tab.read(cx).connection()), &sql, t, cx))
     {
         return Err(e);
     }

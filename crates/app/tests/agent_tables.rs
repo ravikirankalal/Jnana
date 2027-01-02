@@ -1266,10 +1266,16 @@ fn an_edit_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppCon
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
     call(&ui, cx, &tab, "table_read", json!({}));
     db.answer_row(&["1", "x"]);
-    let first = call(&ui, cx, &tab, "table_edit", set_name("x"));
-    assert_eq!(first["status"], "ran", "{first}");
+    // The session publishes the transaction before the change answers.
+    let asked = db.calls().len();
+    db.hold();
+    let task = start(&ui, cx, &tab, "table_edit", set_name("x"));
+    pump(&ui, cx, |_| db.calls().len() > asked);
     let txn = jnana_db::TxnId::for_test(9);
     session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn))]);
+    db.release_all();
+    let first = finish(&ui, cx, task);
+    assert_eq!(first["status"], "ran", "{first}");
     call(&ui, cx, &tab, "table_read", json!({}));
     let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 1, rows_changed: 1 };
     session(cx, vec![ended, published(2, jnana_db::Link::Connected, None)]);

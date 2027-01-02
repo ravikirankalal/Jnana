@@ -203,6 +203,9 @@ pub enum RefuseReason {
     SessionReplaced { expected: Epoch, current: Epoch },
     /// The session is lost and the profile reconnects only when asked.
     SessionLost,
+    /// The transaction the run builds on ([`RunRequest::needs_txn`]) is no
+    /// longer open and did not commit.
+    TxnGone,
     /// A read-only agent's run while the user's transaction is open in the
     /// same terminal (phase 9): the agent waits.
     AgentWaits,
@@ -319,6 +322,12 @@ pub struct RunRequest {
     /// The transaction the caller saw open with `expect_epoch`, named in
     /// the refusal.
     pub expect_txn: Option<TxnId>,
+    /// An agent's write or COMMIT that builds on its own uncommitted writes:
+    /// sent only while that transaction is still open, or committed, as the
+    /// session takes the run. Otherwise refused with
+    /// [`RefuseReason::TxnGone`]. `None` (every run of the user's): nothing
+    /// is expected.
+    pub needs_txn: Option<TxnId>,
     /// The script file the run comes from (its tab's file), kept with each
     /// statement in History so it can be opened there again.
     pub source_file: Option<std::path::PathBuf>,
@@ -432,6 +441,8 @@ pub fn session_lost_message(name: &str) -> String {
     format!("{name} lost its session. Reconnect to continue.")
 }
 
+const TXN_GONE: &str = "The transaction your earlier changes were in is no longer open, so this was not sent.";
+
 fn refusal(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
     let message = match &reason {
         RefuseReason::CopyProtocol => {
@@ -445,6 +456,7 @@ fn refusal(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
         RefuseReason::OutsideTransaction { verb } => outside_transaction_message(name, verb),
         RefuseReason::SessionReplaced { .. } => session_replaced_message(name, None),
         RefuseReason::SessionLost => session_lost_message(name),
+        RefuseReason::TxnGone => TXN_GONE.to_string(),
         RefuseReason::AgentWaits => AGENT_WAITS.to_string(),
     };
     Refusal { reason, statement: statement.to_string(), message }
@@ -454,6 +466,13 @@ fn refusal(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
 /// checks the connection makes before the gate: epoch, manual reconnect).
 pub fn refuse(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
     refusal(reason, statement, name)
+}
+
+/// Whether a run that builds on transaction `needs`
+/// ([`RunRequest::needs_txn`]) is refused: that one is neither open in
+/// `state` nor `committed`.
+pub fn txn_gone(needs: Option<TxnId>, state: &GateState, committed: impl FnOnce(TxnId) -> bool) -> bool {
+    needs.is_some_and(|txn| state.txn != Some(txn) && !committed(txn))
 }
 
 // ---------------------------------------------------------------------------
@@ -1252,6 +1271,19 @@ mod tests {
         let mut other = "ERROR 42703: column \"x\" does not exist".to_string();
         explain_read_only_refusal(&mut other);
         assert_eq!(other, "ERROR 42703: column \"x\" does not exist");
+    }
+
+    /// A run that builds on a transaction goes only while it is open, or
+    /// after it committed; one that expects none is never asked.
+    #[test]
+    fn a_run_that_builds_on_a_transaction_needs_it_open_or_committed() {
+        let (mine, other) = (TxnId::for_test(1), TxnId::for_test(2));
+        let none = GateState::idle(Epoch::FIRST);
+        assert!(!txn_gone(Some(mine), &in_txn(), |_| false), "still open");
+        assert!(txn_gone(Some(mine), &none, |_| false), "rolled back");
+        assert!(txn_gone(Some(other), &in_txn(), |_| false), "another is open now");
+        assert!(!txn_gone(Some(mine), &none, |t| t == mine), "committed");
+        assert!(!txn_gone(None, &none, |_| false), "the user's runs expect none");
     }
 
     fn in_txn() -> GateState {

@@ -52,7 +52,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
     let tab = table_tab(client, args, t, cx)?;
     // Its earlier changes here were rolled back behind it: not run, once
     // (`unsaved`). Asked again as the last thing before the send.
-    if let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), "table_edit", cx)) {
+    if let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), "table_edit", t, cx)) {
         return Err(e);
     }
     // A tab without its session takes no change: it would only be kept, and
@@ -286,7 +286,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
         }
         // A rollback that came since the call began (held, carded, or a slow
         // read between): nothing is awaited from here to the send.
-        if let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), &title, cx)) {
+        if let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), &title, t, cx)) {
             finish(&tab, ix, Some("not run: its earlier changes were rolled back".into()), cx);
             return Err(e);
         }
@@ -312,7 +312,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
             finish(&tab, ix, Some("not run".into()), cx);
             return Err(err(Code::TabChanged, "What a row on the card holds changed while it waited: nothing was run.").hint("read the rows with table_read, then call again"));
         }
-        cx.update(|cx| crate::agents::unsaved::sending(client, tab.entity_id(), tab.read(cx).own_session_key(cx), false, cx));
+        cx.update(|cx| crate::agents::unsaved::sending_table(client, &tab, "", cx));
         let made = cx
             .update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_run_edit(&plan_now, note.clone(), &session, window, cx)))
             .map_err(window_gone)?;
@@ -375,7 +375,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
             finish(&tab, ix, Some("uncommitted".into()), cx);
             // Noted on the session the change went in (a tab may take its
             // session only as it runs).
-            cx.update(|cx| crate::agents::unsaved::sending(client, tab.entity_id(), tab.read(cx).own_session_key(cx), false, cx));
+            cx.update(|cx| crate::agents::unsaved::ran(client, tab.entity_id(), tab.read(cx).own_session_key(cx), cx));
             calm_strip_table(client, &tab, step, cx);
             let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &told), "not_run": [] });
             if always {
@@ -391,6 +391,14 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
         AgentOutcome::Failed { why, words, refused } => {
             let changes = cx.update(|cx| controls.read(cx).agent_pending_changes(cx));
             cx.update(|cx| controls.update(cx, |c, cx| c.agent_drop_failed(&session, cx)));
+            // The session found the transaction gone as the change was sent:
+            // the same refusal as before the send.
+            if why == "ended"
+                && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), &title, t, cx))
+            {
+                finish(&tab, ix, Some("not run: its earlier changes were rolled back".into()), cx);
+                return Err(e);
+            }
             // This answer says everything was rolled back: not refused for
             // it again.
             cx.update(|cx| crate::agents::unsaved::told(client, tab.read(cx).own_session_key(cx), cx));

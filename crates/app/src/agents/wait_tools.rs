@@ -90,9 +90,11 @@ struct Seen {
 struct Txns {
     open: HashMap<SessionKey, Seen>,
     ended: HashMap<SessionKey, Ended>,
-    /// How each one that ended did.
-    statuses: HashMap<(SessionKey, jnana_db::TxnId), &'static str>,
+    /// How the latest ones to end did, newest last: [`STATUSES_KEPT`] of them.
+    statuses: std::collections::VecDeque<((SessionKey, jnana_db::TxnId), &'static str)>,
 }
+/// Far more than end while one card or held write waits on its transaction.
+const STATUSES_KEPT: usize = 512;
 impl Global for Txns {}
 
 /// Who ended a transaction. A rollback Jnana or the server did (timeout,
@@ -134,6 +136,9 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                     seen.holder = seen.holder.or(before.holder);
                 }
                 open.insert(*key, seen);
+                // What an agent's run has open holds its writes (`unsaved`).
+                let running = agent_running_on(*key, holder, t, cx);
+                super::unsaved::opened(*key, seen.txn, running, cx);
             }
         }
         RegistryEvent::TxnEnded(key, ending) => {
@@ -178,7 +183,9 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                         status: "rolled_back",
                         ended_by: by,
                         by: None,
-                        writes: Some(statements),
+                        // Unsaid where the server held writes that none were
+                        // counted of (a CALL, a DO or PL/SQL block).
+                        writes: seen.map_or(Some(statements), |s| s.writes.map(|_| statements)),
                         rows_changed,
                         at,
                         why: (by == "jnana").then(|| rollback_why_with(cause, limit)),
@@ -209,13 +216,24 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
             }
             let holder = seen.and_then(|s| s.holder).or_else(|| ConnectionRegistry::global(cx).read(cx).holder_of(*key));
             super::session_state::news::transaction_ended(*key, holder, &ended, t, cx);
-            // A file's tab may have handed its session back by now: its
-            // holder finds it where the session no longer does.
-            let held_by = holder.and_then(|id| t.startup.read(cx).workspace()?.read(cx).all_query_tabs().into_iter().find(|q| q.entity_id() == id));
-            let running = agent_running || held_by.or_else(|| file_of(*key, t, cx)).is_some_and(|f| f.read(cx).is_running());
-            super::unsaved::ended(*key, &ended, running, cx);
+            let running = agent_running || agent_running_on(*key, holder, t, cx);
+            let cause = match *ending {
+                TxnEnding::RolledBack { cause, .. } => Some(cause),
+                _ => None,
+            };
+            // The agent's COMMIT is what ran as it ended.
+            let committing = agent_running
+                && terminal_of(*key, t, cx).is_some_and(|tab| {
+                    let tab = tab.read(cx);
+                    let engine = tab.engine();
+                    tab.blocks().last().is_some_and(|b| jnana_db::AllowKind::is_commit(&b.input, engine))
+                });
+            super::unsaved::ended(*key, &ended, cause, ended.writes, running, committing, cx);
             let txns = cx.default_global::<Txns>();
-            txns.statuses.insert((*key, ended.txn), ended.status);
+            txns.statuses.push_back(((*key, ended.txn), ended.status));
+            if txns.statuses.len() > STATUSES_KEPT {
+                txns.statuses.pop_front();
+            }
             txns.ended.insert(*key, ended);
         }
         _ => {}
@@ -389,7 +407,18 @@ fn last_ended(key: SessionKey, cx: &App) -> Option<Ended> {
 /// How transaction `txn` of `key` ended, if Jnana saw it end: asked of one
 /// that others may have followed.
 pub(super) fn status_of(key: SessionKey, txn: jnana_db::TxnId, cx: &App) -> Option<&'static str> {
-    cx.try_global::<Txns>().and_then(|t| t.statuses.get(&(key, txn)).copied())
+    cx.try_global::<Txns>().and_then(|t| t.statuses.iter().rev().find(|(of, _)| *of == (key, txn)).map(|(_, status)| *status))
+}
+
+/// Whether an agent's run goes on session `key` now: its terminal's, or the
+/// run of the file tab that holds it (`holder`, who may have handed it back).
+fn agent_running_on(key: SessionKey, holder: Option<gpui_kit::EntityId>, t: &Target, cx: &App) -> bool {
+    if let Some(tab) = terminal_of(key, t, cx) {
+        let tab = tab.read(cx);
+        return tab.is_running() && tab.blocks().last().is_some_and(|b| b.run_by == RunBy::Agent);
+    }
+    let held_by = holder.and_then(|id| t.startup.read(cx).workspace()?.read(cx).all_query_tabs().into_iter().find(|q| q.entity_id() == id));
+    held_by.or_else(|| file_of(key, t, cx)).is_some_and(|f| f.read(cx).is_running())
 }
 
 /// The last transaction on `key` Jnana saw end, and how.

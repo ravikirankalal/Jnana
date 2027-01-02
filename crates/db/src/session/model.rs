@@ -265,6 +265,12 @@ impl Writes {
         Self { list: Arc::new(Mutex::new(stmts)), len, uncounted: false, aborted: false }
     }
 
+    /// Test-only: writes the server holds that none were counted of (a CALL,
+    /// a DO or PL/SQL block).
+    pub fn uncounted_for_test() -> Self {
+        Self { uncounted: true, ..Self::for_test(Vec::new()) }
+    }
+
     /// Test-only: the same writes, in an aborted transaction (PostgreSQL).
     pub fn with_aborted(mut self) -> Self {
         self.aborted = true;
