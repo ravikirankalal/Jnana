@@ -21,7 +21,6 @@ import time
 
 STATE = os.environ.get("JNANA_ATLAS_STATE", "/tmp/jnana-atlas-first")
 ASK = "code-tools/ask.py"
-RUN = "code-tools/run.sh"
 SEARCH = {"grep", "egrep", "fgrep", "rg"}
 READERS = {"sed", "cat", "head", "tail", "awk", "less", "bat", "nl"}
 # Words in front of a command that aren't the command.
@@ -136,12 +135,18 @@ def judge(event, asked):
     if tool != "Bash":
         return set(), None
     script = given.get("command", "")
+    if re.search(r"run\.sh\s+atlas\s+query", script):
+        return set(), (
+            "Not run: `run.sh atlas query` starts a new Atlas of 1 GB for each question; a dozen side by side filled "
+            "the machine's memory. Ask the running one, in your worktree, all questions in one call: "
+            "`dev/code-tools/ask.py find A B read 'T::f' callers 'T::f' impact g outline <file>`."
+        )
     try:
         parts = [(program(w), piped) for w, piped in commands(script)]
     except ValueError:
         return set(), None
     new = set()
-    if ASK in script or (RUN in script and "query" in script):
+    if ASK in script:
         for words, _ in parts:
             if words and os.path.basename(words[0]) not in SEARCH | READERS:
                 new |= set(NAME.findall(" ".join(words)))
