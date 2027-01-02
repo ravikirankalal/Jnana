@@ -117,7 +117,7 @@ fn state_json(connection: Uuid, state: &str, why: Option<String>, cx: &App) -> V
 /// The connection's own state, for a file or table tab.
 fn connection_word(connection: Uuid, cx: &App) -> (&'static str, Option<String>) {
     let registry = ConnectionRegistry::global(cx).read(cx);
-    if super::tools::connection_lost(registry, connection) {
+    if registry.connection_lost(connection) {
         return ("lost", None);
     }
     if registry.waits_for_keychain(connection) {
@@ -156,12 +156,13 @@ pub(super) fn terminal_state(tab: &Entity<TerminalTab>, cx: &App) -> Value {
 
 /// Whether the file's own session is lost: the one it holds says, whatever
 /// another tab's did (a run after a reconnect writes in a live one, and its
-/// transaction is open). Holding none, the connection says.
+/// transaction is open). Holding none, only the whole connection's loss is
+/// the file's: another tab's lost session says nothing of it.
 fn file_lost(f: &QueryTab, connection: Uuid, cx: &App) -> bool {
     let registry = ConnectionRegistry::global(cx).read(cx);
-    match f.session_key(cx).and_then(|key| registry.snapshot(key)) {
-        Some(session) => session.link == jnana_db::Link::Lost,
-        None => registry.is_lost(connection),
+    match f.session_key(cx).filter(|key| registry.snapshot(*key).is_some()) {
+        Some(key) => registry.session_lost(key),
+        None => registry.connection_lost(connection),
     }
 }
 

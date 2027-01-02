@@ -287,7 +287,7 @@ fn a_connection_whose_session_dropped_is_reconnected_not_called_connected(cx: &m
             r.push_session_events(id, vec![SessionEvent::State(lost)], cx);
         })
     });
-    assert!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).is_lost(id)), "the session was found lost");
+    assert!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).connection_lost(id)), "the session was found lost");
 
     let answer = start(cx, id, "the orders query failed");
     assert!(answer.borrow().is_none(), "it tries instead of answering connected");

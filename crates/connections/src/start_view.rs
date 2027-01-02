@@ -303,7 +303,7 @@ impl StartView {
                 let open = self.open.contains(&p.id);
                 let tab = open.then(|| {
                     let registry = ConnectionRegistry::global(cx).read(cx);
-                    if registry.is_lost(p.id) {
+                    if registry.connection_lost(p.id) {
                         return Tab::Lost;
                     }
                     match registry.status(p.id) {

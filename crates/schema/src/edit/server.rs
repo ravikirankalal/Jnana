@@ -76,7 +76,7 @@ pub(super) struct Live;
 
 fn session(connection: Uuid, cx: &App) -> Option<Arc<Connection>> {
     let registry = ConnectionRegistry::global(cx).read(cx);
-    if registry.is_lost(connection) {
+    if registry.connection_lost(connection) {
         return None;
     }
     registry.connection(connection)

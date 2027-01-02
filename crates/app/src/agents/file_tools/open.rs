@@ -66,8 +66,7 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
         !registry.waits_for_keychain(connection)
             && (crate::agents::reconnect::reconnects_for_call(registry, connection)
-                || !registry.is_lost(connection)
-                    && matches!(registry.status(connection), jnana_connections::ConnStatus::Idle | jnana_connections::ConnStatus::Failed(_))
+                || matches!(registry.status(connection), jnana_connections::ConnStatus::Idle | jnana_connections::ConnStatus::Failed(_))
                     && registry.metadata(connection).is_none())
     });
     if idle && let Some(e) = crate::agents::reconnect::connect_for_call(client, connection, &reason, t, cx).await {

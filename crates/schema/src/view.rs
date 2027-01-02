@@ -208,7 +208,7 @@ impl SchemaTab {
     fn notes(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut notes: Vec<AnyElement> = Vec::new();
         let connection = self.connection();
-        let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
+        let lost = ConnectionRegistry::global(cx).read(cx).connection_lost(connection);
         let retry = |note: ErrorNote, cx: &mut Context<Self>| note.fix("Try again", cx.listener(|this, _, _, cx| this.refresh(cx))).into_any_element();
         if lost {
             notes.push(Caption::new("schema-lost", "The connection was lost: shown as last read.").into_any_element());
@@ -268,7 +268,7 @@ impl SchemaTab {
             }
             Some(_) => return None,
             None if !self.drawn => LoadingRow::new(format!("Reading {name}…")).id("schema-reading").into_any_element(),
-            None if ConnectionRegistry::global(cx).read(cx).is_lost(self.connection()) => {
+            None if ConnectionRegistry::global(cx).read(cx).connection_lost(self.connection()) => {
                 EmptyState::new("schema-unreadable", AppIcon::SchemaMap, "The connection was lost")
                     .description(format!("{name} is read when {} is back.", self.connection_name(cx)))
                     .into_any_element()

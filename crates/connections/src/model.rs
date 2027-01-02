@@ -508,14 +508,14 @@ impl ConnectionRegistry {
         match self.sessions.get(&id) {
             None => ConnStatus::Idle,
             Some(Session::Connecting) => ConnStatus::Connecting,
-            Some(Session::Connected(_)) => match self.link(id) {
+            Some(Session::Connected(_)) => match self.worst_link(id) {
                 Some(Link::Reconnecting) => ConnStatus::Connecting,
                 Some(Link::Closed) => ConnStatus::Idle,
                 _ => ConnStatus::Connected,
             },
             Some(Session::Failed(e)) => ConnStatus::Failed(e.clone()),
             #[cfg(any(test, feature = "test-support"))]
-            Some(Session::Simulated) => match self.link(id) {
+            Some(Session::Simulated) => match self.worst_link(id) {
                 Some(Link::Reconnecting) => ConnStatus::Connecting,
                 Some(Link::Closed) => ConnStatus::Idle,
                 _ => ConnStatus::Connected,
@@ -780,6 +780,21 @@ impl ConnectionRegistry {
         };
     }
 
+    /// When `id`'s saved sign-in was last refused, while neither the user's
+    /// Connect nor a changed password has cleared it: no one tries it again by
+    /// themselves. The database layer remembers it for every sign-in (files,
+    /// tables, connections, terminals) and sends nothing; a failed connect's
+    /// words say it too.
+    pub fn refused_sign_in(&self, id: Uuid, cx: &App) -> Option<std::time::SystemTime> {
+        let profile = self.profile(id)?;
+        let refused = jnana_db::refused_at(profile).or_else(|| match self.sessions.get(&id) {
+            Some(Session::Failed(e)) if jnana_ui::status::is_refused_sign_in(e) && !jnana_ui::status::no_password_mends(e) => self.failed_at(id),
+            _ => None,
+        })?;
+        let changed = ProfileStore::global(cx).read(cx).password_changed_at(id);
+        changed.is_none_or(|changed| changed <= refused).then_some(refused)
+    }
+
     /// When `id` last failed to connect.
     pub fn failed_at(&self, id: Uuid) -> Option<std::time::SystemTime> {
         self.failed_at.get(&id).copied()
@@ -854,9 +869,10 @@ impl ConnectionRegistry {
         self.projection.get(key)
     }
 
-    /// The connection's link: the worst of its open sessions (`Lost` >
-    /// `Reconnecting` > `Connected`), for the dot, the tab and the sidebar.
-    pub fn link(&self, id: Uuid) -> Option<Link> {
+    /// The worst link of the connection's sessions (`Lost` > `Reconnecting`
+    /// > `Connected`). Not the connection's state: that is
+    /// [`Self::own_link`], and whether it is lost [`Self::connection_lost`].
+    pub fn worst_link(&self, id: Uuid) -> Option<Link> {
         self.projection.link(id)
     }
 
@@ -1536,15 +1552,28 @@ impl ConnectionRegistry {
         }));
     }
 
-    /// Whether the session was found lost ("Session lost"), as last
-    /// published. Its status stays `Connected` until a reconnect replaces it.
     /// Why the connection's lost session ended, as its session knows.
     pub fn lost_end(&self, id: Uuid) -> Option<jnana_db::SessionEnd> {
         self.projection.lost_end(id)
     }
 
-    pub fn is_lost(&self, id: Uuid) -> bool {
-        self.has_live_session(id) && self.link(id) == Some(Link::Lost)
+    /// Whether this session was found lost, as last published (one the
+    /// registry no longer has isn't).
+    pub fn session_lost(&self, key: SessionKey) -> bool {
+        self.snapshot(key).is_some_and(|s| s.link == Link::Lost)
+    }
+
+    /// Whether the whole connection is lost: it was open, and no session of
+    /// it that counts is left. One tab's lost session among live ones is not
+    /// this. Its status stays `Connected` until a reconnect replaces it.
+    pub fn connection_lost(&self, id: Uuid) -> bool {
+        self.has_live_session(id) && self.own_link(id) == Some(Link::Lost)
+    }
+
+    /// Whether any of its sessions is lost (a tab's among live ones, or all
+    /// of them): there is something for a reconnect to bring back.
+    pub fn has_lost_session(&self, id: Uuid) -> bool {
+        self.has_live_session(id) && self.worst_link(id) == Some(Link::Lost)
     }
 
     /// Reconnects every lost session of the connection (the status bar's
@@ -1625,7 +1654,7 @@ impl ConnectionRegistry {
             crate::ssh_asks::pressed(id, cx);
         }
         // Already reconnecting: the session says so as soon as it starts.
-        if self.link(id) == Some(Link::Reconnecting) {
+        if self.worst_link(id) == Some(Link::Reconnecting) {
             return;
         }
         self.reconnect_errors.remove(&id);
@@ -1848,12 +1877,16 @@ mod tests {
         cx.update(|cx| {
             let c = entity.read(cx);
             assert_eq!(c.status(id), ConnStatus::Connected);
-            assert!(!c.is_lost(id));
+            assert!(!c.has_lost_session(id) && !c.connection_lost(id) && !c.session_lost(SessionKey::first(id)));
         });
         seen.borrow_mut().clear();
         push(cx, &entity, id, vec![SessionEvent::State(snap(1, Link::Lost))]);
         assert_eq!(*seen.borrow(), vec![RegistryEvent::StatusChanged(id)]);
-        cx.update(|cx| assert!(entity.read(cx).is_lost(id)));
+        cx.update(|cx| {
+            let c = entity.read(cx);
+            // Its only session: this session, and the whole connection.
+            assert!(c.has_lost_session(id) && c.connection_lost(id) && c.session_lost(SessionKey::first(id)));
+        });
         push(cx, &entity, id, vec![SessionEvent::State(snap(2, Link::Reconnecting))]);
         cx.update(|cx| assert_eq!(entity.read(cx).status(id), ConnStatus::Connecting));
         // Disconnecting forgets it.
@@ -1861,7 +1894,7 @@ mod tests {
         cx.update(|cx| {
             let c = entity.read(cx);
             assert_eq!(c.status(id), ConnStatus::Idle);
-            assert!(c.snapshot(SessionKey::first(id)).is_none() && !c.is_lost(id));
+            assert!(c.snapshot(SessionKey::first(id)).is_none() && !c.has_lost_session(id));
         });
     }
 

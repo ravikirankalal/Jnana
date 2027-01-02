@@ -355,7 +355,7 @@ async fn file(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut A
                 let registry = ConnectionRegistry::global(cx).read(cx);
                 !registry.waits_for_keychain(connection)
                     && (super::reconnect::reconnects_for_call(registry, connection)
-                        || !registry.is_lost(connection) && matches!(registry.status(connection), ConnStatus::Idle | ConnStatus::Failed(_)) && registry.metadata(connection).is_none())
+                        || matches!(registry.status(connection), ConnStatus::Idle | ConnStatus::Failed(_)) && registry.metadata(connection).is_none())
             });
             if idle && let Some(e) = super::reconnect::connect_for_call(client, connection, &reason, t, cx).await {
                 return Err(e);

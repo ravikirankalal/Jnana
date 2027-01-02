@@ -151,7 +151,7 @@ impl ForeignKeys {
             RegistryEvent::StatusChanged(id) => {
                 let r = registry.read(cx);
                 match r.status(*id) {
-                    ConnStatus::Connected if r.is_lost(*id) => {
+                    ConnStatus::Connected if r.has_lost_session(*id) => {
                         self.lost.insert(*id);
                     }
                     // Back after a loss: the schema may have changed meanwhile.

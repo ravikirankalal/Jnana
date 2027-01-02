@@ -18,7 +18,7 @@ use serde_json::Value;
 use super::hello::hello;
 use super::labels::StartupRef;
 use super::socket::{Job, bind, listen, reply_line, unbind};
-use super::{GlobalHub, Hub, Target, allow, catalog_tools, code, details, errors, held_commits, identity, prompts, reconnect, release, resume, session_state, sessions, started_at, tools, wait_tools};
+use super::{GlobalHub, Hub, Target, allow, catalog_tools, code, details, errors, held_commits, identity, prompts, release, resume, session_state, sessions, started_at, tools, wait_tools};
 use crate::Startup;
 
 /// Starts the agents service with the window: listens while Preferences ›
@@ -106,7 +106,6 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
         cx.subscribe(&registry, move |_, event: &jnana_connections::RegistryEvent, cx| {
             wait_tools::on_registry(event, &t, cx);
             held_commits::on_registry(event, cx);
-            reconnect::on_registry(event, cx);
         })
         .detach();
     }

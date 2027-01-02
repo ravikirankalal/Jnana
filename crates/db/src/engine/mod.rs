@@ -428,15 +428,7 @@ pub(crate) async fn open_control(
 /// again, with nothing sent ([`crate::refused`]). `open` owns what it needs,
 /// so that it can outlive its caller and still be heard.
 async fn signed_in<T: Send + 'static>(p: &ConnectionProfile, open: BoxFuture<'static, anyhow::Result<T>>) -> anyhow::Result<T> {
-    let ssh = p.ssh.as_ref().map(|s| s.host.as_str()).unwrap_or_default();
-    // Where an account is one: an Oracle service has users of its own, the
-    // other engines' accounts serve the whole server.
-    let service = match p.engine {
-        Engine::Oracle => p.database.as_str(),
-        Engine::Postgres | Engine::MySql => "",
-    };
-    let to = format!("{:?} {}@{}:{}/{service} via {ssh}", p.engine, p.user, p.host, p.port);
-    let sent = crate::refused::Sent::new(to, (), &p.password);
+    let sent = sign_in_of(p);
     let (engine, told) = (p.engine, sent.clone());
     let attempt = Box::pin(async move {
         let opened = open.await;
@@ -452,6 +444,25 @@ async fn signed_in<T: Send + 'static>(p: &ConnectionProfile, open: BoxFuture<'st
         opened
     });
     crate::refused::sign_in(&sent, attempt).await.unwrap_or_else(|held| Err(anyhow::anyhow!(held)))
+}
+
+/// When the server refused `p`'s password, while nothing has cleared it (the
+/// user's own try, or another password): it isn't sent again by itself.
+pub fn refused_at(p: &ConnectionProfile) -> Option<std::time::SystemTime> {
+    sign_in_of(p).refused_when()
+}
+
+/// What a sign-in of `p` sends, and where.
+fn sign_in_of(p: &ConnectionProfile) -> crate::refused::Sent {
+    let ssh = p.ssh.as_ref().map(|s| s.host.as_str()).unwrap_or_default();
+    // Where an account is one: an Oracle service has users of its own, the
+    // other engines' accounts serve the whole server.
+    let service = match p.engine {
+        Engine::Oracle => p.database.as_str(),
+        Engine::Postgres | Engine::MySql => "",
+    };
+    let to = format!("{:?} {}@{}:{}/{service} via {ssh}", p.engine, p.user, p.host, p.port);
+    crate::refused::Sent::new(to, (), &p.password)
 }
 
 /// Whether the server said the password (or the user) is wrong. A failure

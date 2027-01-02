@@ -52,7 +52,12 @@ impl QueryTab {
         if self.table.is_none() || self.running_here() || self.hold_send(cx).is_some() {
             return;
         }
-        let lost = self.connection(cx).is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_lost(id));
+        // This tab's own session, or the whole connection: a lost session of
+        // another tab's is not this Retry's to reconnect.
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let lost = self.session_is_lost()
+            || self.own_session_key(cx).is_some_and(|key| registry.session_lost(key))
+            || self.connection(cx).is_some_and(|id| registry.connection_lost(id));
         if lost {
             self.reconnect(true, window, cx);
         } else {

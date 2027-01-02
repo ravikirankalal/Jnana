@@ -252,7 +252,7 @@ impl Workspace {
                 let link = own
                     .and_then(|k| connections.snapshot(k))
                     .map(|s| s.link)
-                    .or_else(|| connections.own_link(id).filter(|l| *l == jnana_db::Link::Lost));
+                    .or_else(|| connections.connection_lost(id).then_some(jnana_db::Link::Lost));
                 let state = crate::session::derive(&connections.status(id), link);
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let env = connections.profile(id).and_then(|p| p.environment).filter(|e| e.is_marked());

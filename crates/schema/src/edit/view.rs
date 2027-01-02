@@ -142,7 +142,7 @@ impl EditSchemaTab {
     /// table as it is when they aren't.
     fn notes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut notes: Vec<AnyElement> = Vec::new();
-        let lost = ConnectionRegistry::global(cx).read(cx).is_lost(self.connection);
+        let lost = ConnectionRegistry::global(cx).read(cx).connection_lost(self.connection);
         if lost {
             notes.push(Caption::new("edit-schema-lost", "The connection was lost: shown as last read. Your draft stays.").into_any_element());
         } else if !self.server.connected(self.connection, cx) {
@@ -207,7 +207,7 @@ impl EditSchemaTab {
                         .fix("Try again", cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
                 .into_any_element()
-        } else if ConnectionRegistry::global(cx).read(cx).is_lost(self.connection) {
+        } else if ConnectionRegistry::global(cx).read(cx).connection_lost(self.connection) {
             EmptyState::new("edit-schema-unreadable", AppIcon::Write, "The connection was lost")
                 .description(format!("{name} is read when {connection} is back.{kept_words}"))
                 .into_any_element()

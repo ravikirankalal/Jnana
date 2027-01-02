@@ -85,7 +85,7 @@ pub(crate) struct Facts {
 /// The session to read on: none without a connection, or with a lost one.
 fn session(connection: uuid::Uuid, cx: &App) -> Option<MetaSource> {
     let registry = ConnectionRegistry::global(cx).read(cx);
-    if registry.is_lost(connection) {
+    if registry.connection_lost(connection) {
         return None;
     }
     registry.metadata(connection)

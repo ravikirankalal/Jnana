@@ -398,7 +398,7 @@ impl SchemaCatalog {
                 let r = registry.read(cx);
                 let was_lost = self.core.lost.contains(id);
                 let link = match r.status(*id) {
-                    ConnStatus::Connected if r.is_lost(*id) => CatalogLink::Lost,
+                    ConnStatus::Connected if r.has_lost_session(*id) => CatalogLink::Lost,
                     ConnStatus::Connected => CatalogLink::Connected,
                     // Reconnecting a lost session keeps the entry.
                     ConnStatus::Connecting if was_lost => CatalogLink::Lost,

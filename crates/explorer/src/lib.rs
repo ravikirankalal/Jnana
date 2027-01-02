@@ -450,7 +450,7 @@ impl Explorer {
                 // The notice over the tree: lost, or reconnecting after a loss.
                 let (status, lost) = {
                     let c = self.connections.read(cx);
-                    (c.status(*id), c.is_lost(*id))
+                    (c.status(*id), c.connection_lost(*id))
                 };
                 let keep = match status {
                     ConnStatus::Connected => lost,

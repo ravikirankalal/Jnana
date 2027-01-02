@@ -570,10 +570,10 @@ impl QueryTab {
         // waited for (`on_session_status`).
         let held_lost = self.own_session_key(cx).and_then(|key| registry.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
         let now = registry.status(id) == ConnStatus::Connected
-            && !registry.is_lost(id)
+            && !registry.has_lost_session(id)
             && !held_lost
             && !registry.tunnel_silent(id)
-            && registry.link(id) != Some(jnana_db::Link::Reconnecting);
+            && registry.worst_link(id) != Some(jnana_db::Link::Reconnecting);
         if now {
             return self.open_own_session(id, false, window, cx);
         }
@@ -1246,7 +1246,7 @@ impl QueryTab {
             None => (connections.status(id), connections.failed_by(id)),
         };
         match status {
-            ConnStatus::Connected if !connections.is_lost(id) => {
+            ConnStatus::Connected if !connections.has_lost_session(id) => {
                 // The connection being fine says nothing of this tab's
                 // session, which its Reconnect may have had nothing to
                 // replace: it takes one of its own before it says so.
@@ -1591,7 +1591,7 @@ impl QueryTab {
         // way back.
         let registry = ConnectionRegistry::global(cx).read(cx);
         let under_way = busy
-            || self.connection(cx).is_some_and(|id| registry.link(id) == Some(jnana_db::Link::Reconnecting) || registry.status(id) == ConnStatus::Connecting);
+            || self.connection(cx).is_some_and(|id| registry.worst_link(id) == Some(jnana_db::Link::Reconnecting) || registry.status(id) == ConnStatus::Connecting);
         let nobody = !under_way && text.ends_with(RECONNECTING);
         if nobody {
             text.truncate(text.len() - RECONNECTING.len());
@@ -1893,7 +1893,7 @@ impl QueryTab {
         if waiting.live && registry.status(connection) == ConnStatus::Connecting && registry.connect_steps(connection).is_some() {
             return None;
         }
-        let lost = ConnectionRegistry::global(cx).read(cx).is_lost(connection);
+        let lost = ConnectionRegistry::global(cx).read(cx).connection_lost(connection);
         let held = asks.read(cx).held(waiting.id);
         let words = SharedString::from(jnana_connections::ssh_strip_words(&waiting, lost, held));
         let id = waiting.id;

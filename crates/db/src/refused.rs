@@ -19,7 +19,7 @@ use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
@@ -44,6 +44,8 @@ struct Refusal {
     words: String,
     /// Its place among the refusals ([`mark`]).
     at: u64,
+    /// When it was said, as the user is told.
+    when: SystemTime,
 }
 
 /// Where it was sent and what was sent.
@@ -98,7 +100,12 @@ impl Sent {
         memory.standing.retain(|(key, _), _| *key != self.key);
         memory.refusals += 1;
         let at = memory.refusals;
-        memory.refused.insert(self.key.clone(), Refusal { secret: self.secret, words: words.to_string(), at });
+        memory.refused.insert(self.key.clone(), Refusal { secret: self.secret, words: words.to_string(), at, when: SystemTime::now() });
+    }
+
+    /// When it was refused, while that still holds it back.
+    pub(crate) fn refused_when(&self) -> Option<SystemTime> {
+        MEMORY.lock().refused.get(&self.key).map(|r| r.when)
     }
 
     /// The person typed this one when asked, the question put at `since`: a
