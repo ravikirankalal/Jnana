@@ -349,13 +349,8 @@ impl QueryTab {
         self.file.as_ref().is_some_and(|f| f.disk_change.is_some())
     }
 
-    /// Whether that question is drawn: a maximized output panel hides the
-    /// editor and its bars.
-    pub fn file_bar_in_sight(&self) -> bool {
-        self.asks_about_disk() && self.panel != PanelSize::Maximized
-    }
-
-    /// Restores a maximized output panel, so the editor's bars show.
+    /// Restores a maximized output panel, which hides the editor and its
+    /// bars.
     pub fn bring_file_bar_into_sight(&mut self, cx: &mut Context<Self>) {
         if self.panel == PanelSize::Maximized {
             self.panel = PanelSize::Normal;
@@ -657,8 +652,14 @@ impl QueryTab {
         }
     }
 
+    /// What the file held when the tab last asked about it: the version an
+    /// answer is about. `None`: it asks nothing.
+    pub fn disk_version(&self) -> Option<&str> {
+        self.file.as_ref()?.disk_change.as_deref()
+    }
+
     /// Keep mine: the tab's text goes to the file now.
-    pub(super) fn keep_mine(&mut self, cx: &mut Context<Self>) {
+    pub fn keep_mine(&mut self, cx: &mut Context<Self>) {
         let body = self.sql(cx);
         self.write_file_now(&body, cx);
         // The bar goes whatever the write did (a failure shows its own).
