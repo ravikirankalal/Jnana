@@ -1286,6 +1286,18 @@ mod tests {
         assert!(!txn_gone(None, &none, |_| false), "the user's runs expect none");
     }
 
+    /// MySQL and Oracle DDL commits: a file of two of them leaves the last
+    /// commit another transaction than the one its run started on, so only
+    /// its first part may expect that one.
+    #[test]
+    fn a_later_part_after_the_files_own_commits_expects_nothing() {
+        let (mine, second) = (TxnId::for_test(1), TxnId::for_test(2));
+        let committed = |t| t == second;
+        let after_both = GateState::idle(Epoch::FIRST);
+        assert!(txn_gone(Some(mine), &after_both, committed), "carried on, it would refuse the migration half way");
+        assert!(!txn_gone(None, &after_both, committed));
+    }
+
     fn in_txn() -> GateState {
         GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)), open: Some((2, false)), settings: None }
     }

@@ -1315,10 +1315,6 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
         sleep(cx, POLL).await;
     };
-    // What is open now holds what this run wrote.
-    if writes {
-        cx.update(|cx| super::unsaved::ran(client, tab.entity_id(), tab.read(cx).session_key(), cx));
-    }
     // The session refused it: what it builds on was rolled back as it was
     // sent. The same refusal as before the send.
     if let Some(id) = block_id
@@ -1336,6 +1332,10 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
             return Err(e);
         }
+    }
+    // What is open now holds what this run wrote.
+    if writes {
+        cx.update(|cx| super::unsaved::ran(client, tab.entity_id(), tab.read(cx).session_key(), timed_out, cx));
     }
     // The user took the connection away while it ran (a rollback cancels it
     // first): one story, never done.

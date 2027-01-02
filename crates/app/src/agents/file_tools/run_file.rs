@@ -391,7 +391,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     cx.update(|cx| {
         // A tab takes its session as it first runs: noted on it then.
         if writes {
-            crate::agents::unsaved::ran(client, file.entity_id(), file.read(cx).own_session_key(cx), cx);
+            let going = all.as_ref().is_ok_and(|all| all.timed_out);
+            crate::agents::unsaved::ran(client, file.entity_id(), file.read(cx).own_session_key(cx), going, cx);
         }
     });
     let all = all?;

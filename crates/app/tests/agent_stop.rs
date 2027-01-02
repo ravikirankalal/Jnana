@@ -539,6 +539,35 @@ fn a_users_rollback_after_the_agents_commit_is_not_its_loss(cx: &mut TestAppCont
     forget_always(cx);
 }
 
+/// The agent's run committed its own: a later read of the agent's inside a
+/// transaction the user opened there does not make that one the agent's.
+#[gpui_kit::test]
+fn a_read_in_the_users_transaction_does_not_take_it_for_the_agents(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    let mine = jnana_db::TxnId::for_test(9);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.hold_answer_for_stop_for_test()));
+    let task = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Freeze", "preview_ms": 0 }));
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(mine), published(1, Some(mine))]);
+    push(cx, vec![jnana_db::SessionEvent::TxnCommitted(mine), published(2, None)]);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.release_answer_for_test()));
+    answer(&ui, cx, task);
+    let theirs = jnana_db::TxnId::for_test(10);
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(theirs), published(3, Some(theirs))]);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.hold_answer_for_stop_for_test()));
+    let read = call(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Look", "preview_ms": 0 }));
+    pump(&ui, cx, |_| sent.borrow().len() > 1);
+    push(cx, vec![published(4, Some(theirs))]);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.release_answer_for_test()));
+    answer(&ui, cx, read);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn: theirs, cause: jnana_db::RollbackCause::User, statements: 1, rows_changed: 1 };
+    push(cx, vec![ended, published(5, None)]);
+    let next = write_again(&ui, cx);
+    assert_eq!(sent.borrow().len(), 3, "{next}");
+    forget_always(cx);
+}
+
 /// `ROLLBACK; UPDATE …` leaves a transaction of the agent's: the user
 /// rolling that one back is a loss, not the agent's own ROLLBACK.
 #[gpui_kit::test]

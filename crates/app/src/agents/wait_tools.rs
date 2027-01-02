@@ -418,7 +418,8 @@ fn agent_running_on(key: SessionKey, holder: Option<gpui_kit::EntityId>, t: &Tar
         return tab.is_running() && tab.blocks().last().is_some_and(|b| b.run_by == RunBy::Agent);
     }
     let held_by = holder.and_then(|id| t.startup.read(cx).workspace()?.read(cx).all_query_tabs().into_iter().find(|q| q.entity_id() == id));
-    held_by.or_else(|| file_of(key, t, cx)).is_some_and(|f| f.read(cx).is_running())
+    // Never the user's own run in that tab.
+    held_by.or_else(|| file_of(key, t, cx)).is_some_and(|f| f.read(cx).is_agent_run())
 }
 
 /// The last transaction on `key` Jnana saw end, and how.

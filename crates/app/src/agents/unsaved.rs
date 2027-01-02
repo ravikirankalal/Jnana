@@ -32,6 +32,9 @@ struct Wrote {
     /// The text commits: a rollback by the server is that COMMIT's, said by
     /// its own answer.
     commits: bool,
+    /// The run `sending` noted is still the one going there: only it may
+    /// open a transaction of the agent's, never a later run or the user's.
+    live: bool,
 }
 
 /// Writes undone that the agent has not been refused for yet.
@@ -88,7 +91,7 @@ pub(super) fn sending(client: ClientId, tab: EntityId, key: Option<SessionKey>, 
     // whose rollback would be someone else's.
     let own_rollback = rollback.is_some_and(|at| txn.is_some() || !statements[at + 1..].iter().any(|s| changes_or_commits(s, engine)));
     let commits = statements.iter().any(|s| AllowKind::is_commit(s, engine));
-    cx.default_global::<Unsaved>().wrote.insert(key, Wrote { token, tab, txn, own_rollback, commits });
+    cx.default_global::<Unsaved>().wrote.insert(key, Wrote { token, tab, txn, own_rollback, commits, live: true });
 }
 
 /// [`sending`] for a table tab: `sql` is "COMMIT", "ROLLBACK", or empty for
@@ -107,24 +110,36 @@ pub(super) fn builds_on(client: ClientId, key: Option<SessionKey>, cx: &App) -> 
     cx.try_global::<Unsaved>()?.wrote.get(&key).filter(|w| w.token == token)?.txn
 }
 
-/// Transaction `txn` is open on `key` while the agent's run goes there: it
-/// holds what the run writes.
+/// Transaction `txn` is open on `key`; `running`: an agent's run goes
+/// there. The run `sending` noted has its writes in it.
 pub(super) fn opened(key: SessionKey, txn: TxnId, running: bool, cx: &mut App) {
-    if running
-        && cx.has_global::<Unsaved>()
-        && let Some(wrote) = cx.global_mut::<Unsaved>().wrote.get_mut(&key)
-    {
+    if !cx.has_global::<Unsaved>() {
+        return;
+    }
+    let Some(wrote) = cx.global_mut::<Unsaved>().wrote.get_mut(&key) else { return };
+    if !running {
+        wrote.live = false;
+    } else if wrote.live {
         wrote.txn = Some(txn);
     }
 }
 
 /// A write of `client`'s from `tab` came to its answer: what is open on
-/// `key` holds it (a tab may take its session only as it runs).
-pub(super) fn ran(client: ClientId, tab: EntityId, key: Option<SessionKey>, cx: &mut App) {
+/// `key` holds it (a tab may take its session only as it runs). With the run
+/// over (not `still_running`) and nothing open, nothing of it is left to
+/// lose.
+pub(super) fn ran(client: ClientId, tab: EntityId, key: Option<SessionKey>, still_running: bool, cx: &mut App) {
     let (Some(key), Some(token)) = (key, token_of(client, cx)) else { return };
-    let Some(txn) = open_on(key, cx) else { return };
-    let wrote = cx.default_global::<Unsaved>().wrote.entry(key).or_insert_with(|| Wrote { token: token.clone(), tab, txn: None, own_rollback: false, commits: false });
-    (wrote.token, wrote.tab, wrote.txn) = (token, tab, Some(txn));
+    let open = open_on(key, cx);
+    let all = cx.default_global::<Unsaved>();
+    let Some(txn) = open else {
+        if !still_running && all.wrote.get(&key).is_some_and(|w| w.token == token) {
+            all.wrote.remove(&key);
+        }
+        return;
+    };
+    let wrote = all.wrote.entry(key).or_insert_with(|| Wrote { token: token.clone(), tab, txn: None, own_rollback: false, commits: false, live: false });
+    (wrote.token, wrote.tab, wrote.txn, wrote.live) = (token, tab, Some(txn), still_running);
 }
 
 /// How transaction `txn` on `key` ended. `writes`: how many statements it
@@ -138,7 +153,7 @@ pub(super) fn ended(key: SessionKey, e: &super::wait_tools::Ended, cause: Option
     let all = cx.global_mut::<Unsaved>();
     let Some(wrote) = all.wrote.get_mut(&key) else { return };
     // The agent's is the one noted, or one its run opened and ended at once.
-    if !(wrote.txn == Some(e.txn) || (wrote.txn.is_none() && running)) {
+    if !(wrote.txn == Some(e.txn) || (wrote.txn.is_none() && wrote.live && running)) {
         return;
     }
     wrote.txn = None;

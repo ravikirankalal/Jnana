@@ -375,7 +375,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
             finish(&tab, ix, Some("uncommitted".into()), cx);
             // Noted on the session the change went in (a tab may take its
             // session only as it runs).
-            cx.update(|cx| crate::agents::unsaved::ran(client, tab.entity_id(), tab.read(cx).own_session_key(cx), cx));
+            cx.update(|cx| crate::agents::unsaved::ran(client, tab.entity_id(), tab.read(cx).own_session_key(cx), false, cx));
             calm_strip_table(client, &tab, step, cx);
             let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &told), "not_run": [] });
             if always {

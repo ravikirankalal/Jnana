@@ -45,8 +45,9 @@ fn chosen(text: &str, statement: Option<usize>, engine: Engine) -> Vec<String> {
 
 impl QueryTab {
     /// An agent's run builds on transaction `txn`: the session refuses its
-    /// parts once that one is gone ([`jnana_db::RunRequest::needs_txn`]).
-    /// `None` once the run is over. Forgets the last run's refusal.
+    /// first part once that one is gone ([`jnana_db::RunRequest::needs_txn`]),
+    /// and the part takes it with it. `None` once the run is over. Forgets
+    /// the last run's refusal.
     pub fn set_needs_txn(&mut self, txn: Option<jnana_db::TxnId>) {
         self.needs_txn = txn;
         self.txn_gone = false;

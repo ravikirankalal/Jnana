@@ -304,7 +304,7 @@ impl QueryTab {
             self.set_table_query_sql(sql.clone(), cx);
             self.ran_range.clear(cx);
             let agent = self.take_table_run_agent();
-            let req = RunRequest { agent, ..self.run_request(cx) };
+            let req = RunRequest { agent, needs_txn: self.needs_txn.take(), ..self.run_request(cx) };
             self.launch(sql, 1, kind, None, connection, Some(lease), row_limit, req, window, cx);
             return;
         }
@@ -359,7 +359,9 @@ impl QueryTab {
             cx.notify();
             return;
         }
-        let req = RunRequest { names, ..self.run_request(cx) };
+        // Only an agent's first part carries what it builds on: a later part
+        // may follow the file's own commits (DDL), which are no loss.
+        let req = RunRequest { names, needs_txn: self.needs_txn.take(), ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
     }
 
