@@ -629,6 +629,9 @@ pub struct QueryTab {
     /// An agent's reason was just given: the press that follows is its own
     /// ([`Self::set_next_run_reason`]).
     reason_is_new: bool,
+    /// Your press took the place of an agent's run that waited for its
+    /// connection.
+    agent_wait_replaced: bool,
     /// The table query on its way (or shown last) is one you asked for, so
     /// an agent's note here never tags it.
     table_run_yours: bool,
@@ -1088,6 +1091,7 @@ impl QueryTab {
             run_by: None,
             run_by_you: false,
             reason_is_new: false,
+            agent_wait_replaced: false,
             table_run_yours: false,
             held_commit: None,
             sqlplus_stop: None,

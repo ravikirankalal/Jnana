@@ -357,7 +357,10 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 // MariaDB retest: terminals said null).
                 // In the user's terminal, one holding only this agent's own
                 // writes is told as its run answers tell it: its to end.
-                let own = !yours && me.is_some() && t.agent_own_txn() == me;
+                // Of this session, not merely of its program: another session
+                // of the same program is not told to commit it.
+                let open = t.session_key().and_then(|key| registry.txn(key)).map(|x| x.id);
+                let own = !yours && me.is_some() && t.agent_own_txn() == me && open.is_some() && super::unsaved::builds_on(client, t.session_key(), cx) == open;
                 let transaction = super::tools::transaction_of(t.session_key(), t.connection(), cx)
                     .map_or_else(
                         || json!({ "open": false }),

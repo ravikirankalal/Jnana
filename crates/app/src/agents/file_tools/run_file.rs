@@ -630,6 +630,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         if all.ran.is_empty() { "not run: the file changed".to_string() } else { "stopped: the file changed".to_string() }
     } else if all.halted.is_some_and(|why| why.starts_with("the tab ")) {
         if all.ran.is_empty() { "not run: session lost".to_string() } else { "stopped: session lost".to_string() }
+    } else if all.halted.is_some() && out["status"] == json!("cancelled") {
+        // A part kept back: never "done".
+        if all.ran.is_empty() { "not run".to_string() } else { "stopped".to_string() }
     } else if all.left.is_some() && out["status"] == json!("cancelled") {
         "stopped".to_string()
     } else if all.left.is_some() && out["status"] == json!("unknown") {

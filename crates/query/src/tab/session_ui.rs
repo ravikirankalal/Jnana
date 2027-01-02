@@ -1090,6 +1090,8 @@ impl QueryTab {
         if kind == RunKind::Table {
             self.pending = Some(kind);
         } else {
+            // Nothing starts: an agent's reason goes with it.
+            self.next_run_reason = None;
             let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
             self.show_problem(&format!("{name} isn’t connected"), Some("Connect it first: click its tab, or Connect in the window.".into()), cx);
         }

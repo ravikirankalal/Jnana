@@ -5219,6 +5219,38 @@ mod query_results {
         assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent.is_none()), "yours");
     }
 
+    /// An agent's run waits for its connection and you press Run: yours takes
+    /// its place, and the agent can be told its run didn't start.
+    #[gpui_kit::test]
+    fn your_press_takes_the_place_of_an_agents_waiting_run(cx: &mut TestAppContext) {
+        let (id, tab, mut vcx) = connecting_tab(cx, "select 1;\nselect 2;\n");
+        // The wait `connecting_tab` made is ended, so the agent's is the one.
+        tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Count".into()));
+            t.run_script(window, cx);
+            t.end_agent_press();
+        });
+        assert!(!tab.read_with(&vcx, |t, _| t.users_run_waits() || t.agent_wait_replaced()));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(2, window, cx));
+        assert!(tab.read_with(&vcx, |t, _| t.users_run_waits() && t.agent_wait_replaced()));
+        vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    }
+
+    /// A reason whose press reached no start marks no later run.
+    #[gpui_kit::test]
+    fn an_agents_unused_reason_marks_no_run(cx: &mut TestAppContext) {
+        let (_, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Count".into()));
+            t.run_statement_number(9, window, cx);
+            t.end_agent_press();
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        assert!(tab.read_with(&vcx, |t, _| t.users_run_waits()), "yours");
+    }
+
     /// The connect fails: the wait is over too, and the panel's connect row
     /// is what the user and the agent read instead.
     #[gpui_kit::test]

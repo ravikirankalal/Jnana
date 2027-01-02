@@ -67,7 +67,7 @@ impl QueryTab {
         match ConnectionRegistry::global(cx).read(cx).status(*id) {
             ConnStatus::Connected => {
                 self.pending = None;
-                self.start(kind, window, cx);
+                self.resume(kind, window, cx);
             }
             ConnStatus::Failed(e) => {
                 self.pending = None;

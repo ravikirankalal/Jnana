@@ -258,7 +258,22 @@ impl QueryTab {
     /// clears it.
     pub fn set_next_run_reason(&mut self, reason: Option<String>) {
         self.reason_is_new = reason.is_some();
+        self.agent_wait_replaced = false;
         self.next_run_reason = reason;
+    }
+
+    /// The agent's press is over: one that reached no start keeps nothing,
+    /// so the next press is never taken for its.
+    pub fn end_agent_press(&mut self) {
+        if std::mem::take(&mut self.reason_is_new) {
+            self.next_run_reason = None;
+        }
+    }
+
+    /// Whether your press took the place of the agent's run while it waited
+    /// for its connection.
+    pub fn agent_wait_replaced(&self) -> bool {
+        self.agent_wait_replaced
     }
 
     /// The number a tab with no name is called by ("Query 6").

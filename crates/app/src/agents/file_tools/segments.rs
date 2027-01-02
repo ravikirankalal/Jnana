@@ -58,7 +58,12 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             }
             // The user's own run waits for its connection here: theirs.
             if file.read(cx).users_run_waits() {
-                return Some("your run waits for its connection in this file tab");
+                return Some("the user's run waits for its connection in this file tab");
+            }
+            // Or goes, or asks them something: pressed between two parts, it
+            // is theirs, and nothing of the agent's is taken for it.
+            if file.read(cx).is_running() || file.read(cx).is_paging(cx) || file.read(cx).confirming().is_some() {
+                return Some("the user's run is going in this file tab");
             }
             // Nor into a transaction of the user's, opened since or not.
             let (first, last) = match &which {
@@ -79,6 +84,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
                     Which::Range(a, b) => f.run_statements(a..=b, window, cx),
                     Which::Answered(n, reasons) => f.run_statement_confirmed(n, reasons, window, cx),
                 }
+                f.end_agent_press();
             });
             None
         })
@@ -109,6 +115,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
     let mut was_busy = false;
     let timed_out = loop {
         sleep(cx, Duration::from_millis(100)).await;
+        // The user pressed Run while it waited: theirs goes, this one never.
+        if cx.update(|cx| file.read(cx).agent_wait_replaced()) {
+            return Ok(FileRun { halted: Some("the user ran something in this tab while it waited for its connection"), ..FileRun::default() });
+        }
         waiting = cx.update(|cx| file.read(cx).is_waiting_for_connection());
         let busy = cx.update(|cx| file.read(cx).is_running());
         was_busy |= busy;

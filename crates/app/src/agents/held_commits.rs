@@ -7,38 +7,71 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Global};
-use jnana_connections::{RegistryEvent, SessionKey, TxnEnding};
+use jnana_connections::{ConnectionRegistry, RegistryEvent, SessionKey, TxnEnding};
+use jnana_db::TxnId;
 use uuid::Uuid;
 
 use crate::agent_steps::AgentSteps;
 
-/// Per session, the lines that wait for its transaction to end: connection,
-/// entry, and what the line says meanwhile.
+/// A line that waits: the transaction it waits for, where it is, and what it
+/// says meanwhile.
+struct Line {
+    txn: TxnId,
+    connection: Uuid,
+    ix: usize,
+    said: &'static str,
+}
+
 #[derive(Default)]
-struct Held(HashMap<SessionKey, Vec<(Uuid, usize, &'static str)>>);
+struct Held(HashMap<SessionKey, Vec<Line>>);
 impl Global for Held {}
 
-/// Line `ix` on `connection` says `said` until `key`'s transaction ends.
+/// Line `ix` on `connection` says `said` until the transaction open on `key`
+/// ends. With none open there is nothing to wait for.
 pub(super) fn waits(key: SessionKey, connection: Uuid, ix: usize, said: &'static str, cx: &mut App) {
-    cx.default_global::<Held>().0.entry(key).or_default().push((connection, ix, said));
+    let Some(txn) = ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id) else { return };
+    cx.default_global::<Held>().0.entry(key).or_default().push(Line { txn, connection, ix, said });
 }
 
 pub(super) fn on_registry(event: &RegistryEvent, cx: &mut App) {
-    let RegistryEvent::TxnEnded(key, ending) = event else { return };
-    let Some(lines) = cx.default_global::<Held>().0.remove(key) else { return };
-    let ended = match ending {
-        TxnEnding::Committed(_) => "committed",
-        TxnEnding::RolledBack { .. } => "rolled back",
-        TxnEnding::Unknown { .. } => "outcome unknown",
-    };
-    let Some(steps) = AgentSteps::try_global(cx) else { return };
-    steps.update(cx, |s, cx| {
-        for (connection, ix, said) in lines {
-            s.update(connection, ix, |e| {
-                if e.outcome.as_deref() == Some(said) {
-                    e.outcome = Some(ended.into());
+    match event {
+        RegistryEvent::TxnEnded(key, ending) => {
+            let Some(lines) = cx.default_global::<Held>().0.remove(key) else { return };
+            let ended = match ending {
+                TxnEnding::Committed(_) => "committed",
+                TxnEnding::RolledBack { .. } => "rolled back",
+                TxnEnding::Unknown { .. } => "outcome unknown",
+            };
+            let Some(steps) = AgentSteps::try_global(cx) else { return };
+            steps.update(cx, |s, cx| {
+                for line in lines.into_iter().filter(|l| l.txn == ending.txn()) {
+                    s.update(line.connection, line.ix, |e| {
+                        if e.outcome.as_deref() == Some(line.said) {
+                            e.outcome = Some(ended.into());
+                        }
+                    }, cx);
                 }
-            }, cx);
+            });
         }
-    });
+        // A session that went takes its lines with it. Looked at after the
+        // events already on their way, so an end still to be told is told.
+        RegistryEvent::TxnChanged(key) => {
+            let key = *key;
+            cx.defer(move |cx| {
+                let open = ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id);
+                if let Some(held) = cx.try_global::<Held>()
+                    && held.0.contains_key(&key)
+                {
+                    let lines = &mut cx.global_mut::<Held>().0;
+                    if let Some(l) = lines.get_mut(&key) {
+                        l.retain(|l| Some(l.txn) == open);
+                        if l.is_empty() {
+                            lines.remove(&key);
+                        }
+                    }
+                }
+            });
+        }
+        _ => {}
+    }
 }

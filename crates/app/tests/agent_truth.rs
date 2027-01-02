@@ -439,6 +439,8 @@ fn list_tabs_says_the_agents_own_transaction_in_the_users_terminal(cx: &mut Test
     });
     answer(&ui, cx, "run", json!({ "sql": "update accounts set status = 'x';", "terminal": terminal.entity_id().as_u64(), "reason": "Freeze", "preview_ms": 0 }));
     users_txn(cx, jnana_db::TxnId::for_test(9));
+    // A write into it: noted as this session's.
+    answer(&ui, cx, "run", json!({ "sql": "update accounts set status = 'y';", "terminal": terminal.entity_id().as_u64(), "reason": "Freeze more", "preview_ms": 0 }));
     let out = answer(&ui, cx, "list_tabs", json!({}));
     let txn = out["terminals"].as_array().and_then(|ts| ts.iter().find(|t| t["session"] == "not yours")).map(|t| t["transaction"].clone()).unwrap_or_default();
     assert_eq!((txn["opened_by"].as_str(), txn["next"].as_str()), (Some("agent"), Some("COMMIT")), "{out}");
