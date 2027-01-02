@@ -65,7 +65,7 @@ fn a_tab_is_told_of_its_own_lost_session_once(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx);
     let mine = ui.front(cx);
-    ui.press(cx, "ctrl-t");
+    ui.press(cx, "secondary-t");
     let front = ui.front(cx);
     assert_ne!(front.entity_id(), mine.entity_id());
     let holder = mine.entity_id();
@@ -148,8 +148,9 @@ fn a_retry_leaves_another_tabs_lost_session_alone(cx: &mut TestAppContext) {
     let id = simulated(&ui, cx);
     let table = ui.front(cx);
     ui.act(cx, |_, cx| table.update(cx, |t, _| t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| Some(jnana_db::Gated::Ran(Vec::new()))))));
-    ui.press(cx, "ctrl-t");
+    ui.press(cx, "secondary-t");
     let other = ui.front(cx).entity_id();
+    assert_ne!(other, table.entity_id(), "a tab of its own");
     let theirs = cx.update(|cx| {
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.open_session_for_test(id, 1, None, cx);
