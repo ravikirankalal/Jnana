@@ -75,19 +75,23 @@ fn file_run_after_a_rollback(cx: &mut TestAppContext, text: &str, cause: jnana_d
         cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
         cx.run_until_parked();
     };
+    // The agent's own run comes first: a transaction open before it had run
+    // anything here would be the user's.
+    let mine = answer(&ui, cx, "run_file", run.clone());
+    assert_eq!(sent.borrow().len(), 1, "{mine}");
     push(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, true)]);
     let first = answer(&ui, cx, "run_file", run.clone());
-    assert_eq!(sent.borrow().len(), 1, "{first}");
+    assert_eq!(sent.borrow().len(), 2, "{first}");
     let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause, statements: 1, rows_changed: 1 };
     push(cx, vec![ended, published(2, false)]);
     let out = answer(&ui, cx, "run_file", run.clone());
     if !lost {
-        assert_eq!(sent.borrow().len(), 2, "its own answer said it: {out}");
+        assert_eq!(sent.borrow().len(), 3, "its own answer said it: {out}");
     } else {
         assert_eq!((out["code"].as_str(), out["status"].as_str()), (Some("transaction_lost"), Some("not_run")), "{out}");
-        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert_eq!(sent.borrow().len(), 2, "{:?}", sent.borrow());
         let again = answer(&ui, cx, "run_file", run);
-        assert_eq!(sent.borrow().len(), 2, "told once: {again}");
+        assert_eq!(sent.borrow().len(), 3, "told once: {again}");
     }
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
 }
