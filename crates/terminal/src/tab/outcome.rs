@@ -82,6 +82,11 @@ impl TerminalTab {
             self.collab.unknown_block = running.unknown.then_some(id);
         }
         self.end_block(id, mark, cx);
+        // An agent's statement that ended the user's transaction unasked or
+        // unseen: said at once.
+        if let Some(ended) = self.session().and_then(|s| s.take_agent_ended()) {
+            self.tell_agent_ended(ended, cx);
+        }
         // Canvas P12–P14: your one-write transaction's end joins its block.
         let by_bar = self.end_by_bar.take();
         if mark == Mark::Ok {

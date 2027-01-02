@@ -53,6 +53,11 @@ impl TerminalTab {
         {
             self.txn_block = self.blocks.last().map(|b| b.id);
         }
+        // While the user and an agent are both in it: who ended what of whom
+        // is said from this once it is gone.
+        if self.txn(cx).is_some() {
+            self.shared_seen = self.shared_parts(cx);
+        }
         self.after_registry(cx);
     }
 
@@ -101,6 +106,10 @@ impl TerminalTab {
             let end = block::TxnEnd { committed, at: chrono::Local::now().format("%H:%M").to_string(), by };
             for b in &mut self.blocks[span] {
                 b.txn_end = Some(end.clone());
+            }
+            match auto {
+                false => self.say_shared_end(committed, cx),
+                true => self.shared_seen = None,
             }
             self.save(cx);
             // Rolled back without the user (auto rollback, a lost session,

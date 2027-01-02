@@ -25,14 +25,16 @@ pub struct DoorAsk {
     pub seen: Option<Seen>,
     /// The statement of the input that needs the word.
     pub statement: String,
+    /// The input's other statements, which the word covers too.
+    pub others: Vec<String>,
     /// The agent is always allowed to write, from before that covered
     /// commits: the card says that it would now.
     pub widens: bool,
 }
 
 impl DoorAsk {
-    fn of(asked: Asked, statement: &str) -> Self {
-        Self { door: asked.door, parts: asked.parts, seen: Some(asked.seen), statement: statement.trim().to_string(), widens: false }
+    fn of(asked: Asked, statement: &str, others: Vec<String>) -> Self {
+        Self { door: asked.door, parts: asked.parts, seen: Some(asked.seen), statement: statement.to_string(), others, widens: false }
     }
 }
 
@@ -150,8 +152,12 @@ impl TerminalTab {
             session: session.map(Into::into),
             ..Default::default()
         }));
-        jnana_db::sql::split_statements_in(sql, self.engine, user.server_settings()).into_iter().find_map(|statement| match user.judge(&statement, &who) {
-            Verdict::NeedsWord(asked) => Some(DoorAsk::of(*asked, &statement)),
+        let statements = jnana_db::sql::split_statements_in(sql, self.engine, user.server_settings());
+        statements.iter().enumerate().find_map(|(at, statement)| match user.judge(statement, &who) {
+            Verdict::NeedsWord(asked) => {
+                let others = statements.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, s)| s.clone()).collect();
+                Some(DoorAsk::of(*asked, statement, others))
+            }
             Verdict::Runs(_) | Verdict::NotSent => None,
         })
     }
@@ -181,7 +187,8 @@ impl TerminalTab {
             return true;
         }
         let guest = self.agent.is_none().then(|| card.agent.clone());
-        let now = self.door(&card.ask.statement, card.session.as_deref(), guest.as_deref());
+        // Judged as its one statement; the input's others stay with it.
+        let now = self.door(&card.ask.statement, card.session.as_deref(), guest.as_deref()).map(|now| DoorAsk { others: card.ask.others.clone(), ..now });
         let Some(now) = now else { return false };
         if let Some(card) = self.collab.approval.as_mut().and_then(|a| a.door.as_mut())
             && card.ask.seen != now.seen
@@ -196,7 +203,7 @@ impl TerminalTab {
     /// Whether the transaction moved since the card was drawn: the press
     /// then counts for nothing.
     pub(super) fn door_moved(&mut self, cx: &mut Context<Self>) -> bool {
-        let shown = |tab: &Self| tab.collab.approval.as_ref().and_then(|a| a.door.as_ref()).map(|d| d.ask.seen);
+        let shown = |tab: &Self| tab.collab.approval.as_ref().and_then(|a| a.door.as_ref()).map(|d| d.ask.seen.clone());
         let before = shown(self);
         before.is_some() && (!self.door_stands(cx) || shown(self) != before)
     }
@@ -204,7 +211,7 @@ impl TerminalTab {
     /// What the transaction was shown as when the user pressed Allow on a
     /// door card.
     pub fn answered_seen(&self) -> Option<Seen> {
-        self.collab.answered_seen
+        self.collab.answered_seen.clone()
     }
 
     pub(super) fn door_card(&self, card: &DoorCard, connection: &str, reason: &str, cx: &Context<Self>) -> AnyElement {

@@ -611,7 +611,7 @@ async fn ask_the_door(
         return Ok(Some(Approval::AlwaysAllowed { how, kind: jnana_db::AllowKind::Writes, since }));
     }
     ask.widens = since.is_some() && !covers;
-    let seen = ask.seen;
+    let seen = ask.seen.clone();
     let agent = cx.update(|cx| super::name_of_agent(client, tab, cx));
     if let Some(program) = guest.as_deref() {
         cx.update(|cx| {

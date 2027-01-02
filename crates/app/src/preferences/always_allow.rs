@@ -31,7 +31,7 @@ pub const REMOVE_TIP: &str = "Disconnects it and drops its Always allow. It asks
 
 /// Always allow writes' ⓘ.
 pub const WRITES_INFO: &str =
-    "INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, code blocks, and committing them, on every connection. A read-only connection still refuses them.";
+    "INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, code blocks, and committing them, on every connection. A read-only connection still refuses them. This switch doesn’t cover committing your changes: that is asked once more.";
 
 /// The table's column widths: the agent takes the rest.
 const STATUS_W: f32 = 6.5;

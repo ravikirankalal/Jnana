@@ -517,6 +517,7 @@ fn door_ask(door: jnana_db::Door, statement: &str) -> crate::DoorAsk {
         }],
         seen: None,
         statement: statement.into(),
+        others: Vec::new(),
         widens: false,
     }
 }
@@ -560,6 +561,66 @@ fn t31_t33_a_door_card_asks_and_a_rollback_s_keys_deny(cx: &mut TestAppContext) 
     .expect("the test window is open");
     cx.run_until_parked();
     assert_eq!(tab.read_with(cx, |t, _| t.approval_answer()), Some(ApprovalAnswer::Run));
+}
+
+/// What `by` holds of `n` counted changes.
+fn stake(by: jnana_db::Party, n: usize) -> jnana_db::Stake {
+    let write = jnana_db::Counted { sql: "update orders set status = 'x'".into(), by: Some(by.clone()), released: false, rows: 1 };
+    jnana_db::Stake { by, writes: vec![write; n], uncounted: false, locked: false, setting: false }
+}
+
+fn ravibot() -> jnana_db::Party {
+    jnana_db::Party::Agent(jnana_db::AgentParty { key: "k".into(), name: "RaviBot".into() })
+}
+
+/// T96: the bar stands while the user and an agent are both in the
+/// transaction, with whose each change is; what can't be counted is said.
+#[gpui_kit::test]
+fn t96_the_bar_counts_each_s_changes_apart(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let mut unsure = vec![stake(jnana_db::Party::You, 2), stake(ravibot(), 1)];
+    unsure[0].uncounted = true;
+    for (parts, said) in [
+        (vec![stake(jnana_db::Party::You, 2), stake(ravibot(), 1)], vec!["3 changes not committed on", "2 yours, 1 RaviBot’s", "Commit saves them all, Roll back undoes them all."]),
+        (vec![stake(jnana_db::Party::You, 2)], vec!["2 changes not committed on", "both yours", "Commit saves them, Roll back undoes them."]),
+        (unsure, vec!["Not committed on", "2 changes of yours, 1 of RaviBot’s", "Whether it holds more isn’t known."]),
+    ] {
+        cx.update(|cx| tab.update(cx, |t, cx| {
+            t.simulate_shared_txn(Some(parts));
+            cx.notify();
+        }));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let bar = window.find("terminal").label().map(str::to_string).unwrap_or_default();
+            assert!(said.iter().all(|s| bar.contains(s)), "{bar}");
+        })
+        .expect("the window is open");
+    }
+}
+
+/// T70 and T72: an agent's statement that ended the user's transaction is
+/// said at once, with their statements to run again.
+#[gpui_kit::test]
+fn t70_t72_an_end_unasked_is_said_with_what_to_run_again(cx: &mut TestAppContext) {
+    let (_window, tab) = open_tab(cx);
+    for (how, said) in [
+        (jnana_db::EndedHow::RolledBack, "rolled back the whole transaction in RaviBot’s UPDATE: your 2 changes are lost."),
+        (jnana_db::EndedHow::Program, "Jnana can’t tell whether they were saved or lost."),
+    ] {
+        let ended = jnana_db::AgentEnded {
+            agent: "RaviBot".into(),
+            statement: "update orders set status = 'y'".into(),
+            how,
+            yours: vec!["delete from refunds where id = 3".into(), "update t set a = 1;".into()],
+        };
+        tab.update(cx, |t, cx| t.tell_agent_ended(ended, cx));
+        tab.read_with(cx, |t, _| {
+            let lines: Vec<&str> = t.collab.answers.iter().map(|(_, line)| line.text.as_str()).collect();
+            assert!(lines.iter().any(|l| l.contains(said)), "{lines:?}");
+            assert!(lines.iter().any(|l| *l == "To run again:\ndelete from refunds where id = 3;\nupdate t set a = 1;"), "{lines:?}");
+        });
+    }
 }
 
 /// A card that comes while the user types leaves their focus and words where

@@ -19,7 +19,8 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, IconName, h_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _, h_flex};
 use std::collections::HashMap;
 
 use gpui_kit::{
@@ -613,6 +614,19 @@ impl Workspace {
                 // The agent's writes; the terminal has no switch of yours.
                 if let Some(agent) = agent {
                     crate::agents::allow::set_agent_kind(agent, Some(connection), *kind, *on, cx)
+                }
+            }
+            // #282: an agent ended a transaction the user was in. Said in
+            // Activity; unasked or unseen, in front of the user too, until
+            // they dismiss it.
+            TerminalEvent::SharedEnd { line, in_front } => {
+                let connection = tab.read(cx).connection();
+                let entry = crate::agent_steps::Entry { by: jnana_terminal::RunBy::Agent, title: line.clone(), ..Default::default() };
+                crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| {
+                    s.push(connection, entry, cx);
+                });
+                if *in_front {
+                    window.push_notification(Notification::warning(line.clone()).autohide(false), cx);
                 }
             }
             TerminalEvent::OpenAgentPrefs => crate::preferences::open_agent_preferences(window, cx),

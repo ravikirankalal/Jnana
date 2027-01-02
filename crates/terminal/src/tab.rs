@@ -66,6 +66,7 @@ pub use offline::{AgentReconnect, CancelOpen, Offline, StatusTone};
 mod suggest_ui;
 mod suggest_view;
 mod settings_ui;
+mod shared_txn;
 mod show_as;
 mod view;
 mod words;
@@ -152,6 +153,9 @@ pub enum TerminalEvent {
     /// The strip's Stop code run (17c, decision 22): the app stops run
     /// `run` ("c4"), which calls [`TerminalTab::end_code_run`] here.
     StopCodeRun { run: String },
+    /// An agent ended a transaction the user was in (#282): `line` goes to
+    /// Activity; `in_front`: unasked or unseen, so the user is told at once.
+    SharedEnd { line: String, in_front: bool },
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -590,6 +594,12 @@ pub struct TerminalTab {
     /// (a simulated run has no session to ask).
     #[cfg(any(test, feature = "test-support"))]
     simulated_txn_open: bool,
+    /// Headless tests: see [`Self::simulate_shared_txn`].
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_parts: Option<Vec<jnana_db::Stake>>,
+    /// What the open transaction held while the user and an agent were both
+    /// in it: who ended what of whom is said from it (`shared_txn`).
+    shared_seen: Option<Vec<jnana_db::Stake>>,
     /// Headless tests: see [`Self::simulate_stop_refusal`].
     #[cfg(any(test, feature = "test-support"))]
     simulated_stop_refusal: Option<String>,
@@ -814,6 +824,9 @@ impl TerminalTab {
             forced_key: None,
             #[cfg(any(test, feature = "test-support"))]
             simulated_txn_open: false,
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_parts: None,
+            shared_seen: None,
             #[cfg(any(test, feature = "test-support"))]
             simulated_stop_refusal: None,
             #[cfg(any(test, feature = "test-support"))]

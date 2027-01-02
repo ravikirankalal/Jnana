@@ -817,7 +817,8 @@ impl TerminalTab {
             n.session.clone().or_else(|| {
                 let step = n.step.filter(|_| n.by == RunBy::Agent)?;
                 let same = self.blocks.iter().rev().filter(|b| b.agent.as_ref().is_some_and(|a| a.step == Some(step)));
-                same.filter_map(|b| self.collab.sessions.get(&b.id)).next().cloned()
+                // Who, never the word: one given for another statement.
+                same.filter_map(|b| self.collab.sessions.get(&b.id)).next().map(|seen| AgentSeen { token: seen.token.clone(), word: None })
             })
         });
         if let Some(seen) = seen {

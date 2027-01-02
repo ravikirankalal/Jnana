@@ -743,7 +743,8 @@ impl TerminalTab {
             },
         };
         let Some(a) = self.collab.approval.take() else { return };
-        self.collab.answered_seen = a.door.as_ref().filter(|_| run).and_then(|d| d.ask.seen);
+        // The word is for the whole input: its own writes don't spend it.
+        self.collab.answered_seen = a.door.as_ref().filter(|_| run).and_then(|d| d.ask.seen.clone().map(|seen| seen.for_input(&d.ask.others)));
         let answered = if run { jnana_connections::acts::Did::Allowed } else { jnana_connections::acts::Did::Denied };
         jnana_connections::acts::by_user(cx.entity_id(), answered, cx);
         self.collab.approved_code_run = a.code_run.clone().filter(|_| run).map(|r| (a.step, r));

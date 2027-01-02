@@ -963,9 +963,12 @@ impl TerminalTab {
         // its wait_transaction). Otherwise no bar, Confirm commits on or
         // off, failed too: the prompt's margin says what it holds and you
         // type COMMIT; or ROLLBACK;.
+        // Board `shared-transaction`: also while the user and an agent are
+        // both in it.
+        let shared = self.shared_parts(cx);
         let waiting_agent = held.is_some() || self.commit_waiter.is_some();
         let failed = self.txn_shown(cx) == TxnShown::Failed;
-        let shown = commit_bar(waiting_agent, failed, self.txn(cx).is_some() || self.simulated_txn())?;
+        let shown = commit_bar(waiting_agent || shared.is_some(), failed, self.txn(cx).is_some() || self.simulated_txn())?;
         if shown == CommitBar::Failed {
             let txn = self.txn(cx);
             // QA pass 4 N5: "its UPDATE of 3 rows" only when a write is
@@ -992,6 +995,11 @@ impl TerminalTab {
         // covered by its Always allow writes.
         // Phase 19: a standing summary. You keep running reads and writes
         // in it; one Commit commits them all.
+        if let Some(parts) = shared.filter(|_| held.is_none()) {
+            let on = if production { format!(" on {name} (Production)") } else { format!(" on {name}") };
+            let (title, note) = super::shared_txn::bar_words(&parts, &on);
+            return Some((under, card(title, note, false)));
+        }
         let where_ = if production { format!(" in {name} (Production)") } else { format!(" in {name}") };
         let title = format!("{}{where_}", prompt::open_txn_text(txn.writes, txn.uncounted, txn.rows));
         let note = if held.is_some() {
@@ -1009,7 +1017,7 @@ impl TerminalTab {
         let held = self.held_write_title(cx).is_some() && self.agent_display_name().is_some();
         self.confirm.is_none()
             && commit_bar(
-                held || self.commit_waiter.is_some(),
+                held || self.commit_waiter.is_some() || self.shared_parts(cx).is_some(),
                 self.txn_shown(cx) == TxnShown::Failed,
                 self.txn(cx).is_some() || self.simulated_txn(),
             )
