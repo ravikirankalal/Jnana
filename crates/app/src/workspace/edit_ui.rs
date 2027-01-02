@@ -30,6 +30,7 @@ use jnana_ui::AppIcon;
 use jnana_ui::system::ActionCard;
 use uuid::Uuid;
 
+use super::bar_order::BarTab;
 use super::tab_chrome::page_tab_menu;
 use super::{Workspace, tab_close};
 
@@ -254,7 +255,19 @@ impl Workspace {
     }
 
     /// Closes `tabs` in turn; "Keep editing" stops at that one.
-    pub(super) fn close_edit_tabs(&mut self, mut tabs: Vec<Entity<EditSchemaTab>>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_edit_tabs(&mut self, tabs: Vec<Entity<EditSchemaTab>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_edit_tabs_back_to(tabs, None, window, cx);
+    }
+
+    /// [`Self::close_edit_tabs`], then `back` in front once all are through
+    /// (a question brings its own tab forward).
+    pub(super) fn close_edit_tabs_back_to(
+        &mut self,
+        mut tabs: Vec<Entity<EditSchemaTab>>,
+        back: Option<BarTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         while !tabs.is_empty() {
             let tab = tabs.remove(0);
             if !self.edits.iter().any(|(_, t)| *t == tab) {
@@ -274,22 +287,25 @@ impl Workspace {
             let this = cx.entity().downgrade();
             let width = rems(28.).to_pixels(window.rem_size());
             window.open_dialog(cx, move |dialog, _, _| {
-                let (this, tab, rest) = (this.clone(), tab.clone(), tabs.clone());
+                let (this, tab, rest, back) = (this.clone(), tab.clone(), tabs.clone(), back.clone());
                 let card = ActionCard::dialog("edit-discard", question.clone())
                     .quiet("Keep editing")
                     .on_quiet(|_, window, cx| window.close_dialog(cx))
                     .primary("Discard")
                     .on_primary(move |_, window, cx| {
                         window.close_dialog(cx);
-                        let (tab, rest) = (tab.clone(), rest.clone());
+                        let (tab, rest, back) = (tab.clone(), rest.clone(), back.clone());
                         _ = this.update(cx, |this, cx| {
                             this.close_edit(&tab, window, cx);
-                            this.close_edit_tabs(rest, window, cx);
+                            this.close_edit_tabs_back_to(rest, back, window, cx);
                         });
                     });
                 dialog.w(width).p_0().close_button(false).bg(transparent_black()).border_0().shadow_none().child(card)
             });
             return;
+        }
+        if let Some(back) = back {
+            self.bring_tab_forward(&back, window, cx);
         }
     }
 

@@ -37,6 +37,7 @@ use status_bar::EngineFit;
 use tab_chrome::tab_close;
 pub(crate) use tab_chrome::query_tab_mark;
 mod bar_order;
+mod close_others;
 mod conn_line;
 mod connection;
 mod deciding;
@@ -329,6 +330,9 @@ pub struct Workspace {
     panels: panels_follow::Following<EntityId>,
     /// While set, tabs brought forward move no panel.
     panels_held: bool,
+    /// While set, what comes forward goes back behind before it is seen (an
+    /// agent's tab under the user's typing): nothing follows it.
+    view_held: bool,
     /// Each connection's panels as it was left, open or remembered, and the
     /// connection whose panels show now.
     panel_states: HashMap<Uuid, crate::restore::SavedPanels>,
@@ -869,6 +873,7 @@ impl Workspace {
             agent_chosen: Default::default(),
             panels: Default::default(),
             panels_held: false,
+            view_held: false,
             panel_states: HashMap::new(),
             panels_of: None,
             fresh_panels: HashSet::new(),
@@ -1371,6 +1376,11 @@ impl Workspace {
     /// front: a table tab's own table, else (a regular tab) the table of the
     /// last table tab used on the connection.
     fn sync_table_context(&mut self, cx: &mut Context<Self>) {
+        // A tab that only passes through the front is not what the panel is
+        // about, nor another tab to a chosen table (`holding_view`).
+        if self.view_held {
+            return;
+        }
         self.end_choice_on_another_tab(cx);
         // A schema or Edit schema tab in front is about its table, as a table
         // tab is.
@@ -1948,11 +1958,7 @@ impl Workspace {
                     cx.write_to_clipboard(ClipboardItem::new_string(sql));
                 }
             }
-            ShellCommand::CloseOtherTabs => {
-                if let Some(tab) = self.active_tab().cloned() {
-                    self.close_other_tabs(&tab, window, cx);
-                }
-            }
+            ShellCommand::CloseOtherTabs => self.close_other_tabs(window, cx),
             ShellCommand::PrevConnectionTab => self.step_connection_tab(false, window, cx),
             ShellCommand::NextConnectionTab => self.step_connection_tab(true, window, cx),
             ShellCommand::PrevQueryTab => self.step_query_tab(false, window, cx),
@@ -2267,145 +2273,6 @@ impl Workspace {
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(to, cx));
         self.sync_open_tables(cx);
         self.focus_front(window, cx);
-        cx.notify();
-    }
-
-    /// Closes the connection's other tabs. Sessions only they hold, with a
-    /// transaction open, are asked about first (once each, in id order);
-    /// the kept tab's session is never asked about.
-    fn close_other_tabs(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        // Another tab's grid edits not committed: it asks first, one by one.
-        let edited = self
-            .conns
-            .locate(tab)
-            .and_then(|(connection, _)| self.conns.get(connection))
-            .and_then(|c| c.strip().into_iter().find(|q| q != tab && q.read(cx).has_unapplied_edits(cx)));
-        if let Some(other) = edited {
-            self.conns.show_query(&other);
-            self.focus_front(window, cx);
-            let this = cx.entity().downgrade();
-            let kept = tab.clone();
-            other.update(cx, |t, cx| {
-                t.ask_before_closing(move |window, cx| _ = this.update(cx, |this, cx| this.close_other_tabs(&kept, window, cx)), window, cx)
-            });
-            return;
-        }
-        let keys = self.sessions_left_by_others(tab, cx);
-        if !keys.is_empty() {
-            let this = cx.entity().downgrade();
-            let tab = tab.clone();
-            jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
-                _ = this.update(cx, |this, cx| this.close_other_tabs_now(&tab, window, cx));
-            });
-            return;
-        }
-        self.close_other_tabs_now(tab, window, cx);
-    }
-
-    /// The query connections with an open transaction that "Close others"
-    /// would end: those the other tabs hold, pinned by that transaction.
-    fn sessions_left_by_others(&self, tab: &Entity<QueryTab>, cx: &App) -> Vec<SessionKey> {
-        let Some((connection, _)) = self.conns.locate(tab) else { return Vec::new() };
-        let Some(conn) = self.conns.get(connection) else { return Vec::new() };
-        let mut keys: Vec<SessionKey> = conn
-            .queries
-            .iter()
-            .filter(|q| q.entity_id() != tab.entity_id())
-            .filter_map(|q| files::leaving_ends_transaction(q, cx))
-            .collect();
-        keys.sort();
-        keys.dedup();
-        keys
-    }
-
-    fn close_other_tabs_now(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        // Each other tab with unsaved text asks first (Save, Don't save,
-        // Cancel), as closing it alone does; before them, each whose save
-        // fails, one at a time.
-        let mut others = self.conns.locate(tab).and_then(|(connection, _)| self.conns.get(connection)).map(|c| c.strip()).unwrap_or_default();
-        others.retain(|q| q != tab);
-        for other in others {
-            let Some(reason) = other.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
-            self.conns.show_query(&other);
-            self.focus_front(window, cx);
-            cx.notify();
-            let (kept, close) = (tab.clone(), other.clone());
-            self.ask_over_failed_save(&other, &reason, window, cx, move |this, window, cx| {
-                this.close_query_tab(&close, window, cx);
-                this.close_other_tabs_now(&kept, window, cx);
-            });
-            return;
-        }
-        let unsaved: Vec<Entity<QueryTab>> = self
-            .conns
-            .locate(tab)
-            .and_then(|(connection, _)| self.conns.get(connection))
-            .map(|c| c.strip())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|q| q != tab && scripts::needs_close_prompt(q, cx))
-            .collect();
-        self.close_others_after_unsaved(tab.clone(), unsaved, window, cx);
-    }
-
-    fn close_others_after_unsaved(&mut self, tab: Entity<QueryTab>, mut unsaved: Vec<Entity<QueryTab>>, window: &mut Window, cx: &mut Context<Self>) {
-        // A tab saved or closed meanwhile no longer asks.
-        unsaved.retain(|q| self.conns.locate(q).is_some() && scripts::needs_close_prompt(q, cx));
-        if unsaved.is_empty() {
-            self.remove_other_tabs(&tab, window, cx);
-            return;
-        }
-        let next = unsaved.remove(0);
-        self.conns.show_query(&next);
-        self.focus_front(window, cx);
-        cx.notify();
-        self.unsaved_prompt(
-            next,
-            window,
-            cx,
-            Box::new(move |this, go_on, window, cx| {
-                if go_on {
-                    this.close_others_after_unsaved(tab, unsaved, window, cx);
-                }
-            }),
-        );
-    }
-
-    fn remove_other_tabs(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        // The kept tab comes back in front first (a prompt showed others).
-        self.conns.show_query(tab);
-        // ⌘⇧T can bring each back, as a single close can.
-        let others: Vec<Entity<QueryTab>> = self
-            .conns
-            .locate(tab)
-            .and_then(|(connection, _)| self.conns.get(connection))
-            .map(|c| c.queries.iter().filter(|q| *q != tab).cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
-        for q in &others {
-            self.note_closed(q, cx);
-        }
-        // Schema tabs are other tabs too.
-        let schemas = self.conns.locate(tab).map(|(connection, _)| self.schemas_of(connection)).unwrap_or_default();
-        for schema in &schemas {
-            self.note_closed_schema(schema, cx);
-        }
-        let edits = self.conns.locate(tab).map(|(connection, _)| self.edits_of(connection)).unwrap_or_default();
-        let removed = self.conns.remove_others(tab);
-        if removed.is_empty() && schemas.is_empty() && edits.is_empty() {
-            return;
-        }
-        for schema in &schemas {
-            log::info!("tab closed: schema tab \u{201C}{}\u{201D} (Close other tabs)", schema.read(cx).title());
-            self.forget_schema(schema.entity_id());
-        }
-        for q in &removed {
-            log::info!("tab closed: query tab \u{201C}{}\u{201D} (Close other tabs)", q.read(cx).title());
-        }
-        self.drop_queries(&removed, cx);
-        self.sync_open_tables(cx);
-        self.focus_front(window, cx);
-        // Last: one with a draft asks, and one being applied stays.
-        self.close_edit_tabs(edits, window, cx);
         cx.notify();
     }
 

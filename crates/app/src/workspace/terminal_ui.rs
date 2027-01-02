@@ -32,7 +32,7 @@ use jnana_ui::AppIcon;
 use jnana_ui::actions::{CloseTab, RenameTab};
 use uuid::Uuid;
 
-use super::tab_chrome::close_right_item;
+use super::tab_chrome::{close_others_item, close_right_item};
 use super::{Workspace, tab_close};
 
 /// "Terminal" for the first on a connection (number 1), then "Terminal 2",
@@ -61,18 +61,27 @@ fn bar_title(tab: &Entity<TerminalTab>, number: usize, cx: &gpui_kit::App) -> Sh
     }
 }
 
-/// The menu of the terminal tab in front (its chevron): Rename…, Close tabs
-/// to the right, Close tab.
+/// The session whose open change closing terminal `tab` would end, which is
+/// asked about first.
+pub(super) fn terminal_close_asks(tab: &Entity<TerminalTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
+    let t = tab.read(cx);
+    t.session_key().filter(|key| t.txn(cx).is_some() && !jnana_query::txn::is_let_go(*key, cx))
+}
+
+/// The menu of the terminal tab in front (its chevron): Rename…, Close other
+/// tabs, Close tabs to the right, Close tab.
 fn terminal_tab_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, tab: &WeakEntity<TerminalTab>, cx: &App) -> PopupMenu {
     let (rename, close) = (workspace.clone(), workspace.clone());
     let (renamed, closed) = (tab.clone(), tab.clone());
     let right = tab.upgrade().map(|t| close_right_item(workspace, t.entity_id(), cx));
+    let others = close_others_item(workspace, cx);
     menu.item(PopupMenuItem::new("Rename…").action(Box::new(RenameTab)).on_click(move |_, window, cx| {
         if let Some(tab) = renamed.upgrade() {
             _ = rename.update(cx, |ws, cx| ws.rename_terminal(tab, window, cx));
         }
     }))
     .separator()
+    .item(others)
     .when_some(right, |menu, right| menu.item(right))
     .item(PopupMenuItem::new("Close tab").action(Box::new(CloseTab)).on_click(move |_, window, cx| {
         if let Some(tab) = closed.upgrade() {
@@ -376,8 +385,7 @@ impl Workspace {
     /// Closes terminal `tab`; with a transaction open on its connection it
     /// asks first (Commit, Roll back or Cancel), as a query tab does.
     pub fn request_close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
-        let key = tab.read(cx).session_key().filter(|key| tab.read(cx).txn(cx).is_some() && !jnana_query::txn::is_let_go(*key, cx));
-        if let Some(key) = key {
+        if let Some(key) = terminal_close_asks(tab, cx) {
             let this = cx.entity().downgrade();
             let tab = tab.clone();
             jnana_query::txn::guard(key, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {

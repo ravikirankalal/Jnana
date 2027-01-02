@@ -271,6 +271,32 @@ fn a_pending_commit_ends_when_the_session_rolls_it_back_by_itself(cx: &mut TestA
     ui.look(cx, |window, _| assert!(!shown(window, "commit-strip")));
 }
 
+/// "Close other tabs" from a schema tab asks about the change open in a
+/// query tab behind it, as closing that tab would; Cancel closes nothing.
+#[gpui_kit::test]
+fn close_other_tabs_asks_about_an_open_change_first(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
+    ui.act(cx, |window, cx| {
+        let intent = jnana_ui::intent::Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() };
+        ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx));
+    });
+    let before = ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids());
+    let schema = *before.last().expect("the schema tab");
+    let close_others = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::CloseOtherTabs, window, cx)));
+    };
+    close_others(&ui, cx);
+    ui.click(cx, "tx-guard-cancel");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids()), before, "nothing closed");
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(SessionKey::first(id)).is_some()));
+
+    close_others(&ui, cx);
+    ui.click(cx, "tx-guard-rollback");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids()), vec![schema], "the schema tab alone");
+}
+
 #[gpui_kit::test]
 fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext) {
     let ui = boot(cx);

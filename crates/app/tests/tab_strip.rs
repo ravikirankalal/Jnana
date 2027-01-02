@@ -433,6 +433,45 @@ fn close_tabs_to_the_right_from_each_kind_of_tab(cx: &mut TestAppContext) {
     }
 }
 
+/// The tab in front stays, a terminal or a schema tab as much as a query
+/// tab, and every other kind closes, the query tab behind it too.
+#[gpui_kit::test]
+fn close_other_tabs_keeps_the_tab_in_front_whatever_its_kind(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let handle = |ui: &Ui, cx: &mut TestAppContext, intent: Intent| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx)));
+    };
+    let command = |ui: &Ui, cx: &mut TestAppContext, command: jnana::ShellCommand| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(command, window, cx)));
+        settle(ui, cx);
+    };
+    let bar = |ui: &Ui, cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids());
+
+    // Query, schema, terminal, table; back to the terminal.
+    handle(&ui, cx, Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() });
+    ui.press(cx, "ctrl-`");
+    ui.open_table(cx, "public", "customers");
+    ui.settle_connection(cx);
+    let before = bar(&ui, cx);
+    assert_eq!(before.len(), 4, "{before:?}");
+    command(&ui, cx, jnana::ShellCommand::PrevQueryTab);
+    command(&ui, cx, jnana::ShellCommand::CloseOtherTabs);
+    assert_eq!(bar(&ui, cx), vec![before[2]], "the terminal alone");
+
+    // From a schema tab, through its own menu.
+    ui.press(cx, "secondary-t");
+    handle(&ui, cx, Intent::OpenSchema { connection: id, schema: "public".into(), name: "items".into() });
+    settle(&ui, cx);
+    let before = bar(&ui, cx);
+    let schema = *before.last().expect("the schema tab");
+    ui.click(cx, gpui_kit::ElementId::from(("tab-menu", schema.as_u64())));
+    ui.click_label(cx, "Close other tabs");
+    settle(&ui, cx);
+    assert_eq!(bar(&ui, cx), vec![schema], "the schema tab alone");
+}
+
 /// Under the pointer, the ✕ of a tab behind covers no title and no state
 /// mark, whatever the tab's kind, and the tab is as wide as before.
 #[gpui_kit::test]

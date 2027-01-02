@@ -271,18 +271,6 @@ impl<Q: PartialEq> ConnTabs<Q> {
         self.add_query(to, moved)
     }
 
-    /// Removes every query tab of `query`'s connection but `query`, and
-    /// returns them.
-    pub fn remove_others(&mut self, query: &Q) -> Vec<Q> {
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.contains(query)) else { return Vec::new() };
-        let all = std::mem::take(&mut tab.queries);
-        let (keep, removed): (Vec<Q>, Vec<Q>) = all.into_iter().partition(|q| q == query);
-        tab.queries = keep;
-        tab.front = tab.index_of(query).unwrap_or(0);
-        tab.other_front = None;
-        removed
-    }
-
     /// Phase 15c: the merged-away connection `from`'s tabs join `to`, in
     /// order, after `to`'s own. When `to` has no tab, `from`'s tab takes its
     /// id in place (same position, same front tab). When `from` was in
@@ -507,19 +495,6 @@ mod tests {
         assert!(!tabs.move_query(&1, id[1]));
         assert!(!tabs.move_query(&2, Uuid::new_v4()));
         assert!(!tabs.show_query(&9));
-    }
-
-    #[test]
-    fn closing_other_tabs_keeps_only_the_one() {
-        let id = ids(1)[0];
-        let mut tabs = ConnTabs::default();
-        tabs.open(id);
-        for q in 1..=4 {
-            tabs.add_query(id, q);
-        }
-        assert_eq!(tabs.remove_others(&3), vec![1, 2, 4]);
-        assert_eq!(tabs.front_query(), Some(&3));
-        assert!(tabs.remove_others(&9).is_empty());
     }
 
     #[test]

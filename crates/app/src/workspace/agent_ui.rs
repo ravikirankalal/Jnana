@@ -197,7 +197,9 @@ impl Workspace {
         let focused = window.focused(cx);
         // Typing on the first page: it stays.
         let page = self.start_page.clone();
+        let seen = std::mem::replace(&mut self.view_held, true);
         let out = self.holding_panels(|this| open(this, window, cx));
+        self.view_held = seen;
         self.start_page = page;
         if let Some(connection) = connection {
             self.conns.activate(connection);
@@ -212,6 +214,8 @@ impl Workspace {
             }
             self.point_at(connection, cx);
         }
+        // Once, for the tab that stayed in front.
+        self.sync_table_context(cx);
         // Set before the next frame: the field never saw itself lose it.
         if let Some(focused) = focused {
             focused.focus(window, cx);

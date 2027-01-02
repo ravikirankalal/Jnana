@@ -771,9 +771,6 @@ fn query_tab_menu(
 ) -> PopupMenu {
     let (Some(ws), Some(tab)) = (workspace.upgrade(), tab.upgrade()) else { return menu };
     let here = ws.read(cx).conns.locate(&tab).map(|(id, _)| id);
-    // Tabs "Close other tabs" would close.
-    let closable_others = here.and_then(|id| ws.read(cx).conns.get(id)).is_some_and(|t| t.queries.iter().any(|q| *q != tab))
-        || here.is_some_and(|id| !ws.read(cx).schemas_of(id).is_empty() || !ws.read(cx).edits_of(id).is_empty());
     let others: Vec<(Uuid, String)> = {
         let connections = ConnectionRegistry::global(cx).read(cx);
         ws.read(cx)
@@ -830,7 +827,7 @@ fn query_tab_menu(
         .item(command("Move left", ShellCommand::MoveTabLeft).action(Box::new(jnana_ui::actions::MoveTabLeft)).disabled(!can_left))
         .item(command("Move right", ShellCommand::MoveTabRight).action(Box::new(jnana_ui::actions::MoveTabRight)).disabled(!can_right))
         .separator()
-        .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(!closable_others))
+        .item(close_others_item(workspace, cx))
         .item(close_right_item(workspace, tab.entity_id(), cx))
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)))
 }
@@ -848,16 +845,25 @@ pub(super) fn close_right_item(workspace: &WeakEntity<Workspace>, id: EntityId, 
     })
 }
 
-/// The chevron menu of a schema or Edit schema tab in front: Close tabs to
-/// the right, Close tab. "Close other tabs" keeps a query tab, so it is not
-/// offered here.
+/// "Close other tabs", in the menu of the tab in front; off when it is the
+/// connection's only one.
+pub(super) fn close_others_item(workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenuItem {
+    let others = workspace.upgrade().is_some_and(|ws| ws.read(cx).bar_order_ids().len() > 1);
+    let ws = workspace.clone();
+    PopupMenuItem::new("Close other tabs").disabled(!others).on_click(move |_, window, cx| {
+        _ = ws.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseOtherTabs, window, cx));
+    })
+}
+
+/// The chevron menu of a schema or Edit schema tab in front: Close other
+/// tabs, Close tabs to the right, Close tab.
 pub(super) fn page_tab_menu(id: EntityId, workspace: WeakEntity<Workspace>) -> impl IntoElement {
     jnana_ui::bar_chevron_button(("tab-menu", id.as_u64()), IconName::ChevronDown)
         .accessibility_label("Tab menu")
         .tooltip("Tab menu")
         .dropdown_menu(move |menu, _, cx| {
             let close = workspace.clone();
-            menu.item(close_right_item(&workspace, id, cx)).item(PopupMenuItem::new("Close tab").action(Box::new(CloseTab)).on_click(move |_, window, cx| {
+            menu.item(close_others_item(&workspace, cx)).item(close_right_item(&workspace, id, cx)).item(PopupMenuItem::new("Close tab").action(Box::new(CloseTab)).on_click(move |_, window, cx| {
                 _ = close.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseTab, window, cx));
             }))
         })
