@@ -11,13 +11,10 @@ use jnana_connections::{ConnStatus, ConnectionRegistry, MetaSource};
 use jnana_db::{ForeignKey, MetaRequest};
 use serde_json::{Value, json};
 
-use super::collab_tools::begin_step;
 use super::errors::{AgentError, Code, bad_args, err};
-use super::object_tools::{catalog_error, catalog_target, describe_one, find, not_connected, source_of};
+use super::object_tools::{catalog_error, catalog_target, describe_one, find, say_read, source_of};
 use super::tools::{Res, resolve_connection, str_arg};
 use super::{ClientId, Target};
-use crate::agent_steps::AgentState;
-use jnana_terminal::RunBy;
 
 pub const TOOLS: [&str; 2] = ["search_columns", "relations"];
 /// The bridge's `resources/list` and `resources/read`, as calls to Jnana.
@@ -132,7 +129,6 @@ async fn search_columns(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
         .filter(|(_, _, c)| column_matches(&c.name, &c.data_type, &words, &types))
         .map(|(s, t, c)| json!({ "table": format!("{s}.{t}"), "column": c.name, "type": c.data_type, "nullable": c.nullable, "primary_key": c.primary_key }))
         .collect();
-    let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let title = if query.is_empty() { format!("Searched columns of type {}", types.join(", ")) } else { format!("Searched columns for “{query}”") };
     let mut out = json!({
         "found": hits.len(),
@@ -141,12 +137,7 @@ async fn search_columns(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
         // More matched than the answer holds.
         "partial": hits.len() > MAX_COLUMNS,
     });
-    if let Some(tab) = &tab {
-        super::tools::show_tab(tab, t, cx)?;
-        let (step, ix) = begin_step(tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
-        super::object_tools::outcome(tab, ix, format!("{} found", hits.len()), cx);
-        out["step"] = json!(step);
-    }
+    say_read(client, connection, tab.as_ref(), &title, format!("{} found", hits.len()), args, &mut out, t, cx)?;
     Ok(out)
 }
 
@@ -162,19 +153,14 @@ async fn relations(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let edges: Vec<Edge> = keys.iter().map(Edge::from).collect();
     let full = format!("{}.{}", object.schema, object.name);
     let (references, referenced_by) = around(&edges, &full, depth);
-    let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let mut out = json!({
         "object": full,
         "depth": depth.clamp(1, MAX_DEPTH),
         "references": references.iter().map(Edge::json).collect::<Vec<_>>(),
         "referenced_by": referenced_by.iter().map(Edge::json).collect::<Vec<_>>(),
     });
-    if let Some(tab) = &tab {
-        super::tools::show_tab(tab, t, cx)?;
-        let (step, ix) = begin_step(tab, RunBy::Agent, &format!("Looked up the relations of {full}"), &reason, AgentState::Idle, cx);
-        super::object_tools::outcome(tab, ix, format!("{} references, {} referenced by", references.len(), referenced_by.len()), cx);
-        out["step"] = json!(step);
-    }
+    let said = format!("{} references, {} referenced by", references.len(), referenced_by.len());
+    say_read(client, connection, tab.as_ref(), &format!("Looked up the relations of {full}"), said, args, &mut out, t, cx)?;
     Ok(out)
 }
 

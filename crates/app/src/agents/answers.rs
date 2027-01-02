@@ -261,6 +261,15 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         "table_mark" => exact(&[step, ("marked", int.clone())], &[("tab_state", tab_state.clone()), ("transaction", transaction.clone())]),
         // Not connected answers as any call does, so only the status is
         // always there.
+        // Catalog reads: always the connection they were of, and the step
+        // the user sees them as.
+        "describe" => object(
+            &[("connection", string.clone()), ("step", int.clone())],
+            &[("schema", string.clone()), ("name", string.clone()), ("kind", string.clone()), ("row_estimate", any.clone()), ("size_bytes", any.clone()), ("columns", any.clone()), ("indexes", any.clone()), ("constraints", any.clone()), ("objects", list(any.clone()))],
+        ),
+        "search_objects" => object(&[("connection", string.clone()), ("step", int.clone()), ("found", int.clone()), ("objects", list(any.clone())), ("truncated", boolean.clone())], &[]),
+        "search_columns" => object(&[("connection", string.clone()), ("step", int.clone()), ("found", int.clone()), ("schema", string.clone()), ("columns", list(any.clone())), ("partial", boolean.clone())], &[]),
+        "relations" => object(&[("connection", string.clone()), ("step", int.clone()), ("object", string.clone()), ("depth", int.clone()), ("references", list(any.clone())), ("referenced_by", list(any.clone()))], &[]),
         "table_edit" => object(
             &[("status", words(&["ran", "declined", "cancelled", "no_answer", "failed", "not_run", "not_connected", "reconnecting", "pending"]))],
             // With async: true, first the request's id.

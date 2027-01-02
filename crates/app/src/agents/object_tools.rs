@@ -18,7 +18,7 @@ use super::collab_tools::begin_step;
 use super::errors::{AgentError, Code, bad_args, err};
 use super::tools::{Res, own_terminal, str_arg};
 use super::{ClientId, Hub, Target};
-use crate::agent_steps::{AgentState, AgentSteps};
+use crate::agent_steps::{AgentState, AgentSteps, Entry};
 
 /// Matches `search_objects` returns at most.
 const MAX_MATCHES: usize = 50;
@@ -48,6 +48,38 @@ pub(super) fn catalog_target(client: ClientId, args: &Value, cx: &mut App) -> Re
         return Ok((tab.read(cx).connection(), Some(tab)));
     }
     Ok((super::tab_return::default_connection(client, cx)?, None))
+}
+
+/// A catalog read that answered: `out` names the connection it was of and
+/// the step the user sees it as, in the agent's terminal where it has one
+/// there, else a step of its own on the connection. No read goes unseen.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn say_read(client: ClientId, connection: Uuid, tab: Option<&Entity<TerminalTab>>, title: &str, found: String, args: &Value, out: &mut Value, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    out["connection"] = json!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).profile(connection).map(super::tools::agent_name)));
+    let step = match tab {
+        Some(tab) => {
+            super::tools::show_tab(tab, t, cx)?;
+            let (step, ix) = begin_step(tab, RunBy::Agent, title, &reason, AgentState::Idle, cx);
+            outcome(tab, ix, found, cx);
+            step
+        }
+        None => cx.update(|cx| {
+            let hub = Hub::global(cx).read(cx);
+            let (agent, label) = (hub.client_name(client).unwrap_or_else(|| "Agent".into()), hub.agent_label(client));
+            let (step, ix) = AgentSteps::global(cx).update(cx, |s, cx| {
+                s.set_agent(connection, &agent, cx);
+                s.arrive(connection, cx);
+                let step = s.next_step(connection);
+                let entry = Entry { step: Some(step), by: RunBy::Agent, actor: Some(agent.clone()), agent_name: label, title: title.to_string(), reason: reason.clone(), outcome: Some(found), ..Entry::default() };
+                (step, s.push(connection, entry, cx))
+            });
+            super::record::claim(args, connection, ix, cx);
+            step
+        }),
+    };
+    out["step"] = json!(step);
+    Ok(())
 }
 
 /// The catalog of `connection`.
@@ -99,16 +131,11 @@ async fn describe(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let (connection, tab) = cx.update(|cx| catalog_target(client, args, cx))?;
     let source = source_of(connection, cx)?;
     let all = source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
-    let reason = str_arg(args, "reason").unwrap_or("").to_string();
     if args.get("objects").is_none_or(Value::is_null) {
         let mut out = describe_one(&source, &all, &names[0]).await?;
         let title = format!("Described {}.{}", out["schema"].as_str().unwrap_or(""), out["name"].as_str().unwrap_or(""));
-        if let Some(tab) = &tab {
-            super::tools::show_tab(tab, t, cx)?;
-            let (step, ix) = begin_step(tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
-            outcome(tab, ix, format!("{} columns", out["columns"].as_array().map_or(0, Vec::len)), cx);
-            out["step"] = json!(step);
-        }
+        let found = format!("{} columns", out["columns"].as_array().map_or(0, Vec::len));
+        say_read(client, connection, tab.as_ref(), &title, found, args, &mut out, t, cx)?;
         return Ok(out);
     }
     let mut found = Vec::with_capacity(names.len());
@@ -123,12 +150,8 @@ async fn describe(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         }
     }
     let mut out = json!({ "objects": found });
-    if let Some(tab) = &tab {
-        super::tools::show_tab(tab, t, cx)?;
-        let (step, ix) = begin_step(tab, RunBy::Agent, &format!("Described {} objects", names.len()), &reason, AgentState::Idle, cx);
-        outcome(tab, ix, if missing == 0 { format!("{} described", names.len()) } else { format!("{} described, {missing} not found", names.len() - missing) }, cx);
-        out["step"] = json!(step);
-    }
+    let said = if missing == 0 { format!("{} described", names.len()) } else { format!("{} described, {missing} not found", names.len() - missing) };
+    say_read(client, connection, tab.as_ref(), &format!("Described {} objects", names.len()), said, args, &mut out, t, cx)?;
     Ok(out)
 }
 
@@ -212,7 +235,6 @@ async fn search_objects(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
             words.iter().all(|w| full.contains(w))
         })
         .collect();
-    let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let title = if query.is_empty() { "Listed tables and views".to_string() } else { format!("Searched for “{query}”") };
     let mut out = json!({
         "found": hits.len(),
@@ -221,12 +243,7 @@ async fn search_objects(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
         })).collect::<Vec<_>>(),
         "truncated": hits.len() > MAX_MATCHES,
     });
-    if let Some(tab) = &tab {
-        super::tools::show_tab(tab, t, cx)?;
-        let (step, ix) = begin_step(tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
-        outcome(tab, ix, format!("{} found", hits.len()), cx);
-        out["step"] = json!(step);
-    }
+    say_read(client, connection, tab.as_ref(), &title, format!("{} found", hits.len()), args, &mut out, t, cx)?;
     Ok(out)
 }
 

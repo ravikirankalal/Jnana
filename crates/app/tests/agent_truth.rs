@@ -106,6 +106,26 @@ fn a_commit_the_server_rolled_back_is_not_refused_again(cx: &mut TestAppContext)
     file_run_after_a_rollback(cx, "update accounts set status = 'x';\ncommit;", jnana_db::RollbackCause::Server, false);
 }
 
+/// A catalog read with no terminal open stands in Agent activity all the
+/// same, and its answer names the connection it read.
+#[gpui_kit::test]
+fn a_catalog_read_with_no_terminal_is_seen_and_names_its_connection(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let fake = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    fake.set_objects(vec![jnana_db::DbObject { schema: "public".into(), name: "orders".into(), kind: jnana_db::ObjectKind::Table, row_estimate: None, size_bytes: None }]);
+    fake.ungate_objects();
+    hold(&ui, cx);
+    let out = answer(&ui, cx, "search_objects", json!({ "query": "ord", "reason": "Find the orders table" }));
+    assert_eq!((out["connection"].as_str(), out["found"].as_u64()), (Some(PROFILE_NAME), Some(1)), "{out}");
+    assert!(out["step"].is_u64(), "{out}");
+    let seen = cx.update(|cx| {
+        let steps = jnana::agent_steps::AgentSteps::global(cx);
+        steps.read(cx).entries(id).iter().any(|e| e.title == "Searched for “ord”" && e.reason == "Find the orders table" && e.outcome.as_deref() == Some("1 found") && e.step.is_some())
+    });
+    assert!(seen, "its line is in Agent activity");
+}
+
 fn call(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Task<Result<Value, Value>> {
     let (window, workspace) = (ui.window, ui.workspace.clone());
     cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, tool, args, cx))
