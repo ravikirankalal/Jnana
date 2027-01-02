@@ -36,6 +36,8 @@ pub enum NotWritten {
     Failed(String),
     /// The file isn't UTF-8 text: never written over.
     NotUtf8,
+    /// The file was deleted or moved away: brought back only when asked.
+    Gone,
 }
 
 impl NotWritten {
@@ -47,6 +49,7 @@ impl NotWritten {
             Self::BeingChecked => format!("{name} is being checked for changes on disk; your edits aren\u{2019}t saved yet"),
             Self::Failed(reason) => format!("{name} couldn\u{2019}t be saved: {reason}"),
             Self::NotUtf8 => format!("{name} isn\u{2019}t UTF-8 text; your edits aren\u{2019}t saved"),
+            Self::Gone => format!("{name} was deleted or moved; your text isn\u{2019}t saved"),
         }
     }
 }

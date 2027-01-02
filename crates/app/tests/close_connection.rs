@@ -823,6 +823,46 @@ fn the_cursor_comes_back_where_it_was(cx: &mut TestAppContext, next: &mut TestAp
     assert_eq!(reopened.read_with(next, |t, cx| t.editor().read(cx).cursor()), 14);
 }
 
+/// A script another program deleted: closing asks and never brings the file
+/// back, quitting keeps the text, ⌘S writes it again at its place.
+#[gpui_kit::test]
+fn a_deleted_file_s_text_is_never_lost_nor_brought_back_unasked(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let dir = config_dir().join(format!("deleted-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open_deleted = |cx: &mut TestAppContext, name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, "SELECT 1;").unwrap();
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+        std::fs::remove_file(&path).unwrap();
+        path
+    };
+
+    let closed = open_deleted(cx, "closed.sql");
+    ui.press(cx, "secondary-w");
+    assert!(there(&ui, cx, "unsaved-save"), "closing asks");
+    ui.click(cx, "unsaved-dont-save");
+    assert!(!closed.exists());
+
+    let saved_again = open_deleted(cx, "saved.sql");
+    ui.press(cx, "secondary-s");
+    assert_eq!(std::fs::read_to_string(&saved_again).unwrap(), "SELECT 1;");
+
+    let quit = open_deleted(cx, "quit.sql");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(!there(&ui, cx, "quit-warning"), "the text is kept");
+    assert!(!quit.exists(), "not brought back");
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    let again = boot_bare(next, false);
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    assert!(again.tabs(next).iter().any(|t| t.read_with(next, |t, cx| t.file_path().is_none() && t.sql(cx) == "SELECT 1;")), "the text came back");
+    assert!(!quit.exists());
+}
+
 /// Delete connection says when text typed there goes with it, and only then.
 #[gpui_kit::test]
 fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {

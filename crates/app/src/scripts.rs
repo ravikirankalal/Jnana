@@ -131,7 +131,8 @@ pub fn is_unsaved(tab: &Entity<QueryTab>, cx: &App) -> bool {
 /// Whether closing the tab should ask first: Ask mode, a regular tab never
 /// saved, with something in it.
 pub fn needs_close_prompt(tab: &Entity<QueryTab>, cx: &App) -> bool {
-    tab.read(cx).needs_location(cx)
+    let t = tab.read(cx);
+    t.needs_location(cx) || t.gone_with_text(cx)
 }
 
 /// Writes the tab's pending edit now (⌘S, Save all, quitting): `Ok(true)`

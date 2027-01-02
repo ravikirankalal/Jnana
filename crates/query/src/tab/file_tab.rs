@@ -199,6 +199,7 @@ impl QueryTab {
         file._watch = Self::watch_file(&path, cx);
         if let Some(file) = self.file.as_mut() {
             file.real = jnana_scripts::canonical(&path);
+            file.gone = false;
             file.path = path;
         }
         self.update_title(cx);
@@ -363,6 +364,12 @@ impl QueryTab {
         if self.changed_on_disk() {
             return Some(if self.asks_about_disk() { NotWritten::ChangedOnDisk } else { NotWritten::BeingChecked });
         }
+        // A file someone deleted isn't brought back by closing: the text is
+        // asked about as a never-saved tab's is (`gone_with_text`).
+        self.look_for_file(cx);
+        if self.gone_with_text(cx) {
+            return None;
+        }
         if self.not_utf8_edited(cx) {
             return Some(NotWritten::NotUtf8);
         }
@@ -447,7 +454,7 @@ impl QueryTab {
                 // edit undone, the typo taken out again) leaves nothing
                 // unsaved.
                 let back_to_disk = *state == SaveState::Pending && f.holds(&f.text_of(&self.sql(cx)));
-                f.disk_change.is_some() || f.checking || self.not_utf8_edited(cx) || (crate::file::is_unsaved(state) && !back_to_disk)
+                f.disk_change.is_some() || f.checking || self.not_utf8_edited(cx) || self.gone_with_text(cx) ||(crate::file::is_unsaved(state) && !back_to_disk)
             }
             // A trashed script, or an edited tab that waits for its first
             // ⌘S in "Ask where to save" mode.
@@ -509,9 +516,26 @@ impl QueryTab {
     }
 
     /// Whether the tab holds text its file may not take, kept as a draft:
-    /// the file changed on disk under it, or isn't UTF-8.
+    /// the file changed on disk under it, isn't UTF-8, or is gone.
     pub fn holds_text(&self, cx: &gpui_kit::App) -> bool {
-        self.changed_on_disk() || self.not_utf8_edited(cx)
+        self.changed_on_disk() || self.not_utf8_edited(cx) || self.gone_with_text(cx)
+    }
+
+    /// Whether the tab has text and its file was deleted or moved away by
+    /// another program: the text is then nowhere else.
+    pub fn gone_with_text(&self, cx: &gpui_kit::App) -> bool {
+        self.file_gone() && !self.sql(cx).trim().is_empty()
+    }
+
+    /// Notices a file gone before the watcher has said so.
+    fn look_for_file(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else { return };
+        // Not one whose first write is still to come.
+        if !file.gone && file.on_disk.is_some() && !file.saver.read(cx).is_dirty() && !file.path.exists() {
+            file.gone = true;
+            cx.emit(QueryTabEvent::SaveStateChanged);
+            cx.notify();
+        }
     }
 
     /// A tab in "Ask where to save" mode with text that was never saved: ⌘S
@@ -537,7 +561,11 @@ impl QueryTab {
             }
             let Some((path, header, auto_named)) = self.new_file_target(cx) else { return SaveOutcome::NothingToSave };
             self.attach_new_file(path, header, auto_named, cx);
-        } else if !self.reread_encoding() && !self.is_unsaved(cx) {
+        } else if {
+            // ⌘S writes a deleted file again, noticed by the watcher or not.
+            self.look_for_file(cx);
+            !self.reread_encoding() && !self.is_unsaved(cx)
+        } {
             self.clear_agent_tint(cx);
             return SaveOutcome::NothingToSave;
         }
@@ -902,6 +930,7 @@ impl QueryTab {
     /// under unsaved edits and nothing has said so, the tab asks from here
     /// on, as if the watcher had.
     pub fn check_disk_now(&mut self, cx: &mut Context<Self>) {
+        self.look_for_file(cx);
         if self.changed_on_disk() || self.not_utf8() || !self.is_unsaved(cx) {
             return;
         }

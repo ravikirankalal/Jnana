@@ -333,6 +333,7 @@ impl Workspace {
                     let why = match tab.read(cx) {
                         t if t.asks_about_disk() => jnana_query::NotWritten::ChangedOnDisk,
                         t if t.changed_on_disk() => jnana_query::NotWritten::BeingChecked,
+                        t if t.file_gone() => jnana_query::NotWritten::Gone,
                         _ => jnana_query::NotWritten::NotUtf8,
                     };
                     let words = why.words(&tab.read(cx).title());

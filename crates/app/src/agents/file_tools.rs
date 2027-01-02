@@ -674,6 +674,11 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         return Err(changed_on_disk(&file, "nothing was saved", cx));
     }
     let name = cx.update(|cx| name_of(&file, cx));
+    // Only the user brings back a file someone deleted or moved away.
+    cx.update(|cx| file.update(cx, |f, cx| f.check_disk_now(cx)));
+    if cx.update(|cx| file.read(cx).file_gone()) {
+        return Err(err(Code::UnsavedChanges, format!("{name} was deleted or moved by another program, so nothing was saved. The tab keeps the text; the user decides whether to write it back.")));
+    }
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let (step, ix) = begin_step(client, &file, &format!("Saved {name}"), &reason, IN_FILE, AgentState::Idle, cx)?;
     let outcome = cx.update(|cx| file.update(cx, |f, cx| f.save_now(cx)));

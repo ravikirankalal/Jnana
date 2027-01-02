@@ -246,7 +246,8 @@ impl Workspace {
             }
             return;
         }
-        if !as_new && !scripts::needs_close_prompt(&tab, cx) {
+        // A file deleted or moved away is written again at its place.
+        if !as_new && (tab.read(cx).file_gone() || !scripts::needs_close_prompt(&tab, cx)) {
             if let Err(e) = scripts::save_now(&tab, cx) {
                 // The save found the file changed, before any watcher said so.
                 if let Some(version) = tab.read(cx).disk_version().map(str::to_string) {

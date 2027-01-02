@@ -480,7 +480,7 @@ impl Workspace {
             }
             // Nor one whose script can't take what was typed: it is written
             // now, or the tab stays with its text.
-            if name != *old.name() && q.update(cx, |q, cx| q.save_for_close(cx)).is_some() {
+            if name != *old.name() && (q.update(cx, |q, cx| q.save_for_close(cx)).is_some() || q.read(cx).gone_with_text(cx)) {
                 continue;
             }
             if name == *old.name() {
