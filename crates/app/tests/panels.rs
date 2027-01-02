@@ -359,6 +359,25 @@ fn an_agents_background_tab_leaves_the_chosen_table(cx: &mut TestAppContext) {
     assert_eq!(about(cx), (Some("orders".to_string()), false), "another tab in front");
 }
 
+/// A file changed on disk under the tab's text: the agent's save_file and
+/// run_file are refused with the reason, and the file stays as it is.
+#[gpui_kit::test]
+fn an_agent_neither_saves_nor_runs_over_a_file_changed_on_disk(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    open_file(&ui, cx, "disk-agent.sql");
+    let tab = ui.front(cx);
+    cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("select 2;", cx)));
+    cx.run_until_parked();
+    let path = tab.read_with(cx, |t, _| t.file_path().expect("a file").to_path_buf());
+    for tool in ["save_file", "run_file"] {
+        let out = answer(&ui, cx, tool, json!({ "file": "disk-agent.sql", "reason": "Keep it" }));
+        assert_eq!(out["code"], "unsaved_changes", "{tool}: {out}");
+        assert!(out.to_string().contains("changed on disk"), "{tool}: {out}");
+        assert_eq!(std::fs::read_to_string(&path).expect("the file"), "select 2;", "{tool}");
+    }
+}
+
 #[gpui_kit::test]
 fn connections_chosen_by_hand_stays_while_on_the_tab(cx: &mut TestAppContext) {
     let ui = boot(cx);

@@ -607,6 +607,58 @@ fn closing_several_asks_once_about_what_would_stop(cx: &mut TestAppContext) {
     assert_eq!(ui.tabs(cx).len(), 1);
 }
 
+/// A statement that starts while the question is up is asked about before
+/// anything closes.
+#[gpui_kit::test]
+fn a_statement_started_during_the_question_is_asked_about_too(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let run = |ui: &Ui, cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>| {
+        let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+        cx.update(|cx| tab.update(cx, |t, cx| t.simulate_running(handle, false, cx)));
+        cx.run_until_parked();
+        ui.look(cx, |_, _| ());
+    };
+    let first = ui.front(cx);
+    ui.press(cx, "secondary-t");
+    let running = ui.front(cx);
+    run(&ui, cx, &running);
+    ui.press(cx, "secondary-t");
+    command(&ui, cx, ShellCommand::CloseOtherTabs);
+    assert!(there(&ui, cx, "close-title"));
+    run(&ui, cx, &first);
+    ui.click(cx, "close-go");
+    assert!(there(&ui, cx, "close-title"), "asked again");
+    assert_eq!(ui.tabs(cx).len(), 3, "nothing closed yet");
+    ui.click(cx, "close-go");
+    assert_eq!(ui.tabs(cx).len(), 1);
+}
+
+/// Save all leaves a file changed on disk alone and says which; ⌘S keeps
+/// the tab's text only with that question on screen.
+#[gpui_kit::test]
+fn saving_writes_over_a_changed_file_only_in_sight_of_the_question(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let (tab, path, _) = a_script_changed_on_disk(&ui, cx, "orders.sql");
+    let disk = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+    let said = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find("save-status").label().map(str::to_string)).unwrap_or_default();
+
+    command(&ui, cx, ShellCommand::SaveAll);
+    assert_eq!(said(&ui, cx), "orders.sql changed on disk: not saved");
+    assert_eq!(disk(&path), "SELECT 2;");
+
+    // A terminal in front: the question is out of sight.
+    command(&ui, cx, ShellCommand::NewTerminal);
+    command(&ui, cx, ShellCommand::SaveScript);
+    assert_eq!(disk(&path), "SELECT 2;", "not written");
+    assert_eq!(ui.front(cx), tab);
+    assert!(there(&ui, cx, "disk-keep"), "the tab came forward with it");
+
+    command(&ui, cx, ShellCommand::SaveScript);
+    assert!(disk(&path).contains("mine"), "Keep mine");
+}
+
 /// An agent's run that is going on when the user closes the connection ends
 /// saying so, and never as done.
 #[cfg(unix)]

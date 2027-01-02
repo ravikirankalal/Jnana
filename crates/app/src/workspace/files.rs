@@ -230,6 +230,19 @@ impl Workspace {
     /// where. ⌘⇧S (`as_new`) always asks where.
     pub(super) fn save_front(&mut self, as_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab().cloned() else { return };
+        // A file changed on disk: ⌘S is Keep mine only with that question on
+        // screen. Out of sight, the tab comes forward with it instead.
+        if !as_new && tab.read(cx).changed_on_disk() {
+            let in_sight = self.conns.front_other().is_none() && tab.read(cx).file_bar_in_sight();
+            if !in_sight {
+                self.conns.show_query(&tab);
+                tab.update(cx, |t, cx| t.bring_file_bar_into_sight(cx));
+                self.focus_front(window, cx);
+                let name = tab.read(cx).file_path().map(file_name).unwrap_or_default();
+                self.show_note(&super::changed_not_saved(&[name]), window, cx);
+                return;
+            }
+        }
         if !as_new && !scripts::needs_close_prompt(&tab, cx) {
             if let Err(e) = scripts::save_now(&tab, cx) {
                 self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), e.to_string()), window, cx);
@@ -697,6 +710,18 @@ impl Workspace {
 fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
     let mut status = SaveStatus::default();
     for tab in tabs {
+        // Never written over unasked: the message leads to the tab, where
+        // Reload and Keep mine are.
+        if tab.read(cx).changed_on_disk() {
+            let name = tab.read(cx).file_path().map(file_name).unwrap_or_default();
+            status.failed += 1;
+            status.changed.push(name);
+            if status.failed_tab.is_none() {
+                status.failed_tab = Some(tab.entity_id());
+                status.error = super::changed_not_saved(&status.changed);
+            }
+            continue;
+        }
         match scripts::save_now(tab, cx) {
             Ok(true) => status.saved += 1,
             Ok(false) => {}

@@ -47,6 +47,12 @@ fn say_card_changed(out: &mut Value, shown: &str, now: &str, ran_some: bool, alw
 pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads in Activity"))?.to_string();
+    // The tab's text is not the file's, and running would write names into
+    // it: refused until the user has chosen between them.
+    if cx.update(|cx| file.read(cx).asks_about_disk()) {
+        show(&file, t, cx)?;
+        return Err(super::changed_on_disk(&file, "nothing ran", cx));
+    }
     // The connection waits for the macOS keychain: nothing can run, so no
     // card is shown and the answer says so at once, as run does (live
     // MariaDB retest: a card waited 10 minutes and never said why).
@@ -261,6 +267,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         let now = cx.update(|cx| file.read(cx).sql(cx));
         say_card_changed(&mut out, shown, &now, false, on_card.as_ref().is_some_and(|c| c.1.is_some()));
         return Ok(out);
+    }
+    // Changed on disk while the card waited: as above.
+    if cx.update(|cx| file.read(cx).asks_about_disk()) {
+        show(&file, t, cx)?;
+        return Err(super::changed_on_disk(&file, "nothing ran", cx));
     }
     // The user's edits since the agent saw the file: this run is of them.
     let users = cx.update(|cx| changed_by_user(&file, cx));

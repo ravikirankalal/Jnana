@@ -16,7 +16,7 @@ use jnana_connections::ConnectionRegistry;
 use jnana_scripts::{Autosaver, DiskChange, SaveNewMode, SaveState, ScriptHeader, Scripts};
 use uuid::Uuid;
 
-use super::{QueryTab, QueryTabEvent, TableTab, TableTarget};
+use super::{PanelSize, QueryTab, QueryTabEvent, TableTab, TableTarget};
 use crate::file::{NotWritten, Opened, SaveOutcome, ScriptFile, classify_open, describe_io_error, file_text, not_found_note};
 
 impl QueryTab {
@@ -342,6 +342,25 @@ impl QueryTab {
     /// checked for that.
     pub fn changed_on_disk(&self) -> bool {
         self.file.as_ref().is_some_and(|f| f.disk_change.is_some() || f.checking)
+    }
+
+    /// Whether the tab asks, Reload or Keep mine: the file did change.
+    pub fn asks_about_disk(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.disk_change.is_some())
+    }
+
+    /// Whether that question is drawn: a maximized output panel hides the
+    /// editor and its bars.
+    pub fn file_bar_in_sight(&self) -> bool {
+        self.asks_about_disk() && self.panel != PanelSize::Maximized
+    }
+
+    /// Restores a maximized output panel, so the editor's bars show.
+    pub fn bring_file_bar_into_sight(&mut self, cx: &mut Context<Self>) {
+        if self.panel == PanelSize::Maximized {
+            self.panel = PanelSize::Normal;
+            cx.notify();
+        }
     }
 
     /// The text of a tab whose file doesn't hold it, for reopening it.

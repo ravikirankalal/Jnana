@@ -650,6 +650,10 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
 fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     show(&file, t, cx)?;
+    // Being checked counts: writing now would answer the question unasked.
+    if cx.update(|cx| file.read(cx).changed_on_disk()) {
+        return Err(changed_on_disk(&file, "nothing was saved", cx));
+    }
     let name = cx.update(|cx| name_of(&file, cx));
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let (step, ix) = begin_step(client, &file, &format!("Saved {name}"), &reason, IN_FILE, AgentState::Idle, cx)?;
@@ -664,6 +668,16 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     Ok(save_answer(step, saved, error, path))
 }
 
+
+/// The refusal over a file changed on disk under unsaved edits: only the
+/// user says which text stays. Their tab's question is brought into sight.
+fn changed_on_disk(file: &Entity<QueryTab>, what: &str, cx: &mut AsyncApp) -> AgentError {
+    cx.update(|cx| {
+        file.update(cx, |f, cx| f.bring_file_bar_into_sight(cx));
+        let name = name_of(file, cx);
+        err(Code::UnsavedChanges, format!("{name} changed on disk under unsaved edits, so {what}. The user chooses Reload or Keep mine in its tab; call again after that."))
+    })
+}
 
 /// Where MySQL's / MariaDB's "near '…' at line N" points in `sql` (bytes
 /// before it): the quoted text found in the statement (live MariaDB

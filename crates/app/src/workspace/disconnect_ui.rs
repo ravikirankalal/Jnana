@@ -28,7 +28,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    AnyElement, Context, Entity, EntityId, FontWeight,InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_connections::ConnectionRegistry;
@@ -39,6 +39,18 @@ use uuid::Uuid;
 use super::bar_order::BarTab;
 use super::{Workspace, connection};
 use crate::agents::closing::Gone;
+
+/// Something a tab's close stops: its run, or (`true`) an agent's card.
+pub(super) type Stop = (EntityId, bool);
+
+fn stop_of(stake: &Stake) -> Option<Stop> {
+    let id = match stake.show.as_ref()? {
+        Review::Query(q) => q.entity_id(),
+        Review::Terminal(t) => t.entity_id(),
+        Review::Edit(t) => t.entity_id(),
+    };
+    Some((id, matches!(stake.mark, Mark::State(MarkKind::Waiting))))
+}
 
 /// What the question's go button runs.
 type Then = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -187,26 +199,30 @@ impl Workspace {
     }
 
     /// Before several tabs of `id` close together: where that would stop
-    /// something, one question naming each, then `then`; at once otherwise.
-    /// Open changes and unsaved text are asked about tab by tab afterwards.
+    /// something not yet in `agreed`, one question naming all that would
+    /// stop, then `then` with what was agreed to. Whether it asked. Open
+    /// changes and unsaved text are asked about tab by tab.
     pub(super) fn ask_before_stopping(
         &mut self,
         id: Uuid,
         closing: &[BarTab],
-        title: String,
+        agreed: &[Stop],
+        title: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) {
+        then: impl Fn(&mut Self, Vec<Stop>, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
         let queries: Vec<Entity<QueryTab>> = closing.iter().filter_map(|t| if let BarTab::Query(q) = t { Some(q.clone()) } else { None }).collect();
         let terminals: Vec<_> = closing.iter().filter_map(|t| if let BarTab::Terminal(t) = t { Some(t.clone()) } else { None }).collect();
         let stakes = self.stop_stakes(id, &queries, &terminals, cx);
-        if stakes.is_empty() {
-            then(self, window, cx);
-            return;
+        let stops: Vec<Stop> = stakes.iter().filter_map(stop_of).collect();
+        if stops.iter().all(|stop| agreed.contains(stop)) {
+            return false;
         }
         let go = if closing.len() == 1 { "Close tab" } else { "Close tabs" };
-        self.ask_over_stakes(id, title.into(), stakes, go, Rc::new(then), window, cx);
+        let then = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| then(ws, stops.clone(), window, cx);
+        self.ask_over_stakes(id, title.to_string().into(), stakes, go, Rc::new(then), window, cx);
+        true
     }
 
     /// Close connection, from anywhere: at once with nothing at stake, else

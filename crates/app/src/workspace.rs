@@ -232,6 +232,9 @@ pub(crate) struct SaveStatus {
     /// The first tab whose save failed: the message links to it.
     pub failed_tab: Option<EntityId>,
     pub error: String,
+    /// The names of the files among the failed that changed on disk, so
+    /// Save all wrote nothing over them.
+    pub changed: Vec<String>,
     /// The connection whose tabs Save all saved.
     pub connection: Option<String>,
     /// Phase 21: a short note of the shell's in the same place, instead of a
@@ -241,13 +244,17 @@ pub(crate) struct SaveStatus {
 
 impl SaveStatus {
     fn failed(failed: usize, connection: Option<String>, tab: Option<EntityId>, error: String) -> Self {
-        Self { saved: 0, failed, failed_tab: tab, error, connection, note: None }
+        Self { saved: 0, failed, failed_tab: tab, error, changed: Vec::new(), connection, note: None }
     }
 
-    /// "Saved 3 files in nfs-prod", or "Couldn’t save 1 file".
+    /// "Saved 3 files in nfs-prod", "Couldn’t save 1 file", or "orders.sql
+    /// changed on disk: not saved".
     pub fn message(&self) -> String {
         if let Some(note) = &self.note {
             return note.clone();
+        }
+        if !self.changed.is_empty() && self.changed.len() == self.failed {
+            return changed_not_saved(&self.changed);
         }
         let files = |n: usize| format!("{n} file{}", if n == 1 { "" } else { "s" });
         if self.failed > 0 {
@@ -258,6 +265,11 @@ impl SaveStatus {
             _ => format!("Saved {}", files(self.saved)),
         }
     }
+}
+
+/// What a save says of files it left alone because they changed on disk.
+pub(crate) fn changed_not_saved(names: &[String]) -> String {
+    format!("{} changed on disk: not saved", names.join(", "))
 }
 
 /// The "+" menu's terminal item and the empty state's: its name and tooltip.
