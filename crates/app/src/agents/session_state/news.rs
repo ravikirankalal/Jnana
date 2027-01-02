@@ -41,6 +41,8 @@ const TABS: usize = 6;
 /// How long an act written down can explain a change seen later (a Connect
 /// that takes its time).
 const EXPLAINS: Duration = Duration::from_secs(120);
+/// A press made within this of a loss may be what is bringing it back.
+const JUST_NOW: Duration = Duration::from_secs(5);
 
 /// What an event changed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,6 +139,8 @@ struct Seen {
 struct Call {
     id: u64,
     tool: String,
+    /// An async request's own run: its answer is collected later.
+    request: bool,
 }
 
 #[derive(Default)]
@@ -530,6 +534,20 @@ fn look(t: &Target, cx: &mut App) {
                     new.state = old.state;
                 }
                 let (place, subject) = (new.name.clone(), Subject::Connection(*id));
+                // It was connected and no longer is: a press from before
+                // (the connect that got it there) explains nothing that
+                // brings it back. Only one made just now can be its cause.
+                if old.state == "connected" && new.state != "connected" {
+                    let spent = written
+                        .iter()
+                        .filter(|a| a.subject == subject && a.did == Did::Connected && a.seq <= acts_from && a.at.elapsed() > JUST_NOW)
+                        .map(|a| a.seq)
+                        .max();
+                    if let Some(seq) = spent {
+                        let used = explained.entry((subject, Did::Connected)).or_default();
+                        *used = (*used).max(seq);
+                    }
+                }
                 if new.state != old.state {
                     let (by, what, kind) = match (old.state, new.state) {
                         (_, "lost") => (lost_by(*id, &sessions, &files, &who.label, cx), "the session was lost".to_string(), What::Connection),
@@ -616,10 +634,13 @@ fn note(token: &str, mut event: Event, cx: &mut App) {
     let session = news.sessions.entry(token.to_string()).or_default();
     // What a call under way did itself isn't news, to it or to a call beside
     // it. Only what has it as its source: the rest is said.
-    // A write's Allow or Deny is told in that write's answer.
+    // A write's Allow or Deny is told in that write's answer. A Deny of an
+    // async request's card is told now: that answer waits to be collected,
+    // and no call under way gives it.
+    let denied = event.what.ends_with("was denied");
     let allowed = event.kind == What::Card
-        && (event.what.ends_with("was allowed") || event.what.ends_with("was denied"))
-        && session.running.iter().any(|c| matches!(c.tool.as_str(), "run" | "run_file" | "ask_to_run" | "table_edit" | "delete_file" | "codemode" | "wait"));
+        && (event.what.ends_with("was allowed") || denied)
+        && session.running.iter().any(|c| !(denied && c.request) && matches!(c.tool.as_str(), "run" | "run_file" | "ask_to_run" | "table_edit" | "delete_file" | "codemode" | "wait"));
     let own = !session.running.is_empty()
         && (allowed || event.by == By::Own || (event.kind == What::Connected && event.by == By::Unknown && session.running.iter().any(|c| connects(&c.tool))));
     if own {
@@ -794,13 +815,13 @@ fn named(client: ClientId, args: &Value, result: Option<&Value>, t: &Target, cx:
 
 /// A call of `tool` begins: what happened until now is news. The call's
 /// number, for [`after`].
-pub(in crate::agents) fn before(client: ClientId, tool: &str, t: &Target, cx: &mut App) -> u64 {
+pub(in crate::agents) fn before(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut App) -> u64 {
     look(t, cx);
     let Some(token) = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client)) else { return 0 };
     let news = cx.default_global::<News>();
     news.calls += 1;
     let id = news.calls;
-    news.sessions.entry(token).or_default().running.push(Call { id, tool: tool.to_string() });
+    news.sessions.entry(token).or_default().running.push(Call { id, tool: tool.to_string(), request: args.get("_request").is_some() });
     id
 }
 

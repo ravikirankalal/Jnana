@@ -121,7 +121,7 @@ fn state_of_outcome(outcome: &str) -> Option<State> {
         "running" | "still running" => State::Running(String::new()),
         // Kept from before a restart: ended, and never a success.
         o if o.starts_with("jnana quit while it ran") => State::Ended,
-        o if o == crate::agent_steps::QUIT_WAITING.to_lowercase() => State::NotRun,
+        o if o == crate::agent_steps::QUIT_WAITING.to_lowercase() || o == crate::agent_steps::LOST_CARD.to_lowercase() => State::NotRun,
         o if o == crate::agent_steps::LOST_WAITING.to_lowercase() || o == crate::agent_steps::LOST_UNCOMMITTED.to_lowercase() => State::Ended,
         "declined" | "not now" => State::NotRun,
         "error" | "failed" => State::Failed,
