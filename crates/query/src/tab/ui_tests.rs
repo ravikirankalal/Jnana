@@ -876,14 +876,146 @@ fn a_change_on_disk_without_edits_reloads_quietly(cx: &mut TestAppContext) {
     let conn = Uuid::new_v4();
     let file = path.clone();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("SELECT 1;\nSELECT 2;".into()), cx));
-    cx.run_until_parked();
+    another_program_writes(&tab, &path, "SELECT 1;\nSELECT 2;", cx);
     tab.read_with(cx, |t, cx| {
         assert_eq!(t.sql(cx), "SELECT 1;\nSELECT 2;");
         assert_eq!(t.statement_count(), 2);
         assert!(!t.is_unsaved(cx));
         assert_eq!(t.save_state(cx), Some(SaveState::Saved));
     });
+    // Put back as it was (a branch switched back): quiet again.
+    another_program_writes(&tab, &path, "SELECT 1;", cx);
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.sql(cx), "SELECT 1;");
+        assert!(t.disk_version().is_none());
+    });
+}
+
+/// Writes `text` over the file and reports it, as the watcher would.
+fn another_program_writes(tab: &Entity<QueryTab>, path: &std::path::Path, text: &str, cx: &mut gpui_kit::VisualTestContext) {
+    std::fs::write(path, text).unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed(text.into()), cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+}
+
+/// Deletes the file for longer than the watcher's settling time.
+fn another_program_deletes(tab: &Entity<QueryTab>, path: &std::path::Path, cx: &mut gpui_kit::VisualTestContext) {
+    std::fs::remove_file(path).unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Removed, cx));
+    cx.run_until_parked();
+}
+
+/// The bar asks, the tab keeps `kept` and the file keeps `found`.
+fn asks(tab: &Entity<QueryTab>, path: &std::path::Path, kept: &str, found: &str, cx: &mut gpui_kit::VisualTestContext) {
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.disk_version(), Some(found), "the bar asks");
+        assert_eq!(t.sql(cx), kept);
+        assert!(t.is_unsaved(cx), "never \"Saved\"");
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), found, "nothing is written unasked");
+}
+
+#[gpui_kit::test]
+fn a_file_back_from_gone_with_another_text_asks(cx: &mut TestAppContext) {
+    let path = temp_dir("back-new").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    another_program_deletes(&tab, &path, cx);
+    another_program_writes(&tab, &path, "select 2;", cx);
+    asks(&tab, &path, "select 1;", "select 2;", cx);
+}
+
+#[gpui_kit::test]
+fn a_file_back_from_gone_with_a_text_held_before_asks(cx: &mut TestAppContext) {
+    let path = temp_dir("back-earlier").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    another_program_writes(&tab, &path, "select 2;", cx);
+    another_program_deletes(&tab, &path, cx);
+    another_program_writes(&tab, &path, "select 1;", cx);
+    asks(&tab, &path, "select 2;", "select 1;", cx);
+}
+
+/// A restore after an autosave, with or without the file gone in between:
+/// what was typed stands only in the tab.
+fn a_restore_after_an_autosave_asks(cx: &mut TestAppContext, dir: &str, deleted_first: bool) {
+    let path = temp_dir(dir).join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- mine\n");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
+    if deleted_first {
+        another_program_deletes(&tab, &path, cx);
+    }
+    another_program_writes(&tab, &path, "select 1;", cx);
+    asks(&tab, &path, &typed, "select 1;", cx);
+}
+
+#[gpui_kit::test]
+fn a_restore_over_typed_and_saved_text_asks(cx: &mut TestAppContext) {
+    a_restore_after_an_autosave_asks(cx, "restore", false);
+}
+
+#[gpui_kit::test]
+fn a_typed_file_back_from_gone_with_an_old_text_asks(cx: &mut TestAppContext) {
+    a_restore_after_an_autosave_asks(cx, "restore-gone", true);
+}
+
+/// A program that saves by deleting and writing anew, within the watcher's
+/// settling time (it reports the new text alone).
+#[gpui_kit::test]
+fn a_file_made_anew_at_once_reloads_quietly(cx: &mut TestAppContext) {
+    let path = temp_dir("anew").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    std::fs::remove_file(&path).unwrap();
+    another_program_writes(&tab, &path, "select 2;", cx);
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.sql(cx), "select 2;");
+        assert!(t.disk_version().is_none() && !t.is_unsaved(cx));
+    });
+}
+
+#[gpui_kit::test]
+fn twenty_quick_saves_of_the_tab_never_ask(cx: &mut TestAppContext) {
+    let path = temp_dir("twenty").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    let mut before = "select 1;".to_string();
+    for i in 0..20 {
+        cx.simulate_input("x");
+        // Reports arrive late, about an earlier save or before this one.
+        tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed(before.clone()), cx));
+        // Past the autosave's pause, every other time; else still pending.
+        cx.executor().advance_clock(Duration::from_millis(if i % 2 == 0 { 700 } else { 100 }));
+        cx.run_until_parked();
+        tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed(before.clone()), cx));
+        assert!(tab.read_with(cx, |t, _| t.disk_version().is_none()), "save {i}");
+        before = std::fs::read_to_string(&path).unwrap();
+    }
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert!(tab.read_with(cx, |t, cx| t.disk_version().is_none() && !t.is_unsaved(cx)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
 }
 
 #[gpui_kit::test]

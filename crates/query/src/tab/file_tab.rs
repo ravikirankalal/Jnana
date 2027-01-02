@@ -655,25 +655,31 @@ impl QueryTab {
         outcome
     }
 
-    /// The watcher saw the file change outside Jnana. Without unsaved edits
-    /// the tab takes the new text quietly; with them, the bar asks.
+    /// The watcher saw the file change. What it holds now decides: nothing to
+    /// do for the tab's own, a quiet reload for a new text over saved edits,
+    /// and the bar asks where taking it would lose the tab's text.
     pub(super) fn on_disk_change(&mut self, change: DiskChange, cx: &mut Context<Self>) {
         let Some(file) = self.file.as_mut() else { return };
+        // The watcher says a file is gone only where it stayed away past its
+        // settling time: one made anew at once is an ordinary change.
+        let was_gone = file.gone;
         let gone = matches!(change, DiskChange::Removed);
         if file.gone != gone {
             file.gone = gone;
             cx.emit(QueryTabEvent::SaveStateChanged);
             cx.notify();
         }
-        let DiskChange::Changed(text) = change else {
+        if gone {
             // Deleted or moved away: the next edit writes it again.
             return;
-        };
-        // A late event for an earlier write of this tab's own (see
-        // `ScriptFile::sent`): never a change made elsewhere.
-        if file.was_sent(&text) {
-            return;
         }
+        // What the file holds now decides, not what the event carried: the
+        // event may be late, in any order, about a write of this tab's own.
+        let Ok(bytes) = std::fs::read(&file.path) else { return };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        // A text this tab wrote before is no proof the file is its own: a
+        // checkout or a restore brings one back.
+        let earlier = file.was_sent(&text);
         let body = body_of(&file.header, text);
         if body == self.editor.read(cx).value().to_string() {
             file.bom = jnana_scripts::has_bom(&file.path);
@@ -683,11 +689,11 @@ impl QueryTab {
                 file.unread = false;
             }
             // The tab holds this version: writing over it loses nothing.
-            if let Ok(bytes) = std::fs::read(&file.path)
-                && body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned()) == body
-            {
-                file.saver.update(cx, |saver, _| saver.holds(&bytes));
-            }
+            file.saver.update(cx, |saver, _| saver.holds(&bytes));
+            return;
+        }
+        // What this tab last read or wrote: nothing happened to it.
+        if file.saver.read(cx).is_own(&bytes) {
             return;
         }
         // A check is under way: it reads the file itself when it ends.
@@ -721,14 +727,23 @@ impl QueryTab {
             }
             return;
         }
+        // Where the tab's text would then stand nowhere else (a file back
+        // from gone, or put back to an earlier text), the user is asked.
+        if was_gone || earlier {
+            self.ask_about(body, cx);
+            return;
+        }
+        // Taken as it is: the texts before it are no longer this tab's, so a
+        // file put back to one of them (a branch switched back) is not asked.
+        file.sent.clear();
         self.reload_with(body, cx);
     }
 
     /// After a change reported under unsaved edits: once the tab's write in
-    /// flight (if any) has landed, reads the file. Text the tab wrote (or
-    /// opened with), or its current text, means the change was its own: the
-    /// held edits are saved as usual. Anything else was written elsewhere:
-    /// the bar asks, Reload or Keep mine.
+    /// flight (if any) has landed, reads the file. What the tab last read or
+    /// wrote, or its current text, means the change was its own: the held
+    /// edits are saved as usual. Anything else, an earlier text of the tab's
+    /// too, was written elsewhere: the bar asks, Reload or Keep mine.
     fn check_disk_after_writes(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             // At most ~5 s for a write to land; then decide on what is there.
@@ -755,9 +770,11 @@ impl QueryTab {
             return;
         }
         file.checking = false;
+        // Ours: what this tab last read or wrote, or its text as it is. An
+        // earlier text of its own, put back, is not.
         let ours = |file: &ScriptFile, text: &str| {
             let body = body_of(&file.header, text.to_string());
-            (file.was_sent(text) || body == current).then_some(()).ok_or(body)
+            (file.saver.read(cx).is_own(text.as_bytes()) || body == current).then_some(()).ok_or(body)
         };
         match disk.as_deref().map(|text| ours(file, text)) {
             // Gone, or ours: the held edits are saved as usual.

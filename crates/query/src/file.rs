@@ -85,12 +85,10 @@ pub(crate) struct ScriptFile {
     /// confirm or change the name.
     pub(crate) auto_named: bool,
     pub(crate) _subscriptions: Vec<Subscription>,
-    /// The texts this tab last handed to the file (autosave, ⌘S, Keep
-    /// mine), newest last. The watcher remembers only Jnana's latest write,
-    /// so a change event for an earlier write of ours (the file still held
-    /// it when the event was read, the next write not landed yet) must not
-    /// count as a change made elsewhere: a name written just after an
-    /// autosave would otherwise show "changed on disk".
+    /// The texts this tab last handed to the file or took from it, newest
+    /// last. A file that holds an earlier one again was put back by another
+    /// program (a checkout, a restore): the tab asks rather than reloads. A
+    /// quiet reload empties it.
     pub(crate) sent: std::collections::VecDeque<u64>,
     /// What the file holds, as far as the tab knows (its hash): the text
     /// it opened with, then each text its saves wrote. An edit that puts
