@@ -187,9 +187,6 @@ pub struct Run {
     /// Terminals and tabs its steps were tagged in, to end it there.
     pub terminals: Vec<WeakEntity<TerminalTab>>,
     pub files: Vec<WeakEntity<QueryTab>>,
-    /// The Whole run limit it took when it began (a step that waits for
-    /// the user may wait that long).
-    pub limits_whole_run: Duration,
     pub(super) handle: Option<RunHandle>,
     /// The saved code a `codemode.run` runs now (its name and hash).
     pub(super) saved: Vec<(String, String)>,
@@ -337,7 +334,6 @@ pub fn test_run(id: u64) -> Run {
         home: None,
         terminals: Vec::new(),
         files: Vec::new(),
-        limits_whole_run: Duration::from_secs(1800),
         handle: None,
         saved: Vec::new(),
         told: false,

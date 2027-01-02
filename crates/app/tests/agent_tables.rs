@@ -1228,6 +1228,34 @@ fn a_code_run_pauses_on_the_table_card(cx: &mut TestAppContext) {
     finish(&ui, cx, task);
 }
 
+/// A user who takes their time doesn't break the script: answered after more
+/// than a card's ten minutes, the step goes on and the code commits.
+#[gpui_kit::test]
+fn a_card_answered_after_eleven_minutes_lets_the_code_go_on(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let file = tab.entity_id().as_u64();
+    let code = format!(
+        "async () => {{ await jnana.table_read({{ file: {file} }}); await jnana.table_edit({{ file: {file}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name' }}); return await jnana.table_commit({{ file: {file}, reason: 'Keep it' }}); }}"
+    );
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix the name", "wait_ms": 4000 }), cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    let paused = finish(&ui, cx, task);
+    assert_eq!(paused["status"], "paused", "{paused}");
+    cx.executor().advance_clock(Duration::from_secs(11 * 60));
+    cx.run_until_parked();
+    assert!(controls.read_with(cx, |c, _| c.agent_asking()), "the card still waits");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "wait", json!({ "run": paused["run"] }), cx));
+    let out = finish(&ui, cx, task);
+    assert_eq!((out["status"].as_str(), out["result"]["status"].as_str()), (Some("completed"), Some("committed")), "{out}");
+    assert_eq!(db.calls().last().map(String::as_str), Some("commit for RaviBot"), "{:?}", db.calls());
+}
+
 /// E7: an argument the tool doesn't take is named, and nothing runs.
 #[gpui_kit::test]
 fn an_unknown_argument_is_refused_by_name(cx: &mut TestAppContext) {

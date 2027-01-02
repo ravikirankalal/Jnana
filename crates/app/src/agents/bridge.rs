@@ -50,7 +50,7 @@ PL/SQL blocks, DO blocks and procedure calls are writes too. \
 There is no autocommit: every write waits for COMMIT, in your own transaction, until you send COMMIT or ROLLBACK (table tab: table_commit, table_rollback). You never ask to commit: the Allow covers it (DDL on MySQL and Oracle saves at once). \
 Only when you want the user to run a statement themselves, use ask_to_run.\n\
 Always give reason: the user reads it. Name your queries (name): short, sentence case; Jnana writes it above the query, and names those you leave out (named_by: jnana).\n\
-While the user is deciding (a card, a dialog, Preferences) your calls are held; past wait_ms they answer needs_user and nothing ran. not_connected or reconnecting: nothing was sent. stop is never held.\n\
+While the user is deciding (a card, a dialog, Preferences) your calls are held; in code a step waits as long as the user takes (codemode answers paused), else past wait_ms they answer needs_user and nothing ran. not_connected or reconnecting: nothing was sent. stop is never held.\n\
 Every answer carries `now` (your connections, open transactions and whose, what waits for the user) and `since_last_call` (what the user, you or Jnana did meanwhile, with `by`): read them; don't ask again with list_tabs.\n\
 More on demand: codemode.describe(\"writes\"), (\"waiting\"), (\"files\"), (\"sessions\"), (\"code\").";
 
@@ -403,7 +403,7 @@ mod tests {
             let row: Vec<Option<Box<str>>> = vec![Some("7".into()), Some("9".into()), (!self.no_count).then(|| "0".into())];
             let mut block = json!({ "block": 1, "status": "ok", "rows_changed": 1 });
             super::super::tools::add_rows(&mut block, &columns, std::iter::once(row.as_slice()), 1, false, super::super::tools::MAX_BYTES);
-            let answer = json!({ "blocks": [block], "statements": [], "handle": "t1", "objects": [{ "schema": "public", "name": "invoices" }] });
+            let answer = json!({ "blocks": [block], "statements": [], "handle": "t1", "objects": [{ "schema": "public", "name": "invoices", "columns": [{ "name": "id", "type": "int4" }] }] });
             async move { Ok(answer) }.boxed_local()
         }
     }

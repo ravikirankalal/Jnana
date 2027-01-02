@@ -7,7 +7,7 @@
 //! (`tools`), or a file's own questions (`file_tools::confirm`).
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
 use jnana_connections::ConnectionRegistry;
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::attention::call_user;
 use super::errors::{AgentError, tab_refusal, window_gone};
 use super::collab_tools::set_state;
-use super::tools::sleep;
+use super::tools::{clock_now, sleep, waited_since};
 use super::{ClientId, Target};
 use crate::agent_steps::AgentState;
 
@@ -144,7 +144,7 @@ async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> O
         cx.default_global::<Waits>().0.insert(id, Wait { request, cancelled: None, connection });
     });
     let cancelled = |cx: &mut AsyncApp| cx.update(|cx| cx.default_global::<Waits>().0.get(&id).is_some_and(|w| w.cancelled.is_some()));
-    let begun = Instant::now();
+    let begun = clock_now(cx);
     loop {
         if cancelled(cx) {
             return None;
@@ -153,7 +153,7 @@ async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> O
             cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
             return Some(a);
         }
-        if begun.elapsed() > wait || !cx.update(|cx| tab.read(cx).awaits_approval()) {
+        if waited_since(begun, cx) > wait || !cx.update(|cx| tab.read(cx).awaits_approval()) {
             let a = cx.update(|cx| tab.read(cx).approval_answer());
             if !cancelled(cx) {
                 cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
@@ -466,7 +466,7 @@ async fn hold_for_user_txn(
     set_state(tab, AgentState::WaitingCommit(title.to_string()), cx);
     call_user(t, key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
     let cancelled = |cx: &mut AsyncApp| cx.update(|cx| cx.default_global::<Waits>().0.get(&id).is_some_and(|w| w.cancelled.is_some()));
-    let begun = Instant::now();
+    let begun = clock_now(cx);
     loop {
         if cancelled(cx) {
             cx.update(|cx| tab.update(cx, |tab, cx| tab.release_held_write(cx)));
@@ -485,7 +485,7 @@ async fn hold_for_user_txn(
             });
             return None;
         }
-        if begun.elapsed() > wait {
+        if waited_since(begun, cx) > wait {
             // stopped() withdraws it with "No answer in 10 minutes".
             cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
             return Some(stopped(tab, None, "held write", Asked { sql, kind }, cx));

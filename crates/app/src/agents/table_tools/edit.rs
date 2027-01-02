@@ -4,7 +4,7 @@
 //! Not here: its `undo` (`undo`), reading its arguments (`args`), what its
 //! changes are told as (`ran`).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, AsyncApp};
 use jnana_query::{AgentCard, AgentOutcome, AgentRunRefused, PendingChange, PendingState, PlannedEdit};
@@ -16,7 +16,7 @@ use super::super::access::AgentAccess;
 use super::super::errors::{AgentError, Code, busy, err, tab_refusal, window_gone};
 use super::super::file_tools::{begin_step, finish, name_of};
 use super::super::tab_state::Call;
-use super::super::tools::{Res, sleep, str_arg};
+use super::super::tools::{Res, clock_now, sleep, str_arg, waited_since};
 use super::super::{ClientId, Hub, Target};
 use super::args::{edit_arg, keys_of_rows, undo_arg};
 use super::ran::{ALL_ROLLED_BACK, Ran, SEND_AGAIN, changes_json, edit_title, renumbered};
@@ -123,7 +123,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
         cx.update(|cx| ticket.stopped(t, cx))
     };
     let not_run = |why: &str| json!([{ "edit": title.clone(), "why": why }]);
-    let begun = Instant::now();
+    let begun = clock_now(cx);
     let wait = wait_of(args);
     let ended = |status: &str, message: String, why: &str, cx: &mut AsyncApp| -> Res {
         finish(&tab, ix, Some(if status == "no_answer" { "no answer".into() } else { status.replace('_', " ") }), cx);
@@ -154,7 +154,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                 if let Some(why) = stopped(cx) {
                     break Some(why);
                 }
-                if begun.elapsed() >= wait {
+                if waited_since(begun, cx) >= wait {
                     break Some("the user's changes are still uncommitted");
                 }
                 if !cx.update(|cx| controls.read(cx).agent_blocked(&session, cx)) {
@@ -204,7 +204,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                     }
                 }
                 let stop = stopped(cx);
-                if stop.is_some() || begun.elapsed() >= wait {
+                if stop.is_some() || waited_since(begun, cx) >= wait {
                     let (why, message) = match holder {
                         Some(holder) => {
                             let why = stop.unwrap_or("the card ahead of yours was still waiting");
@@ -220,7 +220,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                 sleep(cx, POLL).await;
             };
             super::super::collab_tools::front(t, true, cx);
-            let asked = Instant::now();
+            let asked = clock_now(cx);
             // What the card's change builds on: the agent's own changes run
             // in the open transaction.
             let (ends, built_on) = cx.update(|cx| {
@@ -242,7 +242,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                     let status = if super::super::closing::is_gone(why) { "not_run" } else { "declined" };
                     break Err((status, why));
                 }
-                if asked.elapsed() >= wait {
+                if waited_since(asked, cx) >= wait {
                     break Err(("no_answer", "the user didn't answer"));
                 }
                 sleep(cx, POLL).await;

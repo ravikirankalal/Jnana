@@ -54,7 +54,7 @@ On 16 Dec (the user's call, canvas boards TB, AC, WC, AN and WC again) the acces
 - **No agent action starts while you are deciding (commit db5932d; your rule: the agent may do nothing outside Preferences while it is open, and the same for any overlay or prompt).** While one of these is open in the window, every agent tool that acts holds at its start, in every tab and connection: a prompt in a tab that waits for you (a write card, a Run box, Jnana's question such as Run anyway), the first connect's Allow dialog, the Connections popover, or any dialog or sheet (Preferences, the palette, the connection dialog, a merge, a confirmation). The Commit bar is not a prompt and holds nothing. Only calls that read what the agent already has still answer: `register`, `list_connections`, `list_tabs`, `read_terminal`, `read_file`, `recent_runs`, `requests`, `wait`, `wait_transaction`, `history_search` and `check`, and `stop`, which ends what is being decided on. Everything else (`run`, `run_file`, `open_terminal`, `ask_to_run`, `describe`, `explain`, `save_file`, `batch` and the rest) waits. A run already going on finishes: only a call's start holds. When you are done, the call goes on as usual, under whatever you changed meanwhile (its checks run after the hold). If its wait ends first (120 seconds, or the call's `wait_ms`), nothing ran and the answer is `needs_user` with `needs: "user_deciding"`, `open` (what is open, such as "Preferences is open" or "a write card is waiting in Terminal 2"), a `message`, `not_run` (the SQL, file, terminal or connection of each step that did not run; a `batch` lists every step) and `retry_after_ms`. Meanwhile the agent shows as waiting, in words that say what for ("Waiting for you to close Preferences", "Waiting for your answer in Terminal 2"), on header Line 2, in the status bar and in the Agent panel; they go back to what they were when the wait ends. `user_prompt_open` is no longer the main path (see Blocking confirmations).
 - **The hold, as built (Run 9, commits d31e8be to a7bc0b0).**
   - What holds: a prompt in a tab, the first connect's Allow, Preferences, the palette and every other dialog or sheet, the Connections popover and the connection menu (the ⌄ menu), the Release question, and every dropdown menu (the tab menu, an agent's ⋯, Explain…). Right-click context menus do not hold.
-  - `codemode` itself is not held. Each tool call made inside its code is, with that call's own wait (`wait_ms`, or `wait_s`; with neither, 120 s, and 300 s for `ask_to_run`, never the whole run's). `not_run` lists the step by name.
+  - `codemode` itself is not held. Each tool call made inside its code is: with the `wait_ms` (or `wait_s`) its code gave, else as long as its run lives. The same goes for a step waiting on a card, a handed-over statement or a Commit. `not_run` lists the step by name.
   - A held call whose wait ends answers `needs_user` / `user_deciding` with `open`, a `message`, `not_run` (each step's tool, statement, terminal and connection) and `retry_after_ms`.
   - A call that did wait and then ran carries `held_ms` and `held_for` ("you to close Preferences") in its answer. Its block's time and tooltip start with "7.3 s waiting for you to close Preferences", before the server time.
   - The waiting words show in the status bar, the sidebar and the terminal's agent strip, as well as Line 2 and the Agent panel.
@@ -583,9 +583,11 @@ One task is one `codemode` call. Put all its queries in one async function, read
 
 **What throws and what answers.** A call that did nothing throws `JnanaError` (`declined`, `refused`, `not_connected`, `needs_user`, …). A statement the database rejected does not throw: the answer says `status: "failed"` and the block has its `error`. Check it before using `rows`.
 
-**Cards.** A write waits for the user's Allow inside the call: your code pauses at that line and goes on with the answer; nothing is lost. `codemode` may answer `paused`: `wait { run }` picks it up.
+**Cards.** A write waits for the user's Allow inside the call, as long as the user takes: your code pauses at that line and goes on with the answer; nothing is lost. So does a question, a handed-over statement (`ask_to_run`), a table tab's card, a Commit and anything held while the user decides. `codemode` answers `paused` after its `wait_ms`: `wait { run }` picks it up. Only a `wait_ms` your own code passes to a call ends that step earlier; a Stop, your leaving or a limit ends the whole run, and the answer says which.
 
-**Limits.** 200 `jnana.*` calls, 30 s of JavaScript (waits for the database and the user don't count), 30 minutes in all. Return only what you need: the returned value is cut at 100 KB.
+**Long answers.** `describe` and `search_objects` can be very long (columns, indexes, constraints): return what you need from them, such as names and types, not the answer (first example below).
+
+**Limits.** 200 `jnana.*` calls, 30 s of JavaScript (waits for the database and the user don't count), 30 minutes in all (waits for the user don't count). Return only what you need: the returned value is cut at 100 KB.
 
 Explore a schema, then query it:
 
@@ -596,7 +598,8 @@ async () => {
   if (found.objects.length === 0) return "no invoice tables";
   const about = await jnana.describe({ objects: found.objects.slice(0, 5).map(o => `${o.schema}.${o.name}`), terminal: t.handle });
   const r = await jnana.run({ terminal: t.handle, sql: "select status, count(*) as n from invoices group by status;", name: "Invoices by status", reason: "See what states invoices are in" });
-  return { found: found.objects, about, states: r.blocks[0].rows };
+  const tables = about.objects.map(o => o.error ? `${o.object}: not found` : `${o.schema}.${o.name}: ${o.columns.map(c => `${c.name} ${c.type}`).join(", ")}`);
+  return { tables, states: r.blocks[0].rows };
 }
 ```
 

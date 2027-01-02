@@ -56,8 +56,8 @@ impl Host for BridgeHost {
 
 /// Tools whose call waits for the user (a Run it card, a handed-over
 /// statement, a Commit, a table tab's card): in code they wait as long as the
-/// run may.
-const WAITING_TOOLS: [&str; 6] = ["run", "run_file", "ask_to_run", "wait_transaction", "delete_file", "table_edit"];
+/// run lives.
+const WAITING_TOOLS: [&str; 10] = ["run", "run_file", "ask_to_run", "wait_transaction", "delete_file", "table_edit", "table_commit", "table_rollback", "explain", "export"];
 
 /// Refusals counted as `refused` (the connection's safety said no).
 const REFUSED: [Code; 8] =
@@ -135,19 +135,27 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     }
     let step_reason = super::super::tools::str_arg(&args, "reason").map(str::to_string);
     // The run's reason carries every step; a step's own reason follows it.
-    let (run_reason, whole_run, sha) = cx.update(|cx| {
+    let (run_reason, sha) = cx.update(|cx| {
         CodeRuns::try_global(cx)
-            .and_then(|r| r.read(cx).get(id).map(|r| (r.reason.clone(), r.limits_whole_run, saved_sha(r, saved.as_deref()))))
+            .and_then(|r| r.read(cx).get(id).map(|r| (r.reason.clone(), saved_sha(r, saved.as_deref()))))
             .unwrap_or_default()
     });
     args["reason"] = json!(joined_reason(&run_reason, step_reason.as_deref()));
-    // Run 9: the wait the code gave goes to the hold as it was given; none
-    // given, the hold uses the tool's default, not the whole run.
-    if let Some(ms) = super::super::hold::given_wait_ms(&args) {
+    // Run 9: the wait the code gave goes to the hold as it was given.
+    let given = super::super::hold::given_wait_ms(&args);
+    if let Some(ms) = given {
         args[super::super::hold::CODE_WAIT] = json!(ms);
     }
+    // A step waits for the user as long as its run lives: only a wait the
+    // code gave ends it earlier (a Stop, the agent leaving or a run's limit
+    // end the run, and its cards with it). The waits themselves don't count
+    // against the whole-run limit.
+    let life = super::super::hold::RUN_LIFE.as_millis() as u64;
     if WAITING_TOOLS.contains(&tool) && args.get("wait_ms").is_none() {
-        args["wait_ms"] = json!(whole_run.as_millis() as u64);
+        args["wait_ms"] = json!(given.unwrap_or(life));
+    }
+    if args.get("approval_wait_ms").is_none() {
+        args["approval_wait_ms"] = json!(life);
     }
     // Its run and step go with the call: a statement its card lets run
     // after the run ended still carries them (QA pass 3, 64).

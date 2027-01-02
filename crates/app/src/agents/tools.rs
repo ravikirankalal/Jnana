@@ -825,6 +825,16 @@ pub(super) async fn sleep(cx: &mut AsyncApp, d: Duration) {
     cx.background_executor().timer(d).await;
 }
 
+/// The time now, and how long since `begun`, by the clock [`sleep`] sleeps
+/// on (a test's moves when it says): for the waits for the user.
+pub(super) fn clock_now(cx: &mut AsyncApp) -> Instant {
+    cx.background_executor().now()
+}
+
+pub(super) fn waited_since(begun: Instant, cx: &mut AsyncApp) -> Duration {
+    clock_now(cx).saturating_duration_since(begun)
+}
+
 /// The terminal's own connect deadline (jnana_terminal's CONNECT_TIMEOUT,
 /// 25 s): a run waiting on a connect gives up there, never at wait_ms.
 pub(super) const TERMINAL_CONNECT: Duration = jnana_terminal::CONNECT_TIMEOUT;

@@ -37,13 +37,21 @@ pub(crate) fn given_wait_ms(args: &Value) -> Option<u64> {
     args.get("wait_ms").and_then(Value::as_u64).or_else(|| args.get("wait_s").and_then(Value::as_u64).map(|s| s.saturating_mul(1000)))
 }
 
+/// A wait that never ends by itself: a code run's step waits for the user as
+/// long as its run lives, and the run's end ends it.
+pub(crate) const RUN_LIFE: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
 /// How long `tool` called with `args` waits while held: the wait it gave,
 /// else the tool's default (ask_to_run waits 5 minutes for the user; the
 /// rest 2 minutes). A step of a code run counts only the wait its code
-/// gave, never the whole-run wait the host adds.
+/// gave; with none it waits as long as its run ([`RUN_LIFE`]).
 pub(crate) fn hold_wait(tool: &str, args: &Value) -> Duration {
-    let default = if tool == "ask_to_run" { Duration::from_millis(super::collab_tools::USER_WAIT_MS) } else { HOLD_WAIT };
-    let given = if args.get("_code_step").is_some() { args.get(CODE_WAIT).and_then(Value::as_u64) } else { given_wait_ms(args) };
+    let (given, default) = if args.get("_code_step").is_some() {
+        (args.get(CODE_WAIT).and_then(Value::as_u64), RUN_LIFE)
+    } else {
+        let default = if tool == "ask_to_run" { Duration::from_millis(super::collab_tools::USER_WAIT_MS) } else { HOLD_WAIT };
+        (given_wait_ms(args), default)
+    };
     given.map_or(default, Duration::from_millis)
 }
 
@@ -398,7 +406,7 @@ mod tests {
         assert_eq!(hold_wait("ask_to_run", &json!({})), Duration::from_secs(300));
         let step = json!({ "run": "c4", "n": 2 });
         // The host filled in the whole run's wait; the code gave none.
-        assert_eq!(hold_wait("run", &json!({ "_code_step": step, "wait_ms": 1_800_000 })), HOLD_WAIT);
+        assert_eq!(hold_wait("run", &json!({ "_code_step": step, "wait_ms": 1_800_000 })), RUN_LIFE, "as long as its run");
         assert_eq!(hold_wait("run", &json!({ "_code_step": step, "wait_ms": 1_800_000, "_hold_wait_ms": 3000 })), Duration::from_millis(3000));
     }
 
