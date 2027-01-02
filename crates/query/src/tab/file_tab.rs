@@ -116,8 +116,11 @@ impl QueryTab {
                 && file.disk_change.is_none()
             {
                 file.note_saved();
-                // A write landed: the file is there again.
-                file.gone &= !file.path.exists();
+                // A write landed: the file is there again. Only asked of one
+                // that was gone: a share that drops must not hold the window.
+                if file.gone {
+                    file.gone = !file.path.exists();
+                }
             }
             cx.emit(QueryTabEvent::SaveStateChanged);
             cx.notify();
@@ -131,7 +134,7 @@ impl QueryTab {
                     file.note_landed(text);
                     cx.notify();
                 }
-                this.compare_with_file(cx);
+                this.compare_with_file(text.clone(), cx);
             }
             AutosaveEvent::Saved | AutosaveEvent::Failed(_) => {}
         })];
@@ -689,15 +692,32 @@ impl QueryTab {
         outcome
     }
 
-    /// A write landed: the file is looked at once more. While the write was on
-    /// its way the text before it still counted as the tab's own, so a report
-    /// of another program putting that text back was turned down.
-    fn compare_with_file(&mut self, cx: &mut Context<Self>) {
-        // A file gone since is the watcher's to say.
-        if self.file.as_ref().is_some_and(|f| f.path.exists()) {
-            // What the file holds is read there, not taken from the report.
-            self.on_disk_change(DiskChange::Changed(String::new()), cx);
-        }
+    /// A write of `text` landed: the file is looked at once more. While the
+    /// write was on its way the text before it still counted as the tab's
+    /// own, so a report of another program putting that text back was turned
+    /// down. Read off the window's thread: a share that drops must not freeze
+    /// it.
+    fn compare_with_file(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(path) = self.file.as_ref().map(|f| f.path.clone()) else { return };
+        cx.spawn(async move |this, cx| {
+            let read_path = path.clone();
+            let read = cx.background_executor().spawn(async move { std::fs::read(read_path) }).await;
+            // A file gone since is the watcher's to say.
+            let Ok(bytes) = read else { return };
+            if bytes == text.as_bytes() {
+                return;
+            }
+            _ = this.update(cx, |this, cx| {
+                // Saved again, saving, or another file by now: the newer write
+                // looks for itself.
+                let newest = this.file.as_ref().is_some_and(|f| f.path == path && f.holds(&text) && !f.saver.read(cx).is_writing());
+                if newest {
+                    // What the file holds is read there, not taken from the report.
+                    this.on_disk_change(DiskChange::Changed(String::new()), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The watcher saw the file change. What it holds now decides: nothing to
