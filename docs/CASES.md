@@ -1,0 +1,228 @@
+# Cases: whose transaction it is, and what a file holds
+
+**What this is for.** The two places where a fault costs the most: an agent in the user's transaction, and the user's typed text. Each row is one case with its one right outcome, and each row is a test. The outcome follows the user's rules: what an agent does is seen and told truthfully, in doubt a transaction is the user's, and typed text is never lost.
+
+**Who adds rows.** Whoever finds a fault adds its row, before the cure. Whoever changes a rule here changes the row first, in the same branch. A builder who writes the test updates **Today**. A row is never removed because it is rare. Numbers are never used again.
+
+**Where a test belongs**
+
+| Level | Meaning |
+|---|---|
+| **S** | a real session, in `crates/db/tests/live.rs`, on PostgreSQL, MySQL, MariaDB and Oracle unless the row names fewer |
+| **A** | a real session through the agent's own tools, in `crates/app/tests`. Rows marked **A, then S** move to S once the session itself refuses (#267) |
+| **F** | a real file, in `crates/query/src/tab/ui_tests.rs`, `crates/scripts` or `crates/app/tests` |
+| **W** | a real file with the watcher running: the report itself is part of the case |
+
+**Today**
+
+| Word | Meaning |
+|---|---|
+| **real** | a test at that level passes |
+| **part** | a real test covers some of it; the row says what is missing |
+| **imitated** | only a simulated session or a report made by hand: it proves the words, not the app |
+| **none** | no test found |
+| **FAILS** | wrong today, with its issue; by reading, unless a test is named |
+
+States were filled in on 2 January 2027 (alpha.40) by reading the tests, not by running them. `?` marks what only the user can decide; the questions are at the end.
+
+---
+
+## A. Whose transaction is open, and what an agent may do in it
+
+**Two outcomes stand for the usual answers:**
+- **Yours:** the agent's reads, writes, ROLLBACK and closing are refused, nothing is sent, and it is told that the transaction is the user's. Its COMMIT waits for the user.
+- **Its own:** the agent's reads, writes, COMMIT and ROLLBACK run, and are told as its own.
+
+### A1. Who opened it
+
+| Id | Case | Right outcome | Level | Today |
+|---|---|---|---|---|
+| T01 | You type `BEGIN` / `START TRANSACTION`, nothing else | yours | S, not Oracle | **real** on PostgreSQL and one MySQL kind: `live_the_session_says_whose_statement_opened_the_transaction` |
+| T02 | Your write opens it, with no `BEGIN` typed | yours | S | **part**: Oracle in `live_the_persons_change_in_an_agents_terminal_is_never_missed`; on the others that test begins first |
+| T03 | Your write is hidden: a function in a SELECT, a CALL or block, also one that fails half way | yours, as a change of yours | S | **real**: `live_a_hidden_or_half_done_write_of_the_persons_counts_as_their_change`, `live_the_persons_change_in_an_agents_terminal_is_never_missed` |
+| T04 | You run `SET @x = f()` and `f` writes | yours | S, MySQL and MariaDB | **part**: `live_mysql_a_transaction_a_set_opens_is_seen_and_left_alone` sees it open, never asks whose it is |
+| T05 | You run `SET @x = (SELECT …)` or `SELECT … INTO @x` | yours, until you end it | S, MySQL and MariaDB | **none** |
+| T06 | You load rows with `\copy` / `LOAD` | yours, as a change of yours | S | **none** |
+| T07 | You lock rows with `SELECT … FOR UPDATE` on Oracle | yours | S, Oracle | **FAILS** #268 |
+| T08 | The same on PostgreSQL or MySQL without `BEGIN` | nothing stays open, and the locks are gone at once. **?1** | S, not Oracle | **none** |
+| T09 | You change a setting from the settings sheet: no statement typed, no block | opens nothing; in the agent's own transaction it stays the agent's | A | **none** |
+| T10 | The agent types `BEGIN` in its own terminal | its own | S, not Oracle | **real** on PostgreSQL and one MySQL kind: as T01 |
+| T11 | The agent's write opens it, with no `BEGIN` typed | its own | S | **part**: the live test of T03 shows it is no change of yours, never that it is the agent's |
+| T12 | The agent sends `COMMIT AND CHAIN` (MySQL, PostgreSQL), or DDL that commits, in its own | the next one is its own too | S | **none** |
+| T13 | The agent types `BEGIN` as a guest in your terminal, and goes on in its next call | its own, as long as you run nothing there | A | **FAILS** #267: told that it is the user's |
+| T14 | Jnana began it for a statement that then failed, or only read | ended at once; nothing stays open, for you or the agent | S | **part**: `a_mistyped_statement_leaves_no_transaction_behind` (PostgreSQL), `live_mariadb_a_program_that_only_reads_leaves_nothing_to_commit` |
+| T15 | One that nobody saw open is found right before the agent's statement | yours; the statement is not sent and the agent is told | S, MySQL and MariaDB | **none** |
+| T16 | The same while the server left a ping unanswered | as T15, asked again once it answers | S, MySQL and MariaDB | **FAILS** #267: the agent's statement counts as the opener |
+| T17 | A table tab's edit opens it, yours or the agent's | whose edit it was; no agent edits, commits or undoes on top of yours | S | **real**: `live_edit_transaction` |
+
+### A2. Who ran something in it since
+
+| Id | Case | Right outcome | Level | Today |
+|---|---|---|---|---|
+| T18 | Yours, and an agent's statement got into it somehow | still yours | S | **real**: as T03 |
+| T19 | The agent's, then a write of yours | yours | S | **real**: as T03 |
+| T20 | The agent's, then only a SELECT of yours, in a terminal | yours | A, then S | **imitated**: `a_statement_of_the_users_takes_the_agents_transaction` |
+| T21 | The same in a file tab | yours | A, then S | **imitated**: `a_select_of_the_users_takes_a_file_tabs_transaction` |
+| T22 | The agent's edits in a table tab, and you undo one | yours | A | **imitated**: `an_agent_undoes_nothing_beside_the_users_changes` |
+| T23 | The agent's, then a statement of yours that fails | yours | A, then S | **none** |
+| T24 | Your write, then the agent rolls back to a savepoint it set after it | still yours | S | **real**: as T03 |
+| T25 | The agent's, then your write, and you roll back to a savepoint set before it | still yours | S | **none** |
+| T26 | Yours ended, then the agent opens the next | its own | S | **real**: as T03 |
+| T27 | The terminal is cleared while the agent's is open | nothing changes: its own | A | **FAILS** #225: told that it is the user's |
+| T28 | File tab: the agent's run opened nothing, then you press **Replay settings**, which opens one | yours | A, then S | **FAILS** #267: counts as the agent's |
+
+### A3. What an agent may do while it is yours
+
+| Id | The agent… | Right outcome | Level | Today |
+|---|---|---|---|---|
+| T29 | reads | refused: on PostgreSQL a failing read would break your transaction | A, then S | **imitated**: `an_agent_ends_nothing_of_the_users_transaction` |
+| T30 | writes | refused, no card is shown | A, then S | **imitated**: as T29 |
+| T31 | sends COMMIT, alone or last | not sent; waits for your Commit, and is told "waits", never "done" | A, then S | **imitated**: `an_agents_commit_waits_when_the_user_wrote_too`, `a_file_run_whose_commit_waits_for_the_user_is_not_done` |
+| T32 | sends COMMIT in the middle of one input | nothing of the input runs | A, then S | **imitated**: `confirm_commits_holds_the_agent_s_commit` |
+| T33 | sends ROLLBACK, or ROLLBACK TO a savepoint of yours | refused | A, then S | **imitated**: as T29 |
+| T34 | hides the end: `/*! COMMIT */`, a CALL, a PL/SQL or DO block | refused, whatever its words say | A, then S | **imitated**: as T29 |
+| T35 | calls `wait_transaction` with `rollback: true` | refused | A | **imitated**: as T29 |
+| T36 | closes the terminal, also with `force` | refused; the terminal and your change stay | A | **imitated**: `an_agent_cannot_force_close_over_the_persons_open_change` |
+| T37 | calls `stop` while your statement runs | your statement goes on, and the agent is told so | A | **imitated**: `an_agents_stop_leaves_the_persons_statement_running` |
+| T38 | runs a file, or one statement of it | refused, with its line in Activity | A, then S | **imitated**: `a_file_run_sends_nothing_into_the_users_transaction` |
+| T39 | edits, commits or undoes in a table tab | waits or is refused with no card; never ends yours | A | **imitated** through the tools: `the_users_transaction_is_the_users` (the session itself: T17) |
+| T40 | disconnects, or you release it | yours stays open and untouched | A | **none** |
+| T41 | is another agent, and the one that opened it has left | refused. **?2** | A, then S | **none**; by reading it goes through |
+
+### A4. What an agent may do in its own
+
+| Id | Case | Right outcome | Level | Today |
+|---|---|---|---|---|
+| T42 | `BEGIN`, a write and `COMMIT`, each in its own call, in its own terminal | runs; the row is there for another session; told as committed by the agent | A | **imitated**: `an_agents_own_commit_runs_without_asking` |
+| T43 | A savepoint and ROLLBACK TO it, then COMMIT | as T42, without what was rolled back | A | **none** |
+| T44 | `BEGIN; …; COMMIT` in one input, as a guest in your terminal, nothing open | runs, committed | A | **none** |
+| T45 | Its file run and its table edits, then its COMMIT | as T42 | A | **imitated**: `an_allowed_edit_runs_and_the_agent_commits_it` |
+
+### A5. When it changes
+
+| Id | When | Right outcome | Level | Today |
+|---|---|---|---|---|
+| T46 | You open one during the agent's preview pause | refused right before the send, nothing sent | A, then S | **imitated**: as T29 |
+| T47 | You open one while the agent's card waits, then press Allow | not sent, and the card's answer says why | A, then S | **none** |
+| T48 | You open one between two parts of the agent's file run | the rest is not sent and is listed as not run | A, then S | **none** |
+| T49 | You roll back the agent's while its next write waits behind it | that write is not sent | S | **part**: PostgreSQL only, `live_a_run_that_builds_on_a_rolled_back_transaction_is_not_sent` |
+| T50 | You roll back the agent's between two of its calls | its next write or COMMIT is refused once and told; a read goes | A | **imitated**: `a_commit_after_a_rollback_behind_the_agent_is_refused_once`, `a_read_goes_through_and_the_next_write_does_not` |
+| T51 | You stop the agent's statement | its transaction stays open and its own; it is told who stopped it | A | **none** |
+| T52 | The agent's statement fails on PostgreSQL | its own, failed: only ROLLBACK works, and it is told so | A | **imitated**: `an_aborted_transaction_says_only_rollback_works` |
+| T53 | The agent's read is stopped, and the stop hits the ROLLBACK after it | nothing stays open | S, MySQL and MariaDB | **FAILS** #266: then refused as the user's |
+| T54 | `SET @x = (SELECT …)` on a read-only connection | nothing stays open | S, MySQL and MariaDB | **FAILS** #266 |
+| T55 | The session is lost with yours open | you are told what was rolled back, and no run of an agent's takes that away | A | **part**: the loss is real in `live_keep_alive_marks_lost`; the words only in `a_lost_transaction_says_what_the_server_undid` |
+| T56 | The session is lost with the agent's open | its next write is refused once and told | A | **none** |
+| T57 | The agent reconnects, and the session with yours still answers | left as it is | S | **real**: `an_agents_reconnect_never_replaces_a_session_that_answers` |
+| T58 | The server falls silent with yours open | kept; nothing is given up unasked | S | **real**: `a_silent_server_never_costs_an_open_change_postgres`, `…_mysql`, `…_oracle` |
+| T59 | The idle time runs out | rolled back by Jnana, and both are told who did it | A | **imitated**: `an_idle_rollback_is_told_as_jnanas` |
+| T60 | A COMMIT is cut off, stopped, or answered with ROLLBACK | never told as committed, nor as rolled back where that isn't known | S | **real**: `live_a_late_cancel_never_loses_a_commit_silently`, `live_a_commit_answered_with_rollback_is_never_committed`, `live_mysql_a_stopped_commit_is_never_said_to_be_rolled_back` |
+| T61 | One with both your writes and the agent's is rolled back | the agent hears its own number, or none | A | **FAILS** #212: yours are counted too |
+| T62 | You close or quit over one with nothing counted on MySQL | asks, and says that it isn't known | A | **imitated**: `quitting_over_a_mysql_transaction_with_nothing_counted_asks` |
+
+---
+
+## B. What a file holds, and what its tab does
+
+**Asks** means: the bar with **Reload** and **Keep mine** is up, nothing is written, the tab keeps its text, and the status is not "Saved".
+
+In the F rows the file is real and the report of its change is made by hand. That is right for the outcome. Where the report itself was the fault, the row is W.
+
+### B1. The tab holds what the file held: nothing typed
+
+| Id | Event | Right outcome | Level | Today |
+|---|---|---|---|---|
+| F01 | Another program writes a new text | the tab takes it quietly, Saved, no bar | F | **real**: `a_change_on_disk_without_edits_reloads_quietly` |
+| F02 | A branch away and back | as F01, both times | W | **part**: as F01, reported by hand |
+| F03 | Deleted and made anew at once | as F01; never called gone | W | **part**: `a_file_made_anew_at_once_reloads_quietly`, reported by hand |
+| F04 | The file goes | text stays, "File deleted or moved", closing asks, nothing brings it back unasked | F | **real**: `a_deleted_file_s_text_is_never_lost_nor_brought_back_unasked` |
+| F05 | Back from gone with the same text | Saved, no bar | W | **none** |
+| F06 | Back from gone with another text, also one this tab held before | asks | F | **real**: `a_file_back_from_gone_with_another_text_asks`, `a_file_back_from_gone_with_a_text_held_before_asks` |
+
+### B2. Typed, not yet in the file
+
+| Id | Event | Right outcome | Level | Today |
+|---|---|---|---|---|
+| F07 | Another's text, reported | asks | F | **real**: `a_change_on_disk_under_pending_edits_asks_and_keep_mine_writes` |
+| F08 | Another's text, not reported; autosave or ⌘S | asks, the other's text stays | F | **real**: `a_write_never_replaces_a_version_nobody_reported` |
+| F09 | The same; the tab closes, the connection closes, or Jnana quits | closing the tab asks; else a draft is kept and comes back with the bar | F | **real**: `a_change_nobody_reported_keeps_the_text_through_closing`, `a_change_nobody_reported_keeps_the_text_through_quit` |
+| F10 | An earlier text of the tab's own is put back, not reported; ⌘S | asks | F | **real**: `saving_over_an_earlier_text_put_back_asks` |
+| F11 | Another program writes the very text the tab holds | Saved, no bar | F | **none** |
+| F12 | The file is gone; you type on | your typing writes it again, and only then Saved | F | **none** |
+| F13 | The file is gone; ⌘S | written again at its place, Saved | F | **real**: as F04 |
+| F14 | The file is gone; quit | a draft is kept, the file is not brought back | F | **real**: as F04 |
+| F15 | The write fails: no rights, disk full, folder gone | "Couldn't save" with the reason; text kept, never Saved, also after a second failure; closing asks | F | **real**: `two_failed_writes_never_read_as_saved`, `closing_a_tab_whose_save_fails_asks_and_loses_nothing` |
+| F16 | Jnana crashes while you type without a pause | the text comes back, but for the last moments | F | **none**; by reading autosave waits for a pause, so unbroken typing is on no disk |
+
+### B3. Typed and saved
+
+| Id | Event | Right outcome | Level | Today |
+|---|---|---|---|---|
+| F17 | `git restore` brings an earlier text of this tab, at once or after the file was gone | asks | F | **real**: `a_restore_over_typed_and_saved_text_asks`, `a_typed_file_back_from_gone_with_an_old_text_asks` |
+| F18 | `git restore` or a branch brings a text this tab never held | what you typed can be had back. **?3** | F | **FAILS**, no issue yet: reloaded quietly and Undo cleared, so the typed text is nowhere |
+| F19 | Stash, then pop | asks at the stash; at the pop the bar goes, Saved | W | **part**: `the_bar_goes_when_the_file_holds_the_tabs_text_again`, reported by hand, though the missing report was the fault |
+| F20 | Late or repeated reports of the tab's own writes | no bar | F | **real**: `twenty_quick_saves_of_the_tab_never_ask`, `a_file_tab_edited_and_run_at_once_never_reports_its_own_writes` |
+| F21 | You type and press ⌘S as an automatic write has just landed | no bar, newest text saved | F | **real**: `saving_while_a_landed_write_is_not_yet_recorded_does_not_ask` |
+
+### B4. The bar is up
+
+| Id | Event | Right outcome | Level | Today |
+|---|---|---|---|---|
+| F22 | Reload | takes what the file holds at the press; Undo brings yours back | F | **real**: `reload_takes_what_the_file_holds_when_pressed`, `undo_brings_the_text_back_after_reload` |
+| F23 | Reload, and the file is gone or can't be read | nothing is taken, the bar says why | F | **real**: as F22 |
+| F24 | Keep mine, or ⌘S and Replace | your text is written and the bar goes | F | **real**: `saving_over_a_changed_file_asks_first` |
+| F25 | The same, and the file changed once more | nothing is written, asks again | F | **real**: as F24 |
+| F26 | Another program writes yet another text | the bar is about the newest | F | **none** |
+| F27 | The file goes back to what this tab last saved, with newer typing in the tab | never a stale version: the bar offers what is there, or goes and the typing is saved | F | **none** |
+| F28 | You type on; Jnana crashes | the text is in a draft | F | **real**: `held_text_is_drafted_while_typing` |
+| F29 | Close, quit | the tab asks; quitting keeps a draft that comes back with the bar | F | **real**: `a_file_changed_on_disk_is_asked_about_and_keeps_its_text`, `quitting_keeps_the_text_of_a_file_changed_on_disk` |
+
+### B5. Letters that couldn't be read
+
+| Id | Event | Right outcome | Level | Today |
+|---|---|---|---|---|
+| F30 | Autosave, ⌘S, close or quit on a file that isn't UTF-8 | its bytes never change; the typed text is kept and said to be unsaved | F | **real**: `a_file_that_isnt_utf8_keeps_its_bytes`, `a_file_that_isnt_utf8_is_never_written` |
+| F31 | A statement holding such letters is run | not sent, and said | F | **real**: `a_statement_with_unread_letters_is_never_sent`, `unread_letters_stay_unsent_until_reload_or_keep_mine` |
+| F32 | The file becomes UTF-8, nothing typed | taken quietly, statements run again | F | **none** |
+| F33 | The file becomes UTF-8 under typed text | asks | F | **real**: as F31 |
+| F34 | Undo after Reload brings the unread letters back | asks before writing them | F | **real**: `a_badly_read_text_undone_back_is_asked_about` |
+| F35 | A byte order mark | stays in the file, never in the text | F | **real**: `a_byte_order_mark_stays_in_the_file_and_out_of_the_text` |
+| F36 | Save as over another file that isn't UTF-8, which you chose to replace | replaced | F | **FAILS** #243: refused |
+
+### B6. While a write is under way, and places
+
+| Id | Event | Right outcome | Level | Today |
+|---|---|---|---|---|
+| F37 | You rename the file, or its folder, in Jnana during a write | the newest text at the new place; the old one doesn't come back | F | **real** for a file: `a_write_racing_a_rename_ends_up_at_the_new_path`, `an_older_write_never_replaces_newer_text_after_a_rename` |
+| F38 | You move it to the trash in Jnana during a write | it doesn't come back; the text stays in the tab | F | **none** for the write under way; afterwards `a_tab_follows_its_file_when_renamed_and_keeps_its_text_when_trashed` |
+| F39 | ⌘S or close during a write | the newest text lands last | F | **real**: `a_save_by_hand_during_a_write_lands_last`, `closing_mid_write_keeps_the_newest_and_twins_do_not_overwrite` |
+| F40 | A write takes longer than 5 s | no false bar, and Saved only when it landed | F | **none** |
+| F41 | ⌘S or close while a slow folder is written | the window stays alive | F | **FAILS** #252 |
+| F42 | One folder hangs | files elsewhere are saved as always | F | **none** |
+| F43 | The file's folder is made only by its first save | watched from then on | W | **real**: `a_folder_made_later_is_watched` |
+| F44 | The folder is renamed outside Jnana, and later comes back | gone, as F04, then watched again | W | **FAILS** #235: not watched again |
+
+### B7. One file in two tabs
+
+| Id | Event | Right outcome | Level | Today |
+|---|---|---|---|---|
+| F45 | One tab saves, the other has nothing typed | the other takes it, also a text it once held, also when opened through a link | F | **real**: `one_file_in_two_tabs_never_loses_either_text`, `a_text_held_once_and_written_back_by_another_tab_is_taken`, `two_spellings_of_a_file_are_one` |
+| F46 | Both have typed | the first saved has the file; the other keeps its text and asks | F | **real**: `one_file_in_two_tabs_never_loses_either_text` |
+
+### B8. An agent at the file
+
+| Id | Event | Right outcome | Level | Today |
+|---|---|---|---|---|
+| F47 | The bar is up: it edits, saves, runs, renames, moves or deletes | refused with the reason; file and text stay; reading works | F | **real**: `an_agent_leaves_a_file_changed_on_disk_to_the_user` |
+| F48 | It edits, and the save after it finds another's text | told that its edit isn't on disk yet | F | **FAILS** #235: told that it worked |
+| F49 | The file is gone: it edits | the file doesn't come back unless you save it, and the agent is told | F | **FAILS**, no issue yet: by reading the edit is saved and brings it back, while `save_file` refuses |
+| F50 | Its delete card waits while you type, or while the file changes | your text stays; the card says that the file changed | F | **real**: `a_delete_card_does_not_take_text_typed_while_it_waited`, `a_delete_card_says_the_file_changed_on_disk` |
+| F51 | The file isn't UTF-8: it edits or saves | refused, the bytes stay | F | **real**: `an_agent_never_writes_a_file_that_isnt_utf8` |
+
+---
+
+## Questions only the user can answer
+
+1. **?1 (T08)** On PostgreSQL and MySQL, `SELECT … FOR UPDATE` without `BEGIN` frees its rows at once. Shall Jnana say so under the result, so that nobody believes they are locked?
+2. **?2 (T41)** An agent left with its transaction open. May another agent commit it or roll it back, or only you? The table says: only you.
+3. **?3 (F18)** You typed and saved, and another program then puts a text in the file that the tab never held. Shall the tab ask, or take the new text quietly and keep yours in Undo?
