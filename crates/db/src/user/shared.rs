@@ -193,14 +193,14 @@ impl UserSession {
     /// back to either way: a failure would break a PostgreSQL transaction,
     /// and rules left immediate would refuse the person's next deferred row.
     /// `Err`: what to say, and no COMMIT is sent.
-    pub(super) async fn check_deferred(&self) -> Result<(), (String, Option<ErrorKind>)> {
+    pub(super) async fn check_deferred(&self) -> Result<(), String> {
         const POINT: &str = "jnana_rules";
         if self.snapshot().txn.is_some_and(|t| t.writes.aborted()) {
             let said = "Not committed: the transaction has failed, and the server would roll back everything in it. It stays as it is until it is rolled back, whole or to a savepoint.";
-            return Err((said.to_string(), Some(ErrorKind::Refused)));
+            return Err(said.to_string());
         }
-        let unchecked = |(e, kind): (String, Option<ErrorKind>)| {
-            (format!("Not committed: Jnana couldn’t check the rules that are checked at COMMIT.\n{e}"), kind)
+        let unchecked = |(e, _): (String, Option<ErrorKind>)| {
+            format!("Not committed: Jnana couldn’t check the rules that are checked at COMMIT.\n{e}")
         };
         self.own_step(&format!("SAVEPOINT {POINT}")).await.map_err(unchecked)?;
         let met = self.own_step("SET CONSTRAINTS ALL IMMEDIATE").await;
@@ -208,8 +208,8 @@ impl UserSession {
         if self.engine() == Engine::Postgres && back.is_ok() {
             let _ = self.own_step(&format!("RELEASE SAVEPOINT {POINT}")).await;
         }
-        met.map_err(|(e, kind)| {
-            (format!("Not committed: a rule that is checked at COMMIT isn’t met, and the transaction stays open with every change in it.\n{e}"), kind)
+        met.map_err(|(e, _)| {
+            format!("Not committed: a rule that is checked at COMMIT isn’t met, and the transaction stays open with every change in it.\n{e}")
         })?;
         back.map_err(unchecked)
     }

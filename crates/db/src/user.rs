@@ -941,7 +941,10 @@ impl UserSession {
             };
             match opened {
                 // The guard failed: the statement was not sent.
-                Err((e, kind)) => (StreamOutcome::Error(e), kind.or(Some(ErrorKind::Server))),
+                Err((e, kind)) => {
+                    let lost = kind.filter(|k| matches!(k, ErrorKind::SessionLost | ErrorKind::Cancelled));
+                    (StreamOutcome::Error(e), lost.or(Some(ErrorKind::Refused)))
+                }
                 // Dropped between the guard and the statement: only the
                 // guard's ROLLBACK goes out.
                 Ok(()) if !closing_guard && !Self::run_may_send() => {
@@ -1039,23 +1042,17 @@ impl UserSession {
                         true => self.check_deferred().await.err(),
                         false => None,
                     };
-                    let mut not_sent = false;
                     let (mut outcome, kind) = match (&shield, unmet) {
                         // No way back could be set: not sent.
-                        (Some(Err((e, kind))), _) => {
-                            not_sent = true;
-                            (StreamOutcome::Error(e.clone()), *kind)
-                        }
-                        (_, Some((e, kind))) => {
-                            not_sent = true;
-                            (StreamOutcome::Error(e), kind)
-                        }
+                        (Some(Err((e, _))), _) => (StreamOutcome::Error(e.clone()), Some(ErrorKind::Refused)),
+                        (_, Some(e)) => (StreamOutcome::Error(e), Some(ErrorKind::Refused)),
                         _ => self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await,
                     };
+                    // `send` refuses (sends nothing) on a replaced session.
+                    sent = kind != Some(ErrorKind::Refused) && !sink.not_sent();
                     if let Some(Ok(point)) = &shield {
                         // Stopped before it went: nothing of it to speak of.
-                        let went = !not_sent && kind != Some(ErrorKind::Refused) && !sink.not_sent();
-                        self.leave_shield(point, stmt, went, &mut outcome).await;
+                        self.leave_shield(point, stmt, sent, &mut outcome).await;
                     }
                     if let Some(before) = &held_before {
                         let agent = agent_name.as_deref();
@@ -1091,8 +1088,6 @@ impl UserSession {
                     {
                         gate::explain_read_only_refusal(e);
                     }
-                    // `send` refuses (sends nothing) on a replaced session.
-                    sent = kind != Some(ErrorKind::Refused) && !sink.not_sent();
                     // A statement the server couldn't parse opened no table
                     // and no transaction: the ROLLBACK after a read alone
                     // would end nothing, and only empty the server's list.

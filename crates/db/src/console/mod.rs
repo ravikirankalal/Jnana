@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Engine, Outcome, ResultSet, StatementResult};
+use crate::{Engine, ErrorKind, Outcome, ResultSet, StatementResult};
 
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
 pub use run::{AfterLoad, Copied, after_failed_load, copy_in, copy_out, describe, server_output};
@@ -636,6 +636,13 @@ impl Console {
         (self.settings.serveroutput && !shown.is_empty()).then(|| shown.join("\n"))
     }
 
+    /// The ROLLBACK of `WHENEVER SQLERROR EXIT` isn't sent after the
+    /// statement last observed, so a later one of the user's isn't taken for
+    /// it.
+    pub fn exit_sends_nothing(&mut self) {
+        self.exit_pending = false;
+    }
+
     /// PostgreSQL: whether the open transaction has failed, as the session
     /// says after the statement last observed. Its word outranks the guess
     /// from an error: Jnana may have gone back to a savepoint of its own.
@@ -683,6 +690,11 @@ impl Console {
                 }
             }
             return OnError::Continue;
+        }
+        // What wasn't sent ends the input, and Jnana sends nothing of its own
+        // after it: the rest was written for a run that had it.
+        if matches!(result.error_kind, Some(ErrorKind::Refused | ErrorKind::SessionLost)) {
+            return OnError::Stop { then: None };
         }
         match self.engine {
             Engine::Postgres if self.vars.get("ON_ERROR_STOP").is_some_and(|v| truthy(v)) => OnError::Stop { then: None },

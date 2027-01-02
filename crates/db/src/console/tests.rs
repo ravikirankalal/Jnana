@@ -533,6 +533,15 @@ fn sqlplus_whenever_sqlerror() {
         c.observe(&rollback, false);
         assert_eq!(c.format(&rollback, false), "\nRollback complete.");
     }
+    // What wasn't sent ends the input whatever the setting, with nothing
+    // sent after it, and a later ROLLBACK isn't taken for Jnana's.
+    let unsent = StatementResult { error_kind: Some(crate::ErrorKind::Refused), ..failed };
+    assert_eq!(c.observe(&unsent, false), OnError::Stop { then: None });
+    c.parse("WHENEVER SQLERROR CONTINUE");
+    assert_eq!(c.observe(&unsent, false), OnError::Stop { then: None });
+    let rollback = ok("ROLLBACK");
+    c.observe(&rollback, false);
+    assert_eq!(c.format(&rollback, false), "\nRollback complete.");
 }
 
 fn ok(sql: &str) -> StatementResult {

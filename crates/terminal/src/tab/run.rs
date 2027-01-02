@@ -418,38 +418,32 @@ async fn run_sql(
                 };
             }
             push(this, id, lines, mark, cx)?;
-            // What Jnana didn't send ends an agent's input: the rest was
-            // written for a run that had it (a COMMIT after a BEGIN that
-            // wasn't sent would save your work).
-            if r.error_kind == Some(jnana_db::ErrorKind::Refused)
-                && matches!(on_error, OnError::Continue)
-                && this.read_with(cx, |t, _| matches!(t.run_who(id), Who::Agent(_))).ok()?
-            {
-                on_error = OnError::Stop { then: None };
-            }
             // A program that wasn't created: nothing pasted with it is sent.
             let no_program = matches!(r.outcome, jnana_db::Outcome::Error(_) | jnana_db::Outcome::Unknown(_)) && console::creates_program(&r.sql);
             match on_error {
                 OnError::Continue if no_program => Some(Flow::NotSent),
                 OnError::Continue => Some(Flow::Next(Vec::new())),
                 OnError::Stop { then } => {
-                    if let (Some(end), Some(session)) = (then, &session) {
+                    // Never for an agent's block, whose typo would roll
+                    // back your work: its input ends and nothing is sent.
+                    let agents = this.read_with(cx, |t, _| matches!(t.run_who(id), Who::Agent(_))).ok()?;
+                    if agents && then.is_some() {
+                        this.update(cx, |t, _| t.console.exit_sends_nothing()).ok()?;
+                    }
+                    if let (Some(end), Some(session), false) = (then, &session, agents) {
                         let sql = match end {
                             EndTxn::Commit => "COMMIT",
                             EndTxn::Rollback => "ROLLBACK",
                         };
-                        // Sent for whoever's block this is.
-                        let who = this.read_with(cx, |t, _| t.run_who(id)).ok()?;
-                        let (handle, done) = session.start_console(sql, 0, record::request(who, &title, None, None));
+                        let (handle, done) = session.start_console(sql, 0, record::request(Who::You, &title, None, None));
                         let ended = done.await;
                         drop(handle);
                         match ended {
-                            // An agent's, over something of yours: not sent,
-                            // and never told as sent.
+                            // Not sent, and never told as sent.
                             Ok(Gated::Ran(r)) if r.error_kind == Some(jnana_db::ErrorKind::Refused) => {
                                 let why = match &r.outcome {
-                                    jnana_db::Outcome::Error(e) if e != jnana_db::NEEDS_WORD => e.as_str(),
-                                    _ => "it needs your word",
+                                    jnana_db::Outcome::Error(e) => e.as_str(),
+                                    _ => "refused",
                                 };
                                 let line = Line::muted(format!("{sql} not sent: {why} (WHENEVER SQLERROR EXIT)"));
                                 push(this, id, vec![line], Mark::Refused, cx)?;
