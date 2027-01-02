@@ -169,6 +169,9 @@ fn file_lost(f: &QueryTab, connection: Uuid, cx: &App) -> bool {
 fn file_state(tab: &Entity<QueryTab>, connection: Uuid, cx: &App) -> Value {
     let f = tab.read(cx);
     let (state, why) = match connection_word(connection, cx) {
+        // Manual, and its session gone: nothing runs until the user's
+        // Reconnect, so it is said now, not when a run is refused.
+        _ if f.waits_for_users_reconnect(cx) => ("lost", Some("the tab lost its session and waits for the user's Reconnect".to_string())),
         ("lost", _) if !file_lost(f, connection, cx) => ("connected", None),
         said => said,
     };

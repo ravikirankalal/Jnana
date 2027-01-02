@@ -513,6 +513,14 @@ impl QueryTab {
         self.lost_strip.as_ref().is_some_and(LostStrip::waits_for_session)
     }
 
+    /// Whether the session this tab holds is lost. A tab's own Reconnect
+    /// asks this, or whether the whole connection is lost: another tab's
+    /// lost session is not its to wait for.
+    pub(super) fn held_session_lost(&self, cx: &gpui_kit::App) -> bool {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        self.own_session_key(cx).and_then(|key| registry.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost)
+    }
+
     /// Whether the last Reconnect failed and nothing has worked since.
     pub fn reconnect_failed(&self) -> bool {
         matches!(self.lost_strip, Some(LostStrip::Failed { .. }))
@@ -568,10 +576,9 @@ impl QueryTab {
         // A connection with nothing of its own to bring back says nothing
         // more of this tab: it takes its session now. Else its answer is
         // waited for (`on_session_status`).
-        let held_lost = self.own_session_key(cx).and_then(|key| registry.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
         let now = registry.status(id) == ConnStatus::Connected
-            && !registry.has_lost_session(id)
-            && !held_lost
+            && !registry.connection_lost(id)
+            && !self.held_session_lost(cx)
             && !registry.tunnel_silent(id)
             && registry.worst_link(id) != Some(jnana_db::Link::Reconnecting);
         if now {
@@ -1239,14 +1246,17 @@ impl QueryTab {
             return;
         }
         let connections = ConnectionRegistry::global(cx).read(cx);
+        // Its own session, or the whole connection: another tab's lost
+        // session, and a Reconnect that failed on it, are not this tab's.
+        let mine = connections.connection_lost(id) || self.held_session_lost(cx);
         // A Reconnect that failed while other sessions live on leaves the
         // status as it was: its reason ends the wait.
-        let (status, by) = match connections.reconnect_error(id) {
+        let (status, by) = match connections.reconnect_error(id).filter(|_| mine) {
             Some((e, by)) => (ConnStatus::Failed(e.to_string()), by),
             None => (connections.status(id), connections.failed_by(id)),
         };
         match status {
-            ConnStatus::Connected if !connections.has_lost_session(id) => {
+            ConnStatus::Connected if !mine => {
                 // The connection being fine says nothing of this tab's
                 // session, which its Reconnect may have had nothing to
                 // replace: it takes one of its own before it says so.

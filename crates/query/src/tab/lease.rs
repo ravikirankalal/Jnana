@@ -347,8 +347,7 @@ impl QueryTab {
         // pool closed it): there is nothing for the connection to reconnect,
         // so the tab opens its own.
         let connections = ConnectionRegistry::global(cx).read(cx);
-        let held_lost = self.own_session_key(cx).and_then(|key| connections.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
-        if self.session_is_lost() && connections.status(id) == ConnStatus::Connected && !connections.has_lost_session(id) && !held_lost && !connections.reconnect_asks_first(id) {
+        if self.session_is_lost() && connections.status(id) == ConnStatus::Connected && !connections.connection_lost(id) && !self.held_session_lost(cx) && !connections.reconnect_asks_first(id) {
             return self.open_own_session(id, run_again, window, cx);
         }
         // Where the window asks first, nothing is under way to wait for (and
