@@ -213,7 +213,12 @@ impl ResultRows {
         self.order.is_empty()
     }
 
-    fn rows(&self) -> impl Iterator<Item = &[Option<Box<str>>]> {
+    pub fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+
+    /// The rows written, in order, each a cell per column.
+    pub fn rows(&self) -> impl Iterator<Item = &[Option<Box<str>>]> {
         let n = self.columns.len();
         self.order.iter().map(move |&r| &self.cells[r * n..r * n + n])
     }

@@ -266,6 +266,7 @@ The agent can only use terminals it opened, or adopted (see Terminals).
 ### Run answers
 
 What `run` and `read_terminal` send back, beyond the basics:
+- **Rows.** A block that brought rows has `columns`, `types`, `rows` (objects by column; a repeated name becomes `name_2`), `row_count` and `rows_truncated` (with `rows_note`), besides `output`; so has each statement of `run_file`, whose `row_count` replaces the old `rows` count. A column is numbers or booleans only when every value is exact as one, else strings; NULL is `null`. At most 1,000 rows or 1 MB a result. Stand-ins and long binary values stay as agents are told them (`values_not_shown`).
 - **Database errors.** An answer from a database error has `code: "db_error"`, and gains `sqlstate`, `db_code`, `detail` and `db_hint`, each only when the database gave it.
 - **`transaction`.**
   - `aborted: true` (PostgreSQL, after an error inside a transaction) means only ROLLBACK works; a COMMIT would roll back. `wait_transaction`'s `still_open` carries it too.
@@ -572,6 +573,76 @@ The server wins when the two disagree. A transaction the server says is open, wi
 ## Guides for agents
 
 The MCP `instructions` (`agents/bridge.rs`) hold only what an agent needs first, under 4,000 characters (a client may cut them there). The rest is here, and an agent reads each guide by name with `codemode.describe("table tab")`; `codemode.search` finds them too. The app reads them from this file (`agents/guides.rs`), so there is one text: edit it here, between the `guide:` marks.
+
+<!-- guide: code -->
+### Code
+
+One task is one `codemode` call. Put all its queries in one async function, read a result's rows and decide the next query from them, loop over ids or tables, and handle an error with `try`/`catch` and go on. Call again only when you must think about what came back or ask the user. Each query is still its own step the user sees: give it its own `reason` and `name`, and don't glue statements into one `sql` string.
+
+**What a run answers.** `blocks[]`, one per input: `status` (ok, error, refused, cancelled, …), `error` (code, message, sqlstate, …), `output` (the terminal's text, long values cut) and, for a result, `columns`, `types`, `rows` (objects keyed by column; a repeated name becomes `name_2`), `row_count`, `rows_truncated` (with `rows_note` on how to get the rest). A value is a number or boolean only when every value of its column is exact as one; decimals, big integers, dates and text are strings; NULL is `null`. Read values from `rows`. `run_file` has the same on each of its `statements`. A statement that wrote gives `rows_changed`. Every answer also carries `now` (your connections, open transactions and whose, what waits for the user) and `since_last_call` (what the user, you or Jnana did meanwhile, with `by`): read them instead of asking again.
+
+**What throws and what answers.** A call that did nothing throws `JnanaError` (`declined`, `refused`, `not_connected`, `needs_user`, …). A statement the database rejected does not throw: the answer says `status: "failed"` and the block has its `error`. Check it before using `rows`.
+
+**Cards.** A write waits for the user's Allow inside the call: your code pauses at that line and goes on with the answer; nothing is lost. `codemode` may answer `paused`: `wait { run }` picks it up.
+
+**Limits.** 200 `jnana.*` calls, 30 s of JavaScript (waits for the database and the user don't count), 30 minutes in all. Return only what you need: the returned value is cut at 100 KB.
+
+Explore a schema, then query it:
+
+```js
+async () => {
+  const found = await jnana.search_objects({ query: "invoice" });
+  const about = await jnana.describe({ objects: ["public.invoices"], connection: "Shop" });
+  const r = await jnana.run({ sql: "select status, count(*) as n from invoices group by status;", connection: "Shop", name: "Invoices by status", reason: "See what states invoices are in" });
+  return { found, about, states: r.blocks[0].rows };
+}
+```
+
+The next query from the last one's rows:
+
+```js
+async () => {
+  const late = await jnana.run({ sql: "select id, customer_id from orders where due < current_date and shipped_at is null limit 50;", name: "Late orders", reason: "Find late orders" });
+  const orders = late.blocks[0].rows;
+  if (orders.length === 0) return "nothing is late";
+  const ids = [...new Set(orders.map(o => o.customer_id))];
+  const who = await jnana.run({ sql: `select id, email from customers where id in (${ids.join(",")});`, name: "Their customers", reason: "Who is waiting" });
+  return { late: orders.length, customers: who.blocks[0].rows };
+}
+```
+
+A check over many tables, with a short summary:
+
+```js
+async () => {
+  const tables = ["orders", "order_lines", "customers"];
+  const summary = [];
+  for (const table of tables) {
+    try {
+      const r = await jnana.run({ sql: `select count(*) as n, count(*) filter (where created_at is null) as no_date from ${table};`, name: `Check ${table}`, reason: `Count rows of ${table} without a date` });
+      const block = r.blocks[0];
+      if (block.status !== "ok") summary.push({ table, error: block.error.message });
+      else if (Number(block.rows[0].no_date) > 0) summary.push({ table, ...block.rows[0] });
+    } catch (e) {
+      summary.push({ table, error: e.message });
+    }
+  }
+  return summary.length ? summary : "every table is fine";
+}
+```
+
+A write, looked at before it is kept:
+
+```js
+async () => {
+  const w = await jnana.run({ sql: "update jobs set status = 'queued' where status = 'stuck';", name: "Queue stuck jobs", reason: "Queue the stuck jobs again" });
+  const block = w.blocks[0];
+  const keep = block.status === "ok" && block.rows_changed <= 20;
+  await jnana.run({ sql: keep ? "commit;" : "rollback;", reason: keep ? "Keep the change" : "Too many rows: undo it" });
+  return { changed: block.rows_changed, kept: keep };
+}
+```
+<!-- /guide -->
 
 <!-- guide: table tab -->
 ### Table tab

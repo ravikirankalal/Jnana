@@ -180,7 +180,7 @@ there, together.
 | Reconnect | `refresh-cw` | a failed, dropped or closed connection |
 | A connection waiting for a click | `jnana-power` | the Restore card |
 | A code run (braces and play, in Code block cyan; not an actor) | `jnana-code-run` | the Agent panel's run heads only |
-| What an Agent-panel entry is about | one glyph per `EntryKind` (24 kinds; `KindMark`) | the Agent panel's rows and its legend board; ink by what it did (read muted, write yellow, delete and denied red, allowed and connect green, terminal violet, not run muted), never by how it ended |
+| What an Agent-panel entry is about | one glyph per `EntryKind` (24 kinds; `KindMark`) | the Agent panel's rows and its legend board; ink by what it did (a run that reads the primary green, other reads muted, write yellow, delete and denied red, allowed and connect green, terminal violet, not run muted), never by how it ended |
 | Sidebar · Inspector · Output panel · Dock right | `panel-left` · `panel-right` · `panel-bottom` · `columns-2` | window toggles, palette |
 | Activity | `activity` | palette |
 | Maximize · restore | `maximize-2` · `minimize-2` | panes |

@@ -86,7 +86,7 @@ pub(super) fn run_file_answer(
                 "name": name,
                 "sql": r.sql,
                 "status": status,
-                "rows": r.rows,
+                "row_count": r.rows,
                 "rows_changed": r.affected,
                 "message": message,
                 "elapsed_ms": r.elapsed_ms,
@@ -134,6 +134,12 @@ pub(super) fn run_file_answer(
             } else if i == shown && r.body == "rows" {
                 v["result"] = result.clone().unwrap_or(Value::Null);
             }
+            // The first result's typed rows are the statement's own.
+            if let Some(Value::Object(typed)) = v.get_mut("result").and_then(Value::as_object_mut).and_then(|r| r.remove("typed"))
+                && let Some(fields) = v.as_object_mut()
+            {
+                fields.extend(typed);
+            }
             v
         })
         .collect();
@@ -156,6 +162,11 @@ pub(super) fn run_file_answer(
         format!("{failed} of {total} {noun} failed{why}")
     });
     let names: Vec<Value> = statements.iter().map(|s| s["name"].clone()).collect();
+    // The statements hold their typed rows: not twice.
+    let mut result = result;
+    if let Some(fields) = result.as_mut().and_then(Value::as_object_mut) {
+        fields.remove("typed");
+    }
     let mut out = json!({
         "step": step,
         "status": status,

@@ -10,6 +10,7 @@ use jnana_terminal::Block;
 use serde_json::{Value, json};
 
 use super::MAX_LINES;
+use super::rows_json::{MAX_ROWS, add_rows};
 use crate::agents::errors::{AgentError, busy};
 
 /// A step's header from its queries' names: the name, or the first and
@@ -239,6 +240,16 @@ pub(in crate::agents) fn block_json(b: &Block) -> Value {
     // user didn't send it).
     if !b.joined.is_empty() {
         out["joined"] = json!(b.joined.iter().map(|j| json!({ "sql": j.sql, "note": j.note, "by": j.by.word() })).collect::<Vec<_>>());
+    }
+    // A result's rows, typed, for code to read (the text above is for eyes).
+    if let Some(table) = b.table.as_ref().filter(|t| !t.is_empty()) {
+        let result = table.first_rows_result_set(MAX_ROWS);
+        let cut_on_server = b.lines.iter().any(|l| l.text.starts_with("Showing the first ") && l.text.contains("stayed on the server"));
+        add_rows(&mut out, &result.columns, result.cells.chunks(result.columns.len()), table.rows.len(), cut_on_server);
+        if b.statements.len() > 1 {
+            let note = out["rows_note"].as_str().map_or_else(String::new, |n| format!("{n} "));
+            out["rows_note"] = json!(format!("{note}rows are the last result's; earlier ones are in output only."));
+        }
     }
     // The blocks folded into this one (its BEGIN's, its end's numbers): a
     // run that ended it answers with this block, not one of its own.

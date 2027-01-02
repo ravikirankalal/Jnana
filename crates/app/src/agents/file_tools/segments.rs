@@ -18,7 +18,7 @@ use super::confirm::{CONFIRM_WAIT, possible_reasons};
 use super::file_run::{Asked, FileRun, Ran, Which};
 use crate::agents::errors::{AgentError, window_gone};
 use crate::agents::prompts::Registered;
-use crate::agents::tools::sleep;
+use crate::agents::tools::{add_rows, sleep};
 
 /// Why a part of a run the user allowed on a card was not sent.
 pub(super) const CARD_CHANGED: &str = "the file changed while the approval card waited, so it no longer holds what was allowed";
@@ -201,6 +201,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             let g = grid.read(cx).delegate();
             let rows = g.export_rows();
             let n = rows.len().min(RESULT_ROWS);
+            // The same rows typed, for code (`answer.rs` puts them on the
+            // statement).
+            let mut typed = json!({});
+            add_rows(&mut typed, rows.columns(), rows.rows(), rows.len(), g.truncated());
             let shown = rows.only(&(0..n).collect::<Vec<_>>()).for_an_agent();
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
             let mut out = json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() });
@@ -210,6 +214,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             if shown.unshown() > 0 {
                 out["values_not_shown"] = json!(jnana_query::not_shown_note(shown.unshown()));
             }
+            out["typed"] = typed;
             out
         };
         let result = f.shown_results().map(|grid| grid_json(&grid));
