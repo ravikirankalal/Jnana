@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jnana_db::found::{Listener, Listening, Owner, Reach, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in, of_image, of_process};
+#[cfg(target_os = "linux")]
+use jnana_db::found::Reach;
+use jnana_db::found::{Listener, Listening, Owner, check_all, check_by_itself, ends_here, listening_now, may_knock, may_sign_in, of_image, of_process};
 use jnana_db::{ConnectionProfile, Engine, Environment, SshTunnel};
 
 /// A listener on this computer and how many connections it took.

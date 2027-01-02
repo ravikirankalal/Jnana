@@ -199,7 +199,14 @@ impl MenuRow {
             Some(family) => family.ink(cx),
             None => self.tone.fg(cx),
         };
-        let label = words(self.label.clone()).id(SharedString::from(format!("{}-label", self.id))).min_w_0().text_color(ink);
+        // In a popup the row itself says the label (its value) and the hint
+        // (its description): a `Label` node for either would say it twice.
+        // Drawn as a `Label` draws its words.
+        let bare = |text: SharedString| div().line_height(rems(1.25)).child(text);
+        let label = match self.in_popup {
+            true => bare(self.label.clone()).min_w_0().text_color(ink).into_any_element(),
+            false => words(self.label.clone()).id(SharedString::from(format!("{}-label", self.id))).min_w_0().text_color(ink).into_any_element(),
+        };
         let has_end = self.hint.is_some() || self.keys.is_some();
         let main: AnyElement = match &self.note {
             Some(note) => v_flex()
@@ -230,7 +237,10 @@ impl MenuRow {
                         .flex_none()
                         .gap_1()
                         .items_center()
-                        .children(self.hint.clone().map(|h| words(h).id(SharedString::from(format!("{}-hint", self.id))).text_xs().text_color(muted)))
+                        .children(self.hint.clone().map(|h| match self.in_popup {
+                            true => bare(h).text_xs().text_color(muted).into_any_element(),
+                            false => words(h).id(SharedString::from(format!("{}-hint", self.id))).text_xs().text_color(muted).into_any_element(),
+                        }))
                         .children(self.keys.map(|k| Keycap::chord(k).plain())),
                 )
             })
@@ -351,6 +361,23 @@ mod tests {
         harness::act(cx, window, |window, cx| window.click("mr-danger-row", cx));
         harness::act(cx, window, |window, cx| window.click("mr-off-row", cx));
         assert_eq!(clicks.get(), 1, "the live row was chosen once, the disabled row never");
+    }
+
+    #[gpui_kit::test]
+    fn in_a_popup_the_label_stands_once_in_the_tree(cx: &mut TestAppContext) {
+        use gpui_kit::component::menu::PopupMenu;
+        let built = std::cell::RefCell::new(None);
+        let window = harness::mount(cx, move |window, cx| {
+            let row = |menu: PopupMenu, _: &mut Window, cx: &mut gpui_kit::Context<PopupMenu>| {
+                menu.item(MenuRow::new("mr-pop", "Make this the default").note("New tabs start there.").into_item(cx))
+            };
+            built.borrow_mut().get_or_insert_with(|| PopupMenu::build(window, cx, row)).clone().into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("mr-pop").value(), Some("Make this the default"));
+            assert!(window.try_find("mr-pop-label").is_none(), "no second node of it");
+            assert!(window.try_find("mr-pop-note").is_some(), "the note is read still");
+        });
     }
 
     #[gpui_kit::test]
