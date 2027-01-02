@@ -505,6 +505,15 @@ impl Workspace {
         );
     }
 
+    /// The sessions whose open transaction quitting asks about, but for the
+    /// transactions of the `given_up` tabs. Reads only.
+    pub(super) fn transactions_asked(&self, given_up: &[gpui_kit::EntityId], cx: &App) -> Vec<jnana_connections::SessionKey> {
+        let ids = self.conns.tabs().iter().map(|t| t.id);
+        let mut keys: Vec<jnana_connections::SessionKey> = ids.flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+        keys.retain(|key| super::connection::uncommitted_tab(*key, cx).is_none_or(|tab| !given_up.contains(&tab)));
+        keys
+    }
+
     /// Quit and window close: everything is saved without asking (untitled
     /// text as drafts). Then every open transaction holding writes, Confirm
     /// commits on or off, gets the close guard (Commit, Roll back or
@@ -514,9 +523,7 @@ impl Workspace {
     /// whose ROLLBACK the server has not answered (quitting).
     pub(super) fn flush_before_leaving(&mut self, given_up: &[gpui_kit::EntityId], window: &mut Window, cx: &mut Context<Self>, then: Then) {
         self.save_for_leaving(cx);
-        let ids: Vec<uuid::Uuid> = self.conns.tabs().iter().map(|t| t.id).collect();
-        let mut keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
-        keys.retain(|key| super::connection::uncommitted_tab(*key, cx).is_none_or(|tab| !given_up.contains(&tab)));
+        let keys = self.transactions_asked(given_up, cx);
         if keys.is_empty() {
             then(self, true, window, cx);
             return;

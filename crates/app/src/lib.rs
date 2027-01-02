@@ -33,6 +33,7 @@ pub mod import_dbeaver;
 pub mod reporting;
 pub mod merge;
 pub mod menus;
+pub mod quit_events;
 mod nav;
 mod palette;
 mod places;
@@ -88,6 +89,18 @@ pub fn init(cx: &mut App) {
 #[doc(hidden)]
 pub fn quit_requested(cx: &App) -> bool {
     workspace::leaving::quit_requested(cx)
+}
+
+/// Jnana's own decision to quit: the one way it tells the platform to.
+pub fn quit_now(cx: &mut App) {
+    workspace::leaving::quit_now(cx);
+}
+
+/// What a quit from the system finds: `true` when it is held for the question
+/// ⌘Q shows. For the headless tests.
+#[doc(hidden)]
+pub fn hold_outside_quit(cx: &mut App) -> bool {
+    workspace::leaving::hold_outside_quit(cx)
 }
 
 /// The Dock icon (or opening the app again) brings the window forward.

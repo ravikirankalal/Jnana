@@ -322,7 +322,7 @@ impl Workspace {
         let (system, app) = (updater(cx).read(cx).system(), app.to_path_buf());
         jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::Leave, window, cx, move |window, cx| {
             match system.open_after_exit(std::process::id(), &app) {
-                Ok(()) => cx.quit(),
+                Ok(()) => super::leaving::quit_now(cx),
                 // Installed, but it can't be opened again by itself: stay.
                 Err(e) => say("The update is installed", format!("Jnana couldn’t arrange to open again: {e}. Quit and open it yourself."), window, cx),
             }

@@ -79,7 +79,7 @@ fn push(cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
 
 /// `shop (confirm)` in front with a simulated session (no server), and
 /// its query tab.
-fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Entity<QueryTab>) {
+pub(crate) fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Entity<QueryTab>) {
     ui.settle_connection(cx);
     ui.act(cx, |_, cx| {
         let mut p = ConnectionProfile::new(Engine::Postgres);
@@ -108,7 +108,7 @@ fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Enti
 
 /// The session publishes an open transaction holding the UPDATE (42 rows,
 /// rolling back by itself in 5 min), and `tab`'s run records its writes.
-fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<QueryTab>, marks: Vec<usize>) -> TxnId {
+pub(crate) fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<QueryTab>, marks: Vec<usize>) -> TxnId {
     let txn = TxnId::for_test(1);
     let now = Instant::now();
     let info = TxnInfo {

@@ -69,6 +69,44 @@ fn a_commit_under_way_is_not_said_to_roll_back(cx: &mut TestAppContext) {
     assert_eq!(db.calls().last().map(String::as_str), Some("commit"), "no roll back behind a commit");
 }
 
+/// What a log out or the Dock's Quit finds.
+fn from_outside(ui: &Ui, cx: &mut TestAppContext) -> bool {
+    let mut held = false;
+    ui.act(cx, |_, _| ());
+    cx.update(|cx| held = jnana::hold_outside_quit(cx));
+    cx.run_until_parked();
+    held
+}
+
+#[gpui_kit::test]
+fn a_quit_from_outside_goes_on_when_nothing_is_at_stake(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    assert!(!from_outside(&ui, cx));
+    assert!(!warned(&ui, cx) && !quitting(cx), "the system quits it: nothing asked, nothing of its own");
+}
+
+#[gpui_kit::test]
+fn a_quit_from_outside_is_held_for_the_open_transaction_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = crate::connections::confirming_session(&ui, cx);
+    crate::connections::open_txn(cx, id, &tab, vec![0]);
+    assert!(from_outside(&ui, cx), "held for the question ⌘Q shows");
+    assert!(!quitting(cx));
+    // Asked again with the question up: Jnana goes, and asks nothing more.
+    assert!(!from_outside(&ui, cx));
+}
+
+#[gpui_kit::test]
+fn a_quit_from_outside_is_held_for_an_edit_not_applied(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    unapplied_edit(&ui, cx);
+    assert!(from_outside(&ui, cx));
+    assert!(warned(&ui, cx) && !quitting(cx));
+    ui.click(cx, "quit-warning-primary");
+    assert!(quitting(cx), "answered, Jnana quits by itself");
+}
+
 #[gpui_kit::test]
 fn with_nothing_at_stake_it_quits_without_asking(cx: &mut TestAppContext) {
     let ui = boot(cx);
