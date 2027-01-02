@@ -133,15 +133,19 @@ pub(in crate::agents) fn transaction_of(key: Option<jnana_connections::SessionKe
 /// the user's write, as if it were its own).
 pub(in crate::agents) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &App) -> Option<Value> {
     let txn = transaction_of(t.session_key(), t.connection(), cx)?;
-    let (agent, yours) = t.txn_writers();
-    Some(if agent.is_none() && yours {
-        users_transaction(txn)
-    } else if t.agent_own_txn().is_some() {
+    Some(if t.agent_own_txn().is_some() {
         let limit = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).and_then(|p| p.auto_rollback);
         agents_own_transaction(txn, limit)
     } else {
-        txn
+        users_transaction(txn)
     })
+}
+
+/// The open transaction in file tab `f`'s own session, for a tool's answer,
+/// told as the user's when it isn't the agent's own.
+pub(in crate::agents) fn transaction_of_file(f: &jnana_query::QueryTab, cx: &App) -> Option<Value> {
+    let txn = transaction_of(f.session_key(cx), f.connection(cx)?, cx)?;
+    Some(if f.users_txn_open(cx) { users_transaction(txn) } else { txn })
 }
 
 /// A transaction the agent began itself (its BEGIN; none of the user's
@@ -184,7 +188,7 @@ pub(in crate::agents) fn users_transaction(mut open: Value) -> Value {
     open["next"] = json!("wait_transaction");
     if open["aborted"].as_bool() == Some(true) {
         // Aborted, but still the user's: they roll it back, not the agent.
-        open["message"] = json!("The user's own transaction in this terminal is aborted by an error: only ROLLBACK works. It is theirs to roll back: don't send ROLLBACK yourself. A write you run here waits until it ends. Call wait_transaction to learn how it ended.");
+        open["message"] = json!("The user's own transaction in this terminal is aborted by an error: only ROLLBACK works. It is theirs to roll back: don't send ROLLBACK yourself. A write you run here waits until it ends; anything else isn't sent here meanwhile, so read in a terminal of your own. Call wait_transaction to learn how it ended.");
         return open;
     }
     let writes = match open["writes"].as_u64() {
@@ -193,7 +197,7 @@ pub(in crate::agents) fn users_transaction(mut open: Value) -> Value {
         None => "writes".to_string(),
     };
     open["message"] = json!(format!(
-        "The user has a transaction of their own open in this terminal ({writes}, not committed yet). It is theirs to commit or roll back: don't send COMMIT or ROLLBACK. A write you run here waits for their Commit or Roll back before they can allow it. Call wait_transaction to learn how it ended."
+        "The user has a transaction of their own open in this terminal ({writes}, not committed yet). It is theirs to commit or roll back: don't send COMMIT or ROLLBACK. A write you run here waits for their Commit or Roll back before they can allow it; anything else isn't sent here meanwhile, so read in a terminal of your own. Call wait_transaction to learn how it ended."
     ));
     open
 }

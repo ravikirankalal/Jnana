@@ -17,7 +17,7 @@ use super::answer::{file_transaction, run_file_answer};
 use super::left::{closed_before_the_run, say_left, tab_closed};
 use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
 use super::naming::{name_statements, names_json, names_landed};
-use super::segments::{CARD_CHANGED, plan_segments, run_segments};
+use super::segments::{CARD_CHANGED, KEPT_OUT, plan_segments, run_segments};
 use super::settle::settle_when_ended;
 use super::unsent::{WAITING_OUTCOME, connecting_answer, list_unsent_in_tab, still_to_run, unsent_cause, unsent_json};
 use jnana_query::CardSql;
@@ -218,6 +218,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         && (n == 0 || n > count)
     {
         return Err(bad_args("statement", format!("the file has {count} statements; \"statement\" is 1-based")));
+    }
+    // An agent sends nothing into your transaction, reads too.
+    let (first, last) = statement.map_or((1, count), |n| (n, n));
+    if cx.update(|cx| file.read(cx).agent_kept_out(first, last, cx)) {
+        return Err(err(Code::NeedsUser, format!("{KEPT_OUT}: nothing was run. Run it in a terminal of your own (run with connection), or call wait_transaction.")));
     }
     // Closed while the card waited: nothing is written into it or sent.
     if cx.update(|cx| tab_closed(&file, t, cx)) {
@@ -605,8 +610,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             if let Some(key) = key {
                 crate::agents::wait_tools::note_file_session(file.entity_id(), key, cx);
             }
-            let f = file.read(cx);
-            crate::agents::tools::transaction_of(key, f.connection(cx)?, cx)
+            crate::agents::tools::transaction_of_file(file.read(cx), cx)
         });
         let id = file.entity_id().as_u64();
         out["transaction"] = file_transaction(txn, id);

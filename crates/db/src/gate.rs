@@ -727,33 +727,6 @@ pub fn ends_txn(stmt: &str, engine: Engine) -> bool {
         || prepares(stmt, engine)
 }
 
-/// Whether `stmt` would end the transaction open before it or take part of
-/// it back: what an agent never sends into one that isn't its own. Besides
-/// [`ends_txn`]: `ROLLBACK TO [SAVEPOINT]`, and MySQL turning autocommit on,
-/// which commits.
-pub fn ends_or_takes_back(stmt: &str, engine: Engine) -> bool {
-    let words = sql::leading_keywords(stmt, 3);
-    let word = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
-    ends_txn(stmt, engine)
-        || (word(0) == "ROLLBACK" && (word(1) == "TO" || (matches!(word(1), "WORK" | "TRANSACTION") && word(2) == "TO")))
-        || (engine == Engine::MySql && matches!(crate::engine::mysql::dialect::autocommit_set(stmt), Some(Some(true) | None)))
-}
-
-/// Whether what `stmt` does to an open transaction isn't in its text: it
-/// runs text or code held elsewhere (a prepared statement, `EXECUTE
-/// IMMEDIATE`, a procedure, an anonymous block or a compound statement),
-/// which may commit or roll back.
-pub fn effect_unseen(stmt: &str, engine: Engine) -> bool {
-    let run = match engine {
-        Engine::MySql => crate::engine::mysql::dialect::run_by(stmt).unwrap_or(stmt),
-        _ => stmt,
-    };
-    let first = sql::leading_keywords(run, 1).into_iter().next().unwrap_or_default();
-    safety::runs_a_program(run, engine)
-        || matches!(first.as_str(), "EXECUTE" | "EXEC" | "CALL" | "DO" | "DECLARE")
-        || (engine == Engine::Oracle && first == "BEGIN")
-}
-
 /// PostgreSQL's `PREPARE TRANSACTION`: the open one is set aside.
 fn prepares(stmt: &str, engine: Engine) -> bool {
     engine == Engine::Postgres && sql::prepared_as(stmt).is_some()
@@ -1222,64 +1195,6 @@ mod tests {
 
     fn idle() -> GateState {
         GateState::idle(Epoch::FIRST)
-    }
-
-    /// What an agent never sends into a transaction that isn't its own, in
-    /// each engine's words.
-    #[test]
-    fn what_ends_or_takes_back_a_transaction() {
-        for (engine, stmt) in [
-            (Postgres, "COMMIT"),
-            (Postgres, "END"),
-            (Postgres, "ABORT"),
-            (Postgres, "ROLLBACK AND CHAIN"),
-            (Postgres, "rollback work to savepoint a"),
-            (Postgres, "PREPARE TRANSACTION 'x'"),
-            (MySql, "BEGIN"),
-            (MySql, "START TRANSACTION"),
-            (MySql, "ROLLBACK TO a"),
-            (MySql, "SET autocommit = 1"),
-            (MySql, "SET PASSWORD = 'x'"),
-            (MySql, "RESET MASTER"),
-            (MySql, "START REPLICA"),
-            (MySql, "DROP TABLE t"),
-            (Oracle, "ROLLBACK"),
-            (Oracle, "ROLLBACK TO SAVEPOINT a"),
-            (Oracle, "TRUNCATE TABLE t"),
-        ] {
-            assert!(ends_or_takes_back(stmt, engine), "{engine:?} {stmt}");
-        }
-        for (engine, stmt) in [
-            (Postgres, "BEGIN"),
-            (Postgres, "SAVEPOINT a"),
-            (Postgres, "RELEASE SAVEPOINT a"),
-            (Postgres, "DROP TABLE t"),
-            (Postgres, "SELECT 'rollback'"),
-            (MySql, "SET autocommit = 0"),
-            (MySql, "UPDATE t SET a = 1"),
-            (Oracle, "ALTER SESSION SET nls_date_format = 'YYYY'"),
-        ] {
-            assert!(!ends_or_takes_back(stmt, engine), "{engine:?} {stmt}");
-        }
-    }
-
-    /// Text or code held elsewhere, one of each word group.
-    #[test]
-    fn what_a_statement_does_can_be_out_of_its_text() {
-        for (engine, stmt) in [
-            (Postgres, "EXECUTE s"),
-            (MySql, "EXECUTE IMMEDIATE 'ROLLBACK'"),
-            (MySql, "CALL p()"),
-            (Postgres, "DO $$ BEGIN END $$"),
-            (Oracle, "BEGIN p; END;"),
-            (Oracle, "DECLARE n NUMBER; BEGIN NULL; END;"),
-            (MySql, "BEGIN NOT ATOMIC ROLLBACK; END"),
-        ] {
-            assert!(effect_unseen(stmt, engine), "{engine:?} {stmt}");
-        }
-        for (engine, stmt) in [(Postgres, "SELECT 'call'"), (Postgres, "BEGIN"), (MySql, "UPDATE t SET a = 1"), (Oracle, "SELECT 1 FROM dual")] {
-            assert!(!effect_unseen(stmt, engine), "{engine:?} {stmt}");
-        }
     }
 
     /// Every write waits for COMMIT: a plain connection (no environment,

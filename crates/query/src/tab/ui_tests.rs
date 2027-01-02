@@ -2352,48 +2352,6 @@ mod confirmation_stop {
         assert!(tab.read_with(&vcx, |t, _| t.held_commit().is_none()));
     }
 
-    /// An agent's ROLLBACK (or ROLLBACK TO) in a file whose transaction holds
-    /// the user's write is not sent, nor anything after it.
-    #[gpui_kit::test]
-    fn an_agents_rollback_is_not_sent_into_the_users_transaction(cx: &mut TestAppContext) {
-        // Nor a procedure or a prepared statement, which may end it.
-        for text in [
-            "ROLLBACK;\nINSERT INTO t VALUES (1);",
-            "ROLLBACK TO SAVEPOINT a;\nINSERT INTO t VALUES (1);",
-            "CALL p();\nINSERT INTO t VALUES (1);",
-            "EXECUTE s;\nINSERT INTO t VALUES (1);",
-            "DO 'BEGIN END';\nINSERT INTO t VALUES (1);",
-        ] {
-            let id = confirming_connection_with_txn(cx, false);
-            let (handle, tab) = cx
-                .update(|cx| gpui_kit::open_window(Default::default(), cx, move |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.into(), false, window, cx))))
-                .expect("open the test window");
-            let mut vcx = VisualTestContext::from_window(handle, cx);
-            let key = jnana_connections::SessionKey::new(id, jnana_db::SessionId::FIRST);
-            let run = crate::txn::RunWrites {
-                statements: vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()],
-                tab: Some(tab.entity_id()),
-                by: None,
-                ..Default::default()
-            };
-            vcx.update(|_, cx| crate::txn::Transactions::ensure(cx).update(cx, |t, cx| t.record(key, run, cx)));
-            vcx.run_until_parked();
-            let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-            let log = sent.clone();
-            tab.update(&mut vcx, |t, _| {
-                t.simulate(std::rc::Rc::new(move |script: &str, _, _| {
-                    log.borrow_mut().push(script.to_string());
-                    Some(Gated::Ran(Vec::new()))
-                }))
-            });
-            as_agent(&tab, &mut vcx);
-            tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
-            vcx.run_until_parked();
-            assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
-            assert_eq!(tab.read_with(&vcx, |t, _| t.held_commit().map(|h| (h.statement, h.rest))), Some((0, 1)));
-        }
-    }
-
     /// Phase 15g: merging duplicate connections moves the tab, keeping its
     /// text, cursor and results; a tab in the middle of a run (here asking
     /// its question) stays on the dropped connection until that ends.

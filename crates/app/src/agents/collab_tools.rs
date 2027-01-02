@@ -406,10 +406,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                         "running": q.is_running(),
                         // Its own session's open transaction, as run_file
                         // answers it ({open: false} when none).
-                        "transaction": q
-                            .connection(cx)
-                            .and_then(|c| super::tools::transaction_of(q.session_key(cx), c, cx))
-                            .unwrap_or_else(|| json!({ "open": false })),
+                        "transaction": super::tools::transaction_of_file(q, cx).unwrap_or_else(|| json!({ "open": false })),
                     })
                 })
                 .collect()

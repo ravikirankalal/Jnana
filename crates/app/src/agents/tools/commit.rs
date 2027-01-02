@@ -109,11 +109,6 @@ pub(in crate::agents) fn split_held_commit(
     cx: &mut AsyncApp,
 ) -> Result<(String, Option<String>, Option<(String, String)>), AgentError> {
     let engine = cx.update(|cx| tab.read(cx).engine());
-    // A write or DDL among it waits on its card for the user's transaction
-    // to end; what would end it without one is refused, the whole input.
-    if let Some(e) = cx.update(|cx| users_txn_refusal(tab, &sql, false, cx)) {
-        return Err(e);
-    }
     let rule = cx.update(|cx| {
         let agent = Hub::global(cx).read(cx).client_name(client)?;
         // The user's decision (13 Dec, C8): a transaction the agent
@@ -141,31 +136,31 @@ pub(in crate::agents) fn split_held_commit(
     })
 }
 
-/// The refusal of `sql` while the transaction open in `tab` isn't the
-/// agent's own (the user's, or both wrote): some statement of it would end
-/// that transaction or take part of it back. A COMMIT is held instead
-/// ([`split_held_commit`]). `writes_too`: also a write or DDL that commits,
-/// and what may end it out of Jnana's sight (a procedure, a block, a
-/// prepared statement, a file run), for the moment of the send, where
-/// nothing waits any more.
-pub(in crate::agents) fn users_txn_refusal(tab: &Entity<TerminalTab>, sql: &str, writes_too: bool, cx: &App) -> Option<AgentError> {
+/// Whether a transaction that isn't the agent's own is open in `tab` (the
+/// user's, or both wrote). The agent then runs nothing there, whatever the
+/// text: a read that fails aborts a PostgreSQL transaction as surely as a
+/// ROLLBACK ends it.
+pub(in crate::agents) fn users_txn_open(tab: &Entity<TerminalTab>, cx: &App) -> bool {
     let t = tab.read(cx);
-    if t.txn(cx).is_none() || t.agent_own_txn().is_some() {
+    t.txn(cx).is_some() && t.agent_own_txn().is_none()
+}
+
+/// The refusal of a send into `tab` while [`users_txn_open`], saying where
+/// the agent can run it instead. Asked as the last thing before each send:
+/// a write that waited on its card goes once the user has ended theirs.
+pub(in crate::agents) fn users_txn_refusal(tab: &Entity<TerminalTab>, cx: &App) -> Option<AgentError> {
+    if !users_txn_open(tab, cx) {
         return None;
     }
-    let engine = t.engine();
-    let statements: Vec<String> = t.sql_of(sql).into_iter().chain(jnana_db::sql::split_statements(sql, engine)).collect();
-    let ends = statements.iter().any(|s| {
-        !jnana_db::AllowKind::is_commit(s, engine)
-            && (writes_too || !jnana_db::safety::is_write(s, engine))
-            && jnana_db::gate::ends_or_takes_back(s, engine)
-    });
-    if ends {
-        return Some(err(Code::NeedsUser, "The open transaction is the user's: nothing was run. Call wait_transaction."));
-    }
-    // Before the send only: until then these wait on their card, as writes.
-    let unseen = writes_too && (t.runs_a_file(sql) || statements.iter().any(|s| jnana_db::gate::effect_unseen(s, engine)));
-    unseen.then(|| err(Code::NeedsUser, "Jnana can't tell whether this ends the user's transaction: nothing was run. Call wait_transaction."))
+    let t = tab.read(cx);
+    let elsewhere = match t.agent_name() {
+        Some(_) => "Run it in another terminal (open_terminal, then run with its terminal)".to_string(),
+        None => {
+            let connection = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).map(|p| p.display_name()).unwrap_or_default();
+            format!("Run it in a terminal of your own (run with connection \"{connection}\", without terminal)")
+        }
+    };
+    Some(err(Code::NeedsUser, format!("The user has uncommitted changes open in this terminal: nothing was run here. {elsewhere}, or call wait_transaction.")))
 }
 
 /// A run whose whole input was the agent's COMMIT, held by Confirm commits
@@ -380,13 +375,10 @@ pub(in crate::agents) fn commit_in_middle(commit: &str, agent: &str) -> AgentErr
 pub(in crate::agents) fn held_commit_answer(commit: &str, transaction: Option<Value>) -> Value {
     let Some(transaction) = transaction.filter(|t| t.get("open").and_then(Value::as_bool) != Some(false)) else { return nothing_to_commit(commit) };
     let transaction = Some(transaction);
-    // A held procedure or prepared statement isn't a COMMIT: why is said.
-    let unseen = matches!(jnana_db::sql::first_keyword(commit).as_str(), "CALL" | "EXECUTE" | "EXEC" | "DO" | "DECLARE");
-    let why = if unseen { "Jnana can't tell whether this ends the user's transaction, which holds the user's writes" } else { "The transaction holds the user's writes" };
     let mut v = json!({
         "commit": {
             "status": "waits_for_user",
-            "message": format!("{why}, so your {commit} wasn't run: it waits for the user's Commit or Roll back. Call wait_transaction to hear how it ends."),
+            "message": format!("The transaction holds the user's writes, so your {commit} wasn't run: it waits for the user's Commit or Roll back. Call wait_transaction to hear how it ends."),
             "next": "wait_transaction",
         },
         "not_run": [commit],

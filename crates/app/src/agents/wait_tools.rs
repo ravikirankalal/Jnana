@@ -498,7 +498,7 @@ pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
     // Lost only when it held writes (None: uncounted ones).
     v["writes_lost"] = json!(writes.is_none_or(|n| n > 0));
     v["message"] = json!(super::tools::ABORTED);
-    v["hint"] = json!("Only the user's Roll back (or a ROLLBACK) ends it; Commit would roll it back too. Call wait_transaction again to keep waiting.");
+    v["hint"] = json!("Only a Roll back ends it; Commit would roll it back too. Call wait_transaction again to keep waiting.");
     v
 }
 
@@ -551,6 +551,9 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
 
 /// `wait_transaction { file }`: the same wait on a file tab's session
 /// (its own transaction, as run_file left it). One step on the file.
+/// `rollback: true` on a transaction that isn't the agent's own.
+const USERS_ROLLBACK: &str = "the open transaction isn't only yours: the user commits or rolls it back, also when it is aborted or holds nothing. Call wait_transaction without rollback to learn how it ended";
+
 /// Why the open transaction on `key` holds nothing the user could save:
 /// it has no writes, or (PostgreSQL) an error aborted it. None while it
 /// holds writes (or ones Jnana couldn't count) that only the user ends.
@@ -644,7 +647,12 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
     };
     let title = cx.update(|cx| super::file_tools::name_of(&file, cx));
     let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
-    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
+    // Only the agent's own is ever ended at its request.
+    let theirs = cx.update(|cx| file.read(cx).users_txn_open(cx));
+    if rollback && theirs {
+        return Err(bad_args("rollback", USERS_ROLLBACK));
+    }
+    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::file_tools::begin_step(client, &file, what, reason, "is working in this file with you.", AgentState::Idle, cx)?;
         super::record::claim_file(args, &file, ix, cx);
@@ -724,7 +732,11 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     let connection = cx.update(|cx| tab.read(cx).connection());
     let title = cx.update(|cx| tab.read(cx).title().to_string());
     let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
-    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
+    let theirs = cx.update(|cx| super::tools::users_txn_open(&tab, cx));
+    if rollback && theirs {
+        return Err(bad_args("rollback", USERS_ROLLBACK));
+    }
+    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, what, &reason, AgentState::Idle, cx);
         super::record::claim_tab(args, &tab, ix, cx);

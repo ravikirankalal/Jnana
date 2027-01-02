@@ -374,7 +374,7 @@ pub(super) fn file_statement(client: ClientId, args: &Value, t: &Target, cx: &mu
     let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
     let (text, txn) = cx.update(|cx| {
         let f = file.read(cx);
-        let txn = f.connection(cx).and_then(|c| super::tools::transaction_of(f.session_key(cx), c, cx));
+        let txn = super::tools::transaction_of_file(f, cx);
         (f.sql(cx), txn)
     });
     let settings = cx.update(|cx| file.read(cx).server_settings(cx));

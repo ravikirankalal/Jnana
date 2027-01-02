@@ -36,6 +36,7 @@ use crate::Workspace;
 
 mod commit;
 pub(super) use commit::terminal_question;
+pub(super) use commit::{users_txn_open, users_txn_refusal};
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use commit::note_jnana_commit;
 #[cfg(test)]
@@ -62,7 +63,7 @@ use terminals::{Pick, adoptable, pick_terminal};
 use terminals::{Left, may_adopt, terminal_key};
 mod transaction;
 pub(crate) use transaction::since_clock;
-pub(super) use transaction::{ABORTED, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, uncommitted_elsewhere};
+pub(super) use transaction::{ABORTED, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
 #[cfg(test)]
 use transaction::{aborted_transaction, agents_own_transaction, ended_transaction, open_transaction, users_transaction};
 use block_json::INCOMPLETE_NEXT;
@@ -1267,7 +1268,7 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
                 return Err(Kept::Lost(e));
             }
             // And a transaction of the user's opened since.
-            if let Some(e) = commit::users_txn_refusal(&tab, &sql, true, cx) {
+            if let Some(e) = commit::users_txn_refusal(&tab, cx) {
                 tab.update(cx, |tab, cx| {
                     tab.agent_send_ended();
                     tab.record_users_txn(guest.as_deref(), &sql, &reason, Some(step), cx);

@@ -632,6 +632,11 @@ pub struct QueryTab {
     /// The agent whose own COMMIT in the current run is sent on a
     /// connection that confirms commits: the Committed line names it.
     commit_allowed_for: Option<String>,
+    /// Whose the open transaction is, noted as each run starts
+    /// ([`QueryTab::users_txn_open`]): an agent's run started with none
+    /// open, and you ran something into one since.
+    agents_txn: bool,
+    users_ran: bool,
     /// The agent waiting for the user's Commit or Roll back on this tab's
     /// transaction, and its step ([`QueryTab::set_commit_waiter`]).
     commit_waiter: Option<(SharedString, Option<SharedString>)>,
@@ -1070,6 +1075,8 @@ impl QueryTab {
             sqlplus_stop: None,
             left: None,
             commit_allowed_for: None,
+            agents_txn: false,
+            users_ran: false,
             commit_waiter: None,
             txn_writers: Vec::new(),
             last_session: None,

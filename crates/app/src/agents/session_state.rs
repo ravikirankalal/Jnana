@@ -201,7 +201,7 @@ fn file_transaction(tab: &Entity<QueryTab>, connection: Uuid, cx: &App) -> Value
     let f = tab.read(cx);
     // A run that waits for a connection has sent nothing a loss could undo.
     let lost = file_lost(f, connection, cx) && !f.is_waiting_for_connection();
-    let open = if lost { None } else { super::tools::transaction_of(f.session_key(cx), connection, cx) };
+    let open = if lost { None } else { super::tools::transaction_of_file(f, cx) };
     open.unwrap_or_else(|| none_open(f.is_running(), lost))
 }
 

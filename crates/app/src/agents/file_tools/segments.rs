@@ -20,6 +20,10 @@ use crate::agents::errors::{AgentError, window_gone};
 use crate::agents::prompts::Registered;
 use crate::agents::tools::{MAX_BYTES, add_rows, sleep};
 
+/// Why an agent's run sends nothing into a file tab whose open transaction
+/// isn't its own.
+pub(super) const KEPT_OUT: &str = "the user has uncommitted changes open in this file tab";
+
 /// Why a part of a run the user allowed on a card was not sent.
 pub(super) const CARD_CHANGED: &str = "the file changed while the approval card waited, so it no longer holds what was allowed";
 
@@ -51,6 +55,15 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             // The tab lost its session while the card waited: nothing is sent.
             if let Some(why) = file.update(cx, |f, cx| f.hold_send(cx)) {
                 return Some(why);
+            }
+            // Nor into a transaction of the user's, opened since or not.
+            let (first, last) = match &which {
+                Which::Script => (1, file.read(cx).statement_count()),
+                Which::One(n) | Which::Answered(n, _) => (*n, *n),
+                Which::Range(a, b) => (*a, *b),
+            };
+            if file.read(cx).agent_kept_out(first, last, cx) {
+                return Some(KEPT_OUT);
             }
             file.update(cx, |f, cx| {
                 // History keeps the agent's reason with the run's name ("Why").

@@ -195,12 +195,13 @@ impl QueryTab {
             return;
         }
         // An agent never asks to commit: its allowed writes cover its own
-        // COMMIT (or END). While the transaction also holds writes that
-        // aren't the agent's, nothing of its that would end it or take part
-        // of it back (COMMIT, ROLLBACK, DDL that commits, or a procedure,
-        // block or prepared statement, which may) is sent, nor anything
-        // after it; the statements before it run and the transaction waits
-        // for the user. Messages says so.
+        // COMMIT (or END). While the open transaction isn't the agent's own
+        // it isn't sent, nor anything after it; the statements before it
+        // run and the transaction waits for the user's Commit. Messages says
+        // so. (`run_file` sends nothing else into such a transaction,
+        // [`Self::agent_kept_out`].)
+        // Whose the transaction is: noted as each run starts.
+        self.note_run_for_txn(cx);
         if self.held_commit.is_none()
             && let Some(agent) = self.run_by.clone()
             && let Some((first, last)) = match kind {
@@ -214,13 +215,10 @@ impl QueryTab {
             let text = self.editor.read(cx).value().to_string();
             let commit = (first..=last).find_map(|ix| {
                 let sql = self.statements.get(ix).and_then(|s| text.get(s.range().clone()))?;
-                (jnana_db::AllowKind::is_commit(sql, engine)
-                    || jnana_db::gate::ends_or_takes_back(sql, engine)
-                    || jnana_db::gate::effect_unseen(sql, engine))
-                .then(|| (ix, sql.trim().to_string()))
+                jnana_db::AllowKind::is_commit(sql, engine).then(|| (ix, sql.trim().to_string()))
             });
             if let Some((at, sql)) = commit {
-                match self.agent_commit_held(&agent, id, cx) {
+                match self.agent_commit_held(id, cx) {
                     Some(true) => {
                         self.held_commit = Some(HeldCommit { statement: at, sql, rest: last - at, told: false });
                         if at == first {
@@ -238,8 +236,8 @@ impl QueryTab {
                         self.start_checked(before, window, cx);
                         return;
                     }
-                    Some(false) if jnana_db::AllowKind::is_commit(&sql, engine) => self.commit_allowed_for = Some(agent),
-                    Some(false) | None => {}
+                    Some(false) => self.commit_allowed_for = Some(agent),
+                    None => {}
                 }
             }
         }

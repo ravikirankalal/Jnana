@@ -21,7 +21,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
@@ -1149,20 +1149,56 @@ impl QueryTab {
     /// Whether `agent`'s own COMMIT is held on connection `id`. An agent
     /// never asks to commit: the user allowed each of its writes, and that
     /// covers committing them. `None` when the connection doesn't confirm
-    /// commits (it runs as it is); `Some(false)` when the open transaction
-    /// holds only its writes (it runs, and the transaction's row says the
-    /// agent committed); `Some(true)` when anyone else's writes are in it too: it
-    /// waits for the user's Commit.
-    pub(super) fn agent_commit_held(&self, agent: &str, id: uuid::Uuid, cx: &Context<Self>) -> Option<bool> {
+    /// commits (it runs as it is); `Some(false)` when no transaction of
+    /// anyone else's is open (it runs, and the transaction's row says the
+    /// agent committed); `Some(true)` when one is
+    /// ([`Self::users_txn_open`]): it waits for the user's Commit.
+    pub(super) fn agent_commit_held(&self, id: uuid::Uuid, cx: &Context<Self>) -> Option<bool> {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(id).cloned()?;
         if !txn::confirms_commits(&profile) {
             return None;
         }
-        let others = self
-            .own_session_key(cx)
-            .and_then(|key| Transactions::try_global(cx).and_then(|t| t.read(cx).pending(key).map(|p| p.writers().iter().any(|w| w.as_deref() != Some(agent)))))
-            .unwrap_or(false);
-        Some(others)
+        Some(self.users_txn_open(cx))
+    }
+
+    /// Whether the transaction open in this tab's session is not an agent's
+    /// own: you wrote or ran something in it, or no run of an agent's opened
+    /// it and none of its writes are recorded. An agent runs nothing here
+    /// then.
+    pub fn users_txn_open(&self, cx: &App) -> bool {
+        let Some(key) = self.own_session_key(cx) else { return false };
+        let writers = Transactions::try_global(cx).and_then(|t| t.read(cx).pending(key).map(|p| p.writers().to_vec()));
+        let open = writers.is_some() || ConnectionRegistry::global(cx).read(cx).txn(key).is_some();
+        let writers = writers.unwrap_or_default();
+        let agents = !self.users_ran && writers.iter().all(Option::is_some) && (self.agents_txn || !writers.is_empty());
+        open && !agents
+    }
+
+    /// Whether an agent's run of statements `first..=last` (1-based) here
+    /// would send into your transaction. A COMMIT alone is held for you
+    /// instead ([`Self::held_commit`]).
+    pub fn agent_kept_out(&self, first: usize, last: usize, cx: &App) -> bool {
+        let text = self.editor.read(cx).value();
+        let commits = self.engine(cx).is_some_and(|engine| {
+            (first..=last).all(|n| self.statements.get(n.wrapping_sub(1)).and_then(|s| text.get(s.range().clone())).is_some_and(|s| jnana_db::AllowKind::is_commit(s, engine)))
+        });
+        !commits && self.users_txn_open(cx)
+    }
+
+    /// A run is starting (`run_by` says whose): notes whose the transaction
+    /// open now, or opened by it, is.
+    pub(super) fn note_run_for_txn(&mut self, cx: &App) {
+        let agent = self.run_by.is_some();
+        let key = self.own_session_key(cx);
+        let open = key.is_some_and(|key| {
+            ConnectionRegistry::global(cx).read(cx).txn(key).is_some()
+                || Transactions::try_global(cx).is_some_and(|t| t.read(cx).pending(key).is_some())
+        });
+        if !open {
+            (self.agents_txn, self.users_ran) = (agent, false);
+        } else if !agent {
+            self.users_ran = true;
+        }
     }
 
     /// Messages says (once) that the agent's COMMIT was held back.
