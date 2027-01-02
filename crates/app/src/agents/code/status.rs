@@ -230,6 +230,38 @@ pub fn run_by_label(label: &str, cx: &App) -> Option<RunHeadFacts> {
     r.runs.iter().find(|run| run.id.to_string() == label).map(head_facts)
 }
 
+/// The head of a run of an earlier start, from its record on file, for the
+/// `steps` rows of it the panel kept. `None` when the record is gone.
+pub fn past_head(label: &str, steps: usize, cx: &App) -> Option<RunHeadFacts> {
+    use crate::agent_log::State;
+    use jnana_db::agents::code_runs::RunOutcome;
+    let id = jnana_db::CodeRunId::parse(label)?;
+    let entry = cx.try_global::<super::Store>()?.0.as_ref()?.runs().into_iter().find(|e| e.run == id)?;
+    let (state, word) = match &entry.outcome {
+        Some(RunOutcome::Completed) => (State::Completed, "Completed".to_string()),
+        Some(RunOutcome::Error { .. }) => (State::Failed, "Error".to_string()),
+        Some(RunOutcome::Stopped { by: StoppedBy::Jnana, .. }) => (State::Stopped, "Stopped: Jnana quit".to_string()),
+        Some(RunOutcome::Stopped { by: StoppedBy::User | StoppedBy::Released, .. }) => (State::Stopped, "Stopped by you".to_string()),
+        Some(RunOutcome::Stopped { .. }) => (State::Stopped, "Stopped".to_string()),
+        None => (State::Ended, "Ended".to_string()),
+    };
+    let steps = if steps == 1 { "1 step".to_string() } else { format!("{steps} steps") };
+    Some(RunHeadFacts {
+        id,
+        reason: entry.reason,
+        tone: jnana_ui::Tone::Muted,
+        ended: true,
+        meta: format!("Code run {label} · {steps}"),
+        outcome: Some(word),
+        agent: entry.agent_name.unwrap_or(entry.client),
+        told: None,
+        started: entry.start.with_timezone(&Local),
+        steps,
+        state,
+        also: None,
+    })
+}
+
 /// For the headless tests (phase 20 run heads): run `id` of `agent` on
 /// `connection`, its steps the Agent page's steps `page_steps` in order,
 /// live (`ended`: `None`), or ended: "completed", "deny" (its last step

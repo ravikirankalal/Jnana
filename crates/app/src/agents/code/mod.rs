@@ -46,7 +46,7 @@ pub(crate) use ending::told_on_resume;
 pub(in crate::agents) use ending::{client_left, connection_released};
 #[cfg(any(test, feature = "test-support"))]
 pub use ending::code_returned_while_running_for_test;
-pub use status::{RunHeadFacts, link_page_step, run_by_label, run_of_step, run_on, run_step_number};
+pub use status::{RunHeadFacts, link_page_step, past_head, run_by_label, run_of_step, run_on, run_step_number};
 #[cfg(any(test, feature = "test-support"))]
 pub use status::{add_run_for_test, begin_step_for_test};
 pub(crate) use step_ends::{request_answered, step_answered};

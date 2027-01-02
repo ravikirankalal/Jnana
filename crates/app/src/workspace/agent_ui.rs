@@ -87,9 +87,14 @@ pub(super) enum Target {
 fn selected_entry(record: &AgentSteps, connection: Uuid) -> Option<usize> {
     record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix).or_else(|| {
         let entries = record.entries(connection);
+        let hidden = record.hidden(connection);
         let places = |e: &Entry| e.tab.as_ref().is_some_and(|t| t.upgrade().is_some()) || e.file.as_ref().is_some_and(|f| f.upgrade().is_some());
         // The last statement that ran; failing that, the last with a place.
-        entries.iter().rposition(|e| places(e) && (e.block.is_some() || e.title.starts_with("Ran "))).or_else(|| entries.iter().rposition(places))
+        entries
+            .iter()
+            .rposition(|e| places(e) && (e.block.is_some() || e.title.starts_with("Ran ")))
+            .or_else(|| entries.iter().rposition(places))
+            .filter(|ix| *ix >= hidden)
     })
 }
 
@@ -575,7 +580,9 @@ impl Workspace {
             .enumerate()
             .filter_map(|(ix, e)| {
                 let (run, n) = e.code_step.as_ref()?;
-                let head = crate::agents::code::run_by_label(run, cx)?;
+                // A run of an earlier start is headed from its record on file.
+                let head = crate::agents::code::run_by_label(run, cx)
+                    .or_else(|| crate::agents::code::past_head(run, entries.iter().filter(|e| e.code_step.as_ref().is_some_and(|(r, _)| r == run)).count(), cx))?;
                 let id = head.id.0;
                 heads.entry(id).or_insert(head);
                 Some((ix, id, *n))
@@ -603,7 +610,9 @@ impl Workspace {
         // ones the filter keeps): a step waiting for the user opens its run.
         let user_collapsed: HashSet<u64> = self.agent_log.runs_collapsed.iter().filter(|(c, _)| *c == connection).map(|(_, run)| *run).collect();
         let collapsed = agent_log::effective_collapsed(&lines, |l| placed.get(&l.ix).map(|(run, _)| *run), &user_collapsed);
-        let items = agent_log::layout_collapsed(&shown, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected, &collapsed);
+        let mut items = agent_log::layout_collapsed(&shown, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected, &collapsed);
+        let restored = steps.read(cx).restored(connection);
+        agent_log::mark_restart(&mut items, restored);
         // Each run's statements in order, for its head's strip (ST21).
         let mut strips: HashMap<u64, Vec<StripStep>> = HashMap::new();
         for line in lines.iter().filter(|l| l.row.statement) {
@@ -628,9 +637,12 @@ impl Workspace {
         let engine = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(jnana_db::Engine::DEFAULT);
         // Each terminal's transaction line, read once (ST23).
         let mut txn_lines: HashMap<gpui_kit::EntityId, jnana_terminal::block::TxnLines> = HashMap::new();
+        let hidden = record.as_ref().map_or(0, |s| s.read(cx).hidden(connection));
         entries
             .iter()
             .enumerate()
+            // Cleared with History.
+            .filter(|(ix, _)| *ix >= hidden)
             // A BEGIN, COMMIT or ROLLBACK of yours that joined your write's
             // block adds no row: the write's row reads that block, so its
             // state changes in place (QA P20-6). An agent's is a step: kept.
@@ -665,7 +677,8 @@ impl Workspace {
                 let place = match (&file, &tab) {
                     (Some(file), _) => Some(file_label(file, cx)),
                     (None, Some(tab)) => Some(agent_log::tab_label(tab.read(cx).title().as_ref(), &actor)),
-                    _ => None,
+                    // From before a restart, its tab gone: its name as kept.
+                    _ => e.place.as_deref().map(|p| agent_log::tab_label(p, &actor)),
                 };
                 let who = match e.by {
                     RunBy::Agent | RunBy::Assisted => Who::Agent(actor.clone()),
@@ -818,6 +831,10 @@ impl Workspace {
     pub(super) fn render_agent_page(&self, connection: Uuid, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let steps = AgentSteps::global(cx);
+        // What History kept of this connection is read the first time its
+        // panel shows.
+        let (terminals, files) = (self.terminals_of(connection), self.all_query_tabs());
+        steps.update(cx, |s, cx| s.ensure(connection, &terminals, &files, cx));
         let (selected, size) = {
             let record = steps.read(cx);
             (selected_entry(record, connection), activity_size(record.entries(connection)))

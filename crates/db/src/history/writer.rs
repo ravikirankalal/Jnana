@@ -37,6 +37,9 @@ pub(crate) enum Msg {
     /// A table or view opened ([`super::History::record_table_open`]).
     TableOpen { connection: uuid::Uuid, schema: String, name: String, at: i64 },
     ColumnUse { connection: uuid::Uuid, schema: String, name: String, columns: Vec<String>, at: i64 },
+    /// The Agent panel's rows ([`super::History::record_activity`]).
+    Activity(Vec<super::ActivityRecord>),
+    ForgetActivity(uuid::Uuid),
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -200,6 +203,19 @@ CREATE TABLE IF NOT EXISTS column_uses (
 CREATE INDEX IF NOT EXISTS column_uses_table ON column_uses (connection, schema, name, at);
 CREATE INDEX IF NOT EXISTS column_uses_at ON column_uses (at);
 
+-- The Agent panel's rows, per connection: `data` is the row as the app
+-- serialises it (no SQL, no values); `runs` is a JSON list of the run ids
+-- whose query text its statements are read from (`activity.rs`).
+CREATE TABLE IF NOT EXISTS activity (
+    connection BLOB NOT NULL,
+    uid INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    runs TEXT NOT NULL,
+    PRIMARY KEY (connection, uid)
+);
+CREATE INDEX IF NOT EXISTS activity_at ON activity (connection, at);
+
 CREATE TABLE IF NOT EXISTS keep_results_log (
     id INTEGER PRIMARY KEY,
     connection BLOB NOT NULL,
@@ -225,7 +241,8 @@ END;
 "#;
 
 /// 6: `column_uses`, a new table, so older files need no change.
-const SCHEMA_VERSION: &str = "6";
+/// 7: `activity`, a new table; older builds ignore it.
+const SCHEMA_VERSION: &str = "7";
 
 /// Columns added to `queries` in schema 3 (phase 11d: imported statements).
 const QUERIES_ADDED: &[(&str, &str)] =
@@ -475,9 +492,17 @@ impl Writer {
                             log::warn!("history: recording a column's use: {e:#}");
                         }
                     }
+                    Msg::Activity(records) => {
+                        if let Err(e) = super::activity::write(&tx, &records) {
+                            log::warn!("history: recording agent activity: {e:#}");
+                        }
+                    }
+                    Msg::ForgetActivity(connection) => {
+                        tx.execute("DELETE FROM activity WHERE connection = ?1", [connection.as_bytes().as_slice()])?;
+                    }
                     Msg::Clear(None, ack) => {
                         tx.execute_batch(
-                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log; DELETE FROM names; DELETE FROM table_opens; DELETE FROM column_uses;",
+                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log; DELETE FROM names; DELETE FROM table_opens; DELETE FROM column_uses; DELETE FROM activity;",
                         )?;
                         self.stats = Stats::default();
                         cleared = true;
@@ -492,6 +517,7 @@ impl Writer {
                         tx.execute("DELETE FROM names WHERE connection = ?1", [c])?;
                         tx.execute("DELETE FROM table_opens WHERE connection = ?1", [c])?;
                         tx.execute("DELETE FROM column_uses WHERE connection = ?1", [c])?;
+                        tx.execute("DELETE FROM activity WHERE connection = ?1", [c])?;
                         self.stats = count(&tx)?;
                         cleared = true;
                         clears.push(ack);

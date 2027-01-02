@@ -4,13 +4,19 @@
 //! record: the Agent page draws it, the agents' tools and the workspace
 //! write it. A block's outcome is read from the block itself, so nothing
 //! here goes stale.
+//!
+//! Not here: keeping the rows across restarts (`kept.rs`).
 
-use std::collections::HashMap;
+mod kept;
+
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Local};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, WeakEntity};
 use jnana_terminal::{RunBy, TerminalTab};
 use uuid::Uuid;
+
+pub use kept::{QUIT_RUNNING, QUIT_UNCOMMITTED, QUIT_WAITING};
 
 /// What the agent is doing on a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -81,6 +87,8 @@ pub struct Entry {
     /// (its session's registered name, else its program's). Kept, so a
     /// later session of the same program never renames old rows.
     pub agent_name: Option<String>,
+    /// The tab's name as it was, for a restored row whose tab is gone.
+    pub place: Option<String>,
 }
 
 /// The tag of a presence line: an agent connected, stopped or left.
@@ -126,6 +134,24 @@ struct Connection {
     /// Entries that carry what the agent was told (a reconnect, board f4),
     /// by entry index.
     told: HashMap<usize, Told>,
+    /// Each entry's identity in History.
+    uids: Vec<u64>,
+    /// How many entries, the first ones, came back from before this start.
+    old: usize,
+    /// Entries below this were cleared with History: not shown.
+    hidden: usize,
+    /// Entries below this are never written again (History was cleared).
+    forgotten: usize,
+    /// Something of this start happened here (not only a kept record read).
+    live: bool,
+    /// Where restored entries' tabs were, to link them.
+    places: HashMap<usize, kept::Place>,
+    /// Entries whose kept words can still change with their terminal.
+    unsettled: BTreeSet<usize>,
+    /// What each entry's terminal last said of it.
+    seen: HashMap<usize, kept::Seen>,
+    /// A hash of each entry as last written.
+    sent: HashMap<usize, u64>,
 }
 
 /// An entry's line under its header and the exact answer the agent got
@@ -168,6 +194,18 @@ pub struct AgentSteps {
     pub selected: Option<(Uuid, usize)>,
     /// Entries pushed so far, on every connection.
     pushed: u64,
+    /// Where a connection's record is read from the first time.
+    history: Option<std::sync::Arc<jnana_db::History>>,
+    /// Whether rows are written and read back at all. Always, except in
+    /// the headless tests, which share one History between them.
+    keeps: bool,
+    /// Entries changed since the last write.
+    dirty: BTreeSet<(Uuid, usize)>,
+    /// The terminals with rows that can still change.
+    watched: HashMap<gpui_kit::EntityId, gpui_kit::Subscription>,
+    /// The last identity given: from the clock, so it never repeats one of
+    /// an earlier start.
+    uid: u64,
 }
 
 struct GlobalSteps(Entity<AgentSteps>);
@@ -178,7 +216,18 @@ impl AgentSteps {
         if let Some(g) = cx.try_global::<GlobalSteps>() {
             return g.0.clone();
         }
-        let e = cx.new(|_| AgentSteps::default());
+        let history = kept::history(cx);
+        let uid = Local::now().timestamp_micros() as u64;
+        let e = cx.new(|cx| {
+            cx.observe_global::<jnana_ui::HistoryCleared>(|this: &mut AgentSteps, cx| this.history_cleared(cx)).detach();
+            // What changed last is on the file before Jnana goes.
+            cx.on_app_quit(|this, cx| {
+                this.flush_kept(cx);
+                async {}
+            })
+            .detach();
+            AgentSteps { history, uid, keeps: true, ..AgentSteps::default() }
+        });
         cx.set_global(GlobalSteps(e.clone()));
         e
     }
@@ -187,8 +236,13 @@ impl AgentSteps {
         cx.try_global::<GlobalSteps>().map(|g| g.0.clone())
     }
 
+    /// `connection`'s record, for writing to it: what History kept is read
+    /// first, so what happens now goes after it.
     fn conn(&mut self, connection: Uuid) -> &mut Connection {
-        self.by_connection.entry(connection).or_default()
+        let history = self.history.as_deref().filter(|_| self.keeps);
+        let c = self.by_connection.entry(connection).or_insert_with(|| kept::load(history, connection));
+        c.live = true;
+        c
     }
 
     /// The agent working on `connection` (its name), set when it starts.
@@ -200,7 +254,7 @@ impl AgentSteps {
     /// Whether an agent touched `connection` this run (any record there):
     /// its Agent page is shown there by default (board AN: no agent mode).
     pub fn has(&self, connection: Uuid) -> bool {
-        self.by_connection.contains_key(&connection)
+        self.by_connection.get(&connection).is_some_and(|c| c.live)
     }
 
     /// Opens `connection`'s record with nothing in it yet (headless tests:
@@ -241,6 +295,10 @@ impl AgentSteps {
         c.entries.push(entry);
         c.times.push(now);
         let ix = c.entries.len() - 1;
+        self.uid += 1;
+        let uid = self.uid;
+        self.conn(connection).uids.push(uid);
+        self.keep(connection, ix, cx);
         // Run 10: the agent's name as the user knows it now, kept on the
         // row. Deferred: the caller may be updating the agents' hub.
         if let Some(program) = program {
@@ -264,6 +322,7 @@ impl AgentSteps {
     pub fn name_row(&mut self, connection: Uuid, ix: usize, name: String, cx: &mut Context<Self>) {
         if let Some(e) = self.conn(connection).entries.get_mut(ix).filter(|e| e.agent_name.is_none()) {
             e.agent_name = Some(name);
+            self.keep(connection, ix, cx);
             cx.notify();
         }
     }
@@ -272,6 +331,7 @@ impl AgentSteps {
     pub fn push_told(&mut self, connection: Uuid, entry: Entry, told: Told, cx: &mut Context<Self>) -> usize {
         let ix = self.push(connection, entry, cx);
         self.conn(connection).told.insert(ix, told);
+        self.keep(connection, ix, cx);
         ix
     }
 
@@ -283,6 +343,7 @@ impl AgentSteps {
     /// Entry `ix` carries what the agent was told (its latest answer).
     pub fn set_told(&mut self, connection: Uuid, ix: usize, told: Told, cx: &mut Context<Self>) {
         self.conn(connection).told.insert(ix, told);
+        self.keep(connection, ix, cx);
         cx.notify();
     }
 
@@ -368,8 +429,10 @@ impl AgentSteps {
                 && e.file.as_ref().map(|w| w.entity_id()) == file.map(Entity::entity_id)
         };
         let c = self.conn(connection);
-        if let Some(last) = c.entries.last_mut().filter(|e| same(&**e)) {
+        let (old, n) = (c.old, c.entries.len());
+        if let Some(last) = c.entries.last_mut().filter(|e| n > old && same(&**e)) {
             last.repeat += 1;
+            self.keep(connection, n - 1, cx);
             cx.notify();
             return;
         }
@@ -391,8 +454,11 @@ impl AgentSteps {
     /// under that run. A folded read keeps its first run's.
     pub fn mark_code_step(&mut self, connection: Uuid, code: Option<(String, u32)>, cx: &mut Context<Self>) {
         let Some(code) = code else { return };
-        if let Some(e) = self.conn(connection).entries.last_mut().filter(|e| e.code_step.is_none() && e.step.is_none()) {
+        let c = self.conn(connection);
+        let (old, n) = (c.old, c.entries.len());
+        if let Some(e) = c.entries.last_mut().filter(|e| n > old && e.code_step.is_none() && e.step.is_none()) {
             e.code_step = Some(code);
+            self.keep(connection, n - 1, cx);
             cx.notify();
         }
     }
@@ -408,6 +474,7 @@ impl AgentSteps {
             if let (Some(page), Some(end)) = (e.step, e.outcome.as_deref().filter(|o| before.as_deref() != Some(*o)).and_then(answered_end)) {
                 cx.defer(move |cx| crate::agents::code::step_answered(connection, page, end, cx));
             }
+            self.keep(connection, ix, cx);
             cx.notify();
         }
     }
@@ -488,6 +555,11 @@ impl AgentSteps {
                 c.waiting_since = Some(now);
             }
             c.state = state;
+            // Whether the last step waits is part of what is kept of it.
+            let last = c.entries.iter().rposition(|e| e.step.is_some()).filter(|ix| *ix >= c.old);
+            if let Some(ix) = last {
+                self.keep(connection, ix, cx);
+            }
             cx.notify();
         }
     }
@@ -496,12 +568,14 @@ impl AgentSteps {
     /// worked out from.
     pub fn facts(&self, connection: Uuid) -> StatusFacts {
         let Some(c) = self.by_connection.get(&connection) else { return StatusFacts::default() };
-        let last_step = c.entries.iter().rev().find_map(|e| e.step.map(|n| (n, step_title(e))));
+        // Only this start's: nothing kept from before is a step of now.
+        let here = c.entries.get(c.old..).unwrap_or_default();
+        let last_step = here.iter().rev().find_map(|e| e.step.map(|n| (n, step_title(e))));
         StatusFacts {
             agent: c.agent.clone(),
             state: c.state.clone(),
             last_step: last_step.zip(c.step_times.last().copied()).map(|((n, title), at)| (n, title, at)),
-            last_name: c.entries.iter().rev().find(|e| e.step.is_some()).and_then(|e| e.name.clone()),
+            last_name: here.iter().rev().find(|e| e.step.is_some()).and_then(|e| e.name.clone()),
             step_times: c.step_times.clone(),
             working: c.working.clone(),
             waiting_since: c.waiting_since,

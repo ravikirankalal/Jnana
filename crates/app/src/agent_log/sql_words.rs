@@ -37,7 +37,7 @@ pub(super) fn capital(s: &str) -> String {
 }
 
 /// Whether text is a statement (its first word an SQL verb).
-pub(super) fn looks_like_sql(s: &str) -> bool {
+pub(crate) fn looks_like_sql(s: &str) -> bool {
     let word = s.split_whitespace().next().unwrap_or_default().trim_end_matches(';').to_uppercase();
     matches!(
         word.as_str(),

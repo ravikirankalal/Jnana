@@ -20,6 +20,7 @@
 //! their own connection (WAL), through indexes, and never load everything.
 //! `history.jsonl` (the store before phase 7) is imported once.
 
+mod activity;
 mod columns;
 mod identity;
 mod moves;
@@ -48,6 +49,7 @@ use crate::{Engine, StatementClass};
 
 pub use identity::{QueryKey, normalize};
 pub use moves::MovedHistory;
+pub use activity::{ACTIVITY_CAP, ActivityRecord, StoredActivity};
 pub(crate) use identity::{NormWord, norm_words};
 pub use columns::columns_used;
 pub use tables::tables_used;
@@ -958,6 +960,25 @@ impl History {
             return;
         }
         self.send(writer::Msg::TableOpen { connection, schema: schema.to_string(), name: name.to_string(), at: micros(Local::now()) });
+    }
+
+    /// Writes the Agent panel's rows (again where they changed), in the
+    /// background.
+    pub fn record_activity(&self, records: Vec<ActivityRecord>) {
+        if !records.is_empty() {
+            self.send(writer::Msg::Activity(records));
+        }
+    }
+
+    /// `connection`'s kept Agent panel rows, oldest first. Reads what is
+    /// written.
+    pub fn activity(&self, connection: uuid::Uuid) -> Result<Vec<StoredActivity>> {
+        activity::read(&self.read.lock(), connection)
+    }
+
+    /// A deleted connection's Agent panel rows go.
+    pub fn forget_activity(&self, connection: uuid::Uuid) {
+        self.send(writer::Msg::ForgetActivity(connection));
     }
 
     /// Notes that the user or an agent filtered or sorted a table by

@@ -722,12 +722,17 @@ impl Workspace {
                 if let ProfileEvent::Deleted { id } = *event {
                     // 14l: a deleted connection's remembered tabs go too.
                     this.forget_remembered(id, cx);
+                    // Its Agent activity goes with it.
+                    crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.forget_connection(id, cx));
                     this.chosen_details.take_if(|c| c.connection == id);
                     this.persist_session(cx);
                     return;
                 }
                 // Phase 15c: a merge moves what the merged-away copy had
                 // open before Changed (emitted after it) would close it.
+                if let ProfileEvent::Merged { kept, dropped } | ProfileEvent::MergeUndone { kept, dropped } = *event {
+                    crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.reread(&[kept, dropped], cx));
+                }
                 match *event {
                     ProfileEvent::Merged { kept, dropped } => {
                         this.on_merged(kept, dropped, window, cx);

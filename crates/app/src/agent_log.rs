@@ -23,13 +23,14 @@ mod layout;
 mod model;
 mod sql_words;
 
-pub use layout::{Item, effective_collapsed, entries, later, layout, layout_collapsed, matches_text, place_in_runs, step_selection};
+pub use layout::{Item, effective_collapsed, entries, later, layout, layout_collapsed, mark_restart, matches_text, place_in_runs, step_selection};
 pub use model::*;
 pub use sql_words::{duration_words, kind_words, name_above, statement_number, tab_label, txn_control_words, writes_data};
 
 use jnana_terminal::{BlockFacts, MarginStatus, TxnState};
 use jnana_ui::EntryKind;
-use sql_words::{deleting, is_txn_control, looks_like_sql, one_line, standalone_txn_control, times, write_words};
+pub(crate) use sql_words::looks_like_sql;
+use sql_words::{deleting, is_txn_control, one_line, standalone_txn_control, times, write_words};
 #[cfg(test)]
 use {
     chrono::{DateTime, Local},
@@ -118,6 +119,9 @@ fn state_of_outcome(outcome: &str) -> Option<State> {
     Some(match o.as_str() {
         "" | "done" | "released" | "turned on" | "merged" | "answered" | "connected" => return None,
         "running" | "still running" => State::Running(String::new()),
+        // Kept from before a restart: ended, and never a success.
+        o if o.starts_with("jnana quit while it ran") => State::Ended,
+        o if o == crate::agent_steps::QUIT_WAITING.to_lowercase() => State::NotRun,
         "declined" | "not now" => State::NotRun,
         "error" | "failed" => State::Failed,
         "refused" | "not sent" => State::Refused,
@@ -323,6 +327,8 @@ pub fn row(f: &Facts) -> Row {
         let own = state_of_outcome(&outcome);
         match (own, block.and_then(state_of_block)) {
             (Some(s @ (State::NotRun | State::Refused)), _) => Some(s),
+            // Its transaction ended with Jnana: the block can't say so.
+            (Some(s), _) if f.outcome == crate::agent_steps::QUIT_UNCOMMITTED => Some(s),
             (_, Some(b)) => Some(b),
             (Some(s), None) => Some(s),
             (None, None) if told_failed => Some(State::Failed),

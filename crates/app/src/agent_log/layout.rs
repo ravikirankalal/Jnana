@@ -75,6 +75,24 @@ pub fn effective_collapsed(lines: &[Line], run_of: impl Fn(&Line) -> Option<u64>
     out
 }
 
+/// A break between the rows kept from before this start (the first
+/// `restored` entries) and those of it: "Jnana restarted", after the time
+/// that passed when the list already says it.
+pub fn mark_restart(items: &mut Vec<Item>, restored: usize) {
+    let before = |i: &Item| matches!(i, Item::Entry { ix, .. } if *ix < restored);
+    let after = |i: &Item| matches!(i, Item::Entry { ix, .. } if *ix >= restored);
+    let Some(first) = items.iter().position(after).filter(|at| items[..*at].iter().any(before)) else { return };
+    // Above the head of the run it opens, when it opens one.
+    let mut at = first;
+    while at > 0 && !matches!(items[at - 1], Item::Entry { .. }) {
+        at -= 1;
+    }
+    match &mut items[at] {
+        Item::Break(text) => text.push_str(" · Jnana restarted"),
+        _ => items.insert(at, Item::Break("Jnana restarted".into())),
+    }
+}
+
 /// [`layout`] with the runs the user collapsed: their head stays and their
 /// steps (and fold) are not listed, so ↑/↓ never lands on a hidden step.
 pub fn layout_collapsed(lines: &[Line], run_of: impl Fn(&Line) -> Option<u64>, unfolded: &HashSet<u64>, selected: Option<usize>, collapsed: &HashSet<u64>) -> Vec<Item> {
