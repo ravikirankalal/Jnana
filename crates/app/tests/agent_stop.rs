@@ -232,6 +232,12 @@ fn a_statement_of_the_users_takes_the_agents_transaction(cx: &mut TestAppContext
     let refused = answer(&ui, cx, refused);
     assert!(refused["message"].as_str().is_some_and(|m| m.contains("The user ran a statement in this transaction")), "{refused}");
     assert!(!sent.borrow().iter().any(|s| s.contains("select 3")), "{:?}", sent.borrow());
+    // Nor does closing the terminal end it.
+    let title = tab.read_with(cx, |t, _| t.title().to_string());
+    let close = call(&ui, cx, "close_terminal", json!({ "terminal": title, "force": true }));
+    let close = answer(&ui, cx, close);
+    assert!(close.to_string().contains("only the user can close this terminal"), "{close}");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).as_ref(), Some(&tab), "still there");
 }
 
 #[gpui_kit::test]

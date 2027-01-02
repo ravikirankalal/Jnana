@@ -170,6 +170,11 @@ impl TerminalTab {
     /// agent's to end: no Commit bar for it, its COMMIT or ROLLBACK runs.
     pub fn agent_own_txn(&self) -> Option<String> {
         let from = self.txn_block?;
+        // A change of yours that no block's statements show: rows brought in
+        // with \copy.
+        if self.session().is_some_and(|s| s.persons_change_open()) {
+            return None;
+        }
         agent_began(self.blocks.iter().filter(|b| b.id >= from), self.engine)
     }
 

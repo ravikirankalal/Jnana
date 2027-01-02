@@ -484,15 +484,16 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     });
     close_refusal(&title, running, writes, force, production)?;
     // Closing ends the session: not over the user's own statement or change,
-    // whatever `force` says.
-    let (running_theirs, change_theirs) = cx.update(|cx| {
+    // nor a transaction that is theirs to end, whatever `force` says.
+    let (running_theirs, change_theirs, txn_theirs) = cx.update(|cx| {
         let tb = tab.read(cx);
-        (tb.persons_run_under_way(), tb.persons_change_open())
+        (tb.persons_run_under_way(), tb.persons_change_open(), super::tools::users_txn_open(&tab, cx))
     });
-    if running_theirs || change_theirs {
-        let what = match running_theirs {
-            true => "a statement the user ran is still running there",
-            false => "its open transaction holds the user's own changes",
+    if running_theirs || change_theirs || txn_theirs {
+        let what = match (running_theirs, change_theirs) {
+            (true, _) => "a statement the user ran is still running there",
+            (false, true) => "its open transaction holds the user's own changes",
+            (false, false) => "the transaction open there is the user's to commit or roll back",
         };
         return Err(super::errors::err(super::errors::Code::TransactionOpen, format!("{title} wasn't closed: {what}"))
             .hint("only the user can close this terminal now; ask them"));
