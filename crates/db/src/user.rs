@@ -820,6 +820,12 @@ impl UserSession {
                 gate::guard(self.mode(), engine, stmt, gate::guard_class(stmt, class), in_txn)
             };
             let (before, after) = gate::guard_statements(guard, engine);
+            // The COMMIT is safe only where READ ONLY is held to: elsewhere
+            // it could save a write, so ROLLBACK ends it.
+            let after = match after {
+                Some("COMMIT") if !crate::engine::mysql::dialect::keeps_read_only(&self.server_info().version) => Some("ROLLBACK"),
+                other => other,
+            };
             let opened = match before {
                 Some(b) => {
                     let purpose = if guard == gate::Guard::ReadTxn { session::Purpose::Guard } else { session::Purpose::Statement };

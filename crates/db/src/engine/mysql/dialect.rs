@@ -450,6 +450,25 @@ fn changes_the_server(stmt: &str) -> bool {
     }
 }
 
+/// Whether a server of this version (as `ServerInfo` words it) is MySQL or
+/// MariaDB itself, whose `READ ONLY` transaction refuses writes. Another that
+/// speaks the protocol may accept the words and ignore them (TiDB can be set
+/// so), and names itself after the number (`8.0.11-TiDB-v7.5.0`). A version
+/// not known is not one of the two.
+pub(crate) fn keeps_read_only(version: &str) -> bool {
+    if version.starts_with("MariaDB ") {
+        return true;
+    }
+    let Some(version) = version.strip_prefix("MySQL ") else { return false };
+    let (number, suffix) = version.split_once('-').unwrap_or((version, ""));
+    // What MySQL's own builds and packagers add: a build number (Percona,
+    // Ubuntu) or one of these.
+    const OWN: [&str; 6] = ["log", "debug", "cluster", "commercial", "google", "azure"];
+    number.split('.').count() == 3
+        && number.split('.').all(|n| n.parse::<u32>().is_ok())
+        && suffix.split('-').all(|part| part.is_empty() || part.starts_with(|c: char| c.is_ascii_digit()) || OWN.contains(&part))
+}
+
 /// Whether `stmt` calls `SLEEP`, which answers `1` without an error when the
 /// statement is interrupted.
 pub(crate) fn calls_sleep(stmt: &str) -> bool {
