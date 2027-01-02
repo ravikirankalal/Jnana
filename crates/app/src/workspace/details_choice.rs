@@ -1,7 +1,8 @@
-//! Which table Table details is about: what it follows, and the table the
-//! user chose, which stays while tabs change (phase 38, board
-//! `table-details`). The choice is per connection and ends with Follow tabs,
-//! with the front tab's own table chosen, or with the panel closed.
+//! Which table Table details is about: the table of the tab in front, or the
+//! one the user chose (phase 38, board `table-details`), shown while that tab
+//! stays in front. A choice ends when another tab comes to the front, when a
+//! key is followed in the tab, with the front tab's own table chosen, or with
+//! the panel closed.
 //!
 //! Not here: what the panel draws (`jnana_explorer::Inspector`), whether it
 //! stands at all (side_panel.rs), and which table is followed
@@ -9,7 +10,15 @@
 
 use jnana_explorer::{DetailsContext, TableName};
 
+use super::panels_follow::Kind;
 use super::*;
+
+/// A table the user chose, and the tab that was in front when they did.
+pub(super) struct Chosen {
+    pub(super) connection: Uuid,
+    table: TableName,
+    tab: Option<(Kind, EntityId, Uuid)>,
+}
 
 fn named(target: &TableTarget) -> TableName {
     TableName { schema: target.schema().clone(), name: target.name().clone() }
@@ -22,6 +31,15 @@ impl Workspace {
             return None;
         }
         self.front_table(cx).map(|(_, target)| named(&target))
+    }
+
+    /// A choice lasts while its tab is in front: with another there, the
+    /// panel is about that tab's table again.
+    pub(super) fn end_choice_on_another_tab(&mut self, cx: &App) {
+        let front = self.front_tab(cx);
+        if self.chosen_details.as_ref().is_some_and(|c| c.tab != front) {
+            self.chosen_details = None;
+        }
     }
 
     /// Tells the panel where things stand: the connection in front, what is
@@ -41,9 +59,8 @@ impl Workspace {
             }));
             DetailsContext {
                 connection,
-                chosen: self.chosen_details.get(&connection).cloned(),
+                chosen: self.chosen_details.as_ref().filter(|c| c.connection == connection).map(|c| c.table.clone()),
                 followed,
-                front_table: self.front_table_name(cx),
                 open,
             }
         });
@@ -55,17 +72,9 @@ impl Workspace {
     /// own table is following it.
     pub(super) fn choose_details(&mut self, connection: Uuid, schema: SharedString, name: SharedString, cx: &mut Context<Self>) {
         let table = TableName { schema, name };
-        if self.conns.active_id() == Some(connection) && self.front_table_name(cx).as_ref() == Some(&table) {
-            self.chosen_details.remove(&connection);
-        } else {
-            self.chosen_details.insert(connection, table);
-        }
-    }
-
-    /// Ends `connection`'s choice: Follow tabs.
-    pub(super) fn follow_tabs(&mut self, connection: Uuid, cx: &mut Context<Self>) {
-        self.chosen_details.remove(&connection);
-        self.sync_table_context(cx);
+        let own = self.conns.active_id() == Some(connection) && self.front_table_name(cx).as_ref() == Some(&table);
+        let tab = self.front_tab(cx);
+        self.chosen_details = (!own).then_some(Chosen { connection, table, tab });
     }
 
     /// ⌘⇧I and the palette's "Choose a table for the details": the panel
@@ -80,8 +89,9 @@ impl Workspace {
         self.inspector.update(cx, |inspector, cx| inspector.open_chooser(window, cx));
     }
 
-    /// Whether the panel stays on a chosen table (the driver's read).
+    /// Whether the panel is on a chosen table (the driver's read).
     pub fn details_kept(&self) -> bool {
-        self.conns.active_id().is_some_and(|id| self.chosen_details.contains_key(&id))
+        let active = self.conns.active_id();
+        self.chosen_details.as_ref().is_some_and(|c| Some(c.connection) == active)
     }
 }

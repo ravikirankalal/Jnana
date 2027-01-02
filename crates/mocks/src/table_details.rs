@@ -8,11 +8,11 @@
 //! - Type: the name of a column is the one strong word of its line; its type
 //!   is in the code face and smaller; all else is quiet.
 //! - Layout, top to bottom: which table (its name is the button that changes
-//!   it), why it is shown while that isn't plain, three places instead of
-//!   four, the content, what is known of the column in hand, the size.
+//!   it), three places instead of four, the content, what is known of the
+//!   column in hand, the size.
 //! - One idea: the panel can be walked. A foreign key shows where it leads and
-//!   goes there, in the panel, while the work beside it stays; one press on
-//!   "Follow tabs" comes back.
+//!   goes there, in the panel, while the work beside it stays; another tab in
+//!   front brings back that tab's table.
 //!
 //! Reviewed against the defaults it could fall into: a card for every column
 //! would show six where the list shows twenty, so lines, and the one in hand
@@ -37,15 +37,15 @@ pub const TABLE_DETAILS: Board = Board {
     id: "table-details",
     phase: "38",
     title: "Table details: switch the table, find a column, follow a key",
-    note: "The name at the top opens the list of tables. A foreign key leads to its table inside the panel; Follow tabs comes back. From 12 columns there is a filter and \"Frequently used and pinned\"; a pinned column brings the section to any table. Both headings fold. Press a column to see all of it at the foot.",
+    note: "The name at the top opens the list of tables. A foreign key leads to its table inside the panel; the panel is about the table of the tab in front again as soon as another tab comes forward. From 12 columns there is a filter and \"Frequently used and pinned\"; a pinned column brings the section to any table. Both headings fold. Press a column to see all of it at the foot.",
     entry_points: &[
         EntryPoint { place: "the table's name at the panel's top", opens: "the list of this connection's tables and views, the keyboard in its field", new: true },
         EntryPoint { place: "⌘⇧I; palette \"Choose a table for the details\"", opens: "the panel if it is closed, with that list open", new: true },
         EntryPoint { place: "the arrow and table after a foreign key column, or on a line of Keys & indexes", opens: "that table in the panel", new: true },
-        EntryPoint { place: "Follow tabs, while the panel stays on a chosen table", opens: "the table of the tab in front again", new: true },
+        EntryPoint { place: "another tab in front, or a key followed in the tab, after a table was chosen", opens: "the table of the tab in front again", new: true },
         EntryPoint { place: "Show rows and Edit schema in the Database panel's menu, the palette and the table tab's menu", opens: "the table's tab, or its schema's", new: false },
         EntryPoint { place: "⌘I; the button at the title bar's end; the View menu", opens: "the panel, on the table of the tab in front", new: false },
-        EntryPoint { place: "\"Table details\" in the ⋯ menu of a table in the Database panel", opens: "the panel on that table; it stays there", new: false },
+        EntryPoint { place: "\"Table details\" in the ⋯ menu of a table in the Database panel", opens: "the panel on that table, while the tab in front stays there", new: false },
         EntryPoint { place: "the filter over the columns; ⌘F with the keyboard in the panel", opens: "the columns whose name has it", new: true },
         EntryPoint { place: "\"Frequently used and pinned\", \"All columns\"", opens: "each folds and unfolds its section; remembered", new: true },
         EntryPoint { place: "the pin on a column's line, and Pin column in its menu", opens: "pins the column to the top; a pinned one's pin unpins it", new: true },

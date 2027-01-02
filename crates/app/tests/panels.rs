@@ -334,22 +334,29 @@ fn a_panel_the_user_hid_stays_until_the_tab_changes(cx: &mut TestAppContext) {
     assert_eq!(panels(&ui, cx), (SidebarView::Database, true, true));
 }
 
-/// Phase 38: an agent's step never moves Table details off the table the
-/// user chose, nor ends the choice.
+/// Phase 38: an agent's background tab leaves the chosen table; a tab it
+/// brings to the front is another tab, and the panel is about that one.
 #[gpui_kit::test]
-fn an_agents_step_leaves_the_chosen_table(cx: &mut TestAppContext) {
+fn an_agents_background_tab_leaves_the_chosen_table(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.open_table(cx, "public", "orders");
+    ui.press(cx, "secondary-t");
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| {
         let chosen = jnana_ui::intent::Intent::ShowDetails { connection: profile().id, schema: "public".into(), name: "customers".into() };
         ws.update(cx, |ws, cx| ws.handle_intent(&chosen, window, cx));
     });
     agent(&ui, cx);
-    pause(cx);
+    let mine = ui.front(cx);
+    ui.type_text(cx, "select 2");
     open_file(&ui, cx, "details-agent.sql");
+    assert_eq!(ui.front(cx), mine, "typing: the agent's tab stays behind");
     let about = |cx: &mut TestAppContext| (ui.inspected(cx).map(|(_, name)| name), ui.workspace.read_with(cx, |ws, _| ws.details_kept()));
     assert_eq!(about(cx), (Some("customers".to_string()), true));
+    pause(cx);
+    answer(&ui, cx, "read_file", json!({ "file": "details-agent.sql" }));
+    assert_ne!(ui.front(cx), mine);
+    assert_eq!(about(cx), (Some("orders".to_string()), false), "another tab in front");
 }
 
 #[gpui_kit::test]

@@ -1,5 +1,5 @@
 //! Phase 38 (board `table-details`), the shell's side: a table chosen for
-//! Table details stays while tabs change and belongs to its connection, and
+//! Table details shows while the tab it was chosen on stays in front, and
 //! ⌘⇧I opens the panel from wherever the keyboard is. No database.
 //!
 //! Run: `cargo test -p jnana --test app table_details::`.
@@ -41,18 +41,24 @@ fn following(name: &str) -> (Option<String>, bool) {
 }
 
 #[gpui_kit::test]
-fn a_chosen_table_stays_while_tabs_change_until_follow_tabs(cx: &mut TestAppContext) {
+fn a_chosen_table_shows_until_another_tab_is_in_front(cx: &mut TestAppContext) {
     let ui = boot(cx);
     open_table(&ui, cx, "orders");
     assert_eq!(about(&ui, cx), following("orders"));
     choose(&ui, cx, "customers");
     assert_eq!(about(&ui, cx), kept("customers"));
+    // The same tab again, as a re-run or a refresh leaves it.
+    open_table(&ui, cx, "orders");
+    assert_eq!(about(&ui, cx), kept("customers"), "the same tab");
     open_table(&ui, cx, "items");
-    assert_eq!(about(&ui, cx), kept("customers"), "another table tab");
+    assert_eq!(about(&ui, cx), following("items"), "another table tab");
     ui.press(cx, "secondary-t");
-    assert_eq!(about(&ui, cx), kept("customers"), "a query tab");
-    intent(&ui, cx, Intent::FollowTabs { connection: profile().id });
     assert_eq!(about(&ui, cx), following("items"), "the last table tab used");
+    choose(&ui, cx, "customers");
+    ui.type_text(cx, "select 1");
+    assert_eq!(about(&ui, cx), kept("customers"), "a query tab it was chosen on");
+    ui.press(cx, "secondary-t");
+    assert_eq!(about(&ui, cx), following("items"), "another query tab");
 }
 
 #[gpui_kit::test]
@@ -69,7 +75,7 @@ fn a_choice_ends_with_the_front_tables_own_and_with_the_panel_closed(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn each_connection_keeps_its_own_choice(cx: &mut TestAppContext) {
+fn a_choice_ends_with_a_switch_to_another_connection(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let first = profile().id;
     open_table(&ui, cx, "orders");
@@ -87,7 +93,7 @@ fn each_connection_keeps_its_own_choice(cx: &mut TestAppContext) {
 
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.switch_connection(first, window, cx)));
-    assert_eq!(about(&ui, cx), kept("customers"), "it comes back with its connection");
+    assert_eq!(about(&ui, cx), following("orders"), "no choice waits behind another connection");
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx)));
 }
 

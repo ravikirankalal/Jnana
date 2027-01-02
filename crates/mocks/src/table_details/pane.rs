@@ -10,7 +10,6 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -97,8 +96,6 @@ pub(super) struct Pane {
     id: SharedString,
     start: Start,
     table: Rc<Table>,
-    /// It stays on a table that was chosen here, whatever tab is in front.
-    kept: bool,
     selected: Option<SharedString>,
     pins: Vec<SharedString>,
     /// Just copied: a column's name, or all of them ("").
@@ -147,7 +144,6 @@ impl Pane {
         Self {
             id: id.into(),
             start,
-            kept: start.shown != start.front.table(),
             table,
             selected: start.selected.map(SharedString::from),
             pins: start.pinned.iter().map(|name| SharedString::from(*name)).collect(),
@@ -166,10 +162,9 @@ impl Pane {
         SharedString::from(format!("{}-{what}", self.id))
     }
 
-    /// Shows a table: one that was chosen stays, the front tab's is followed.
+    /// Shows a table.
     fn go(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.table = data::table(name);
-        self.kept = name != self.start.front.table();
         self.start.read = Read::Shown;
         // The place chosen stays; a view has no keys to stay on.
         if self.table.kind == ObjectKind::View && self.start.place == Place::Keys {
@@ -183,10 +178,6 @@ impl Pane {
         self.filter.update(cx, |f, cx| f.clear(window, cx));
         self.find.update(cx, |find, cx| find.set_placeholder(placeholder, window, cx));
         cx.notify();
-    }
-
-    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.go(self.start.front.table(), window, cx);
     }
 
     fn open_list(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,32 +223,6 @@ impl Pane {
         .command(copy_all)
         .command(IconButton::in_bar(self.part("refresh"), AppIcon::Refresh, "Read the details again").loading(self.start.read == Read::Loading).on_click(|_, _, _| {}))
         .into_any_element()
-    }
-
-    /// Why this table is shown, while it isn't simply the front tab's.
-    fn why(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.start.read == Read::Nothing || !self.kept {
-            return None;
-        }
-        let name = &self.table.name;
-        let words = match self.start.front {
-            Front::Table(front) => format!("Stays on {name}. The tab in front is {front}."),
-            Front::Query(_) => format!("Stays on {name}, whatever tab is in front."),
-        };
-        let button = Button::new(self.part("why-do"))
-            .ghost()
-            .xsmall()
-            .text_color(cx.theme().link)
-            .label("Follow tabs")
-            .on_click(cx.listener(|this, _, window, cx| this.follow(window, cx)));
-        let pin = div().flex_none().child(Icon::new(AppIcon::Pin).xsmall());
-        Some(
-            Band::sub_header(self.part("why"))
-                .filled()
-                .child(h_flex().flex_1().min_w_0().gap_1p5().child(pin).child(Label::new(words).id(self.part("why-words")).min_w_0().truncate().text_xs()))
-                .child(button)
-                .into_any_element(),
-        )
     }
 
     fn places(&self) -> Vec<(Place, &'static str, Option<usize>)> {
@@ -630,7 +595,7 @@ impl Pane {
             Read::Gone => Some(
                 EmptyState::new(self.part("gone"), AppIcon::Table, format!("{name} is no longer there"))
                     .description("It was dropped or renamed.")
-                    .action(self.part("gone-follow"), "Follow tabs", cx.listener(|this, _, window, cx| this.follow(window, cx)))
+                    .action(self.part("gone-choose"), "Choose a table", cx.listener(|this, _, window, cx| this.open_list(true, window, cx)))
                     .into_any_element(),
             ),
             Read::Nothing => Some(
@@ -683,7 +648,6 @@ impl Render for Pane {
             .bg(ground)
             .text_color(ink)
             .child(self.head(cx))
-            .children(self.why(cx))
             .children(tabs)
             .child(v_flex().flex_1().min_h_0().w_full().children(message).children(content))
             .children(foot)

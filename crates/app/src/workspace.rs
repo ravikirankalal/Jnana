@@ -101,7 +101,7 @@ use jnana_ui::actions::{
 use jnana_ui::{AppIcon, AppPrefs, IconButton, PaneLayout, Shortcut};
 use uuid::Uuid;
 
-use jnana_explorer::{Explorer, Inspector, TableName};
+use jnana_explorer::{Explorer, Inspector};
 use jnana_ui::intent::{Intent, TabTarget};
 use jnana_query::txn;
 use jnana_query::{QueryTab, QueryTabEvent, TableTarget};
@@ -411,9 +411,9 @@ pub struct Workspace {
     /// The table tab last in front on each connection: with a regular tab in
     /// front, the inspector and the sidebar keep showing its table.
     last_table_tab: HashMap<Uuid, EntityId>,
-    /// The table the user chose for Table details, per connection: it stays
-    /// while tabs change. Not kept over a restart (details_choice.rs).
-    chosen_details: HashMap<Uuid, TableName>,
+    /// The table the user chose for Table details, shown while the tab it
+    /// was chosen on is in front (details_choice.rs).
+    chosen_details: Option<details_choice::Chosen>,
     /// The schema under the pointer in the location row's schema menu, so the
     /// menu's note shows the statement that choice would run.
     schema_hover: Rc<std::cell::RefCell<Option<SharedString>>>,
@@ -570,7 +570,6 @@ impl Workspace {
                 self.choose_details(*connection, schema.clone(), name.clone(), cx);
                 self.sync_table_context(cx);
             }
-            Intent::FollowTabs { connection } => self.follow_tabs(*connection, cx),
             Intent::FoldFrequentlyUsed(folded) => {
                 let folded = *folded;
                 PaneLayout::update(cx, |layout| layout.set_frequent_folded(folded));
@@ -723,7 +722,7 @@ impl Workspace {
                 if let ProfileEvent::Deleted { id } = *event {
                     // 14l: a deleted connection's remembered tabs go too.
                     this.forget_remembered(id, cx);
-                    this.chosen_details.remove(&id);
+                    this.chosen_details.take_if(|c| c.connection == id);
                     this.persist_session(cx);
                     return;
                 }
@@ -905,7 +904,7 @@ impl Workspace {
             nav: NavHistory::default(),
             unseen: HashSet::new(),
             last_table_tab: HashMap::new(),
-            chosen_details: HashMap::new(),
+            chosen_details: None,
             schema_hover: Rc::default(),
             rename_subscription: None,
             cursor: (1, 1),
@@ -1376,6 +1375,7 @@ impl Workspace {
     /// front: a table tab's own table, else (a regular tab) the table of the
     /// last table tab used on the connection.
     fn sync_table_context(&mut self, cx: &mut Context<Self>) {
+        self.end_choice_on_another_tab(cx);
         // A schema or Edit schema tab in front is about its table, as a table
         // tab is.
         let page_front = self.front_schema().is_some() || self.front_edit().is_some();
@@ -1604,6 +1604,10 @@ impl Workspace {
             // Its trail shows another table: the inspector and the sidebar
             // point at that one.
             if matches!(event, QueryTabEvent::StopChanged) && this.active_tab() == Some(&tab) {
+                // A key followed in the tab in front ends a chosen table.
+                if this.front_tab(cx).is_some_and(|(_, id, _)| id == tab.entity_id()) {
+                    this.chosen_details = None;
+                }
                 this.sync_table_context(cx);
             }
             // The waiting panel's links: the connection's popover, a tab.
@@ -2008,10 +2012,10 @@ impl Workspace {
             return;
         }
         self.show_inspector = visible;
-        // Closing the panel ends this connection's chosen table; the tree's
-        // selection may have moved since it was last told.
-        if !visible && let Some(connection) = self.conns.active_id() {
-            self.chosen_details.remove(&connection);
+        // Closing the panel ends the chosen table; the tree's selection may
+        // have moved since it was last told.
+        if !visible {
+            self.chosen_details = None;
         }
         self.sync_table_context(cx);
         PaneLayout::update(cx, |layout| layout.set_inspector_visible(visible));
