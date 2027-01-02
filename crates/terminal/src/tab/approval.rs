@@ -305,6 +305,12 @@ impl TerminalTab {
         self.console.clone().parse(text).iter().filter_map(sent).collect()
     }
 
+    /// Whether `text` runs a file (`\i`, `source`, `@`, `START`), whose
+    /// statements aren't in it.
+    pub fn runs_a_file(&self, text: &str) -> bool {
+        self.console.clone().parse(text).iter().any(|s| matches!(s, Step::File(FileOp::Execute { .. })))
+    }
+
     /// Shows the agent's `text` on its line with a card under it, asking to
     /// run it. `confirm_name`: Production, where the run needs the name typed.
     #[allow(clippy::too_many_arguments)]

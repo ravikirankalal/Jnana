@@ -197,9 +197,10 @@ impl QueryTab {
         // An agent never asks to commit: its allowed writes cover its own
         // COMMIT (or END). While the transaction also holds writes that
         // aren't the agent's, nothing of its that would end it or take part
-        // of it back (COMMIT, ROLLBACK, DDL that commits) is sent, nor
-        // anything after it; the statements before it run and the
-        // transaction waits for the user. Messages says so.
+        // of it back (COMMIT, ROLLBACK, DDL that commits, or a procedure,
+        // block or prepared statement, which may) is sent, nor anything
+        // after it; the statements before it run and the transaction waits
+        // for the user. Messages says so.
         if self.held_commit.is_none()
             && let Some(agent) = self.run_by.clone()
             && let Some((first, last)) = match kind {
@@ -213,7 +214,10 @@ impl QueryTab {
             let text = self.editor.read(cx).value().to_string();
             let commit = (first..=last).find_map(|ix| {
                 let sql = self.statements.get(ix).and_then(|s| text.get(s.range().clone()))?;
-                (jnana_db::AllowKind::is_commit(sql, engine) || jnana_db::gate::ends_or_takes_back(sql, engine)).then(|| (ix, sql.trim().to_string()))
+                (jnana_db::AllowKind::is_commit(sql, engine)
+                    || jnana_db::gate::ends_or_takes_back(sql, engine)
+                    || jnana_db::gate::effect_unseen(sql, engine))
+                .then(|| (ix, sql.trim().to_string()))
             });
             if let Some((at, sql)) = commit {
                 match self.agent_commit_held(&agent, id, cx) {

@@ -43,10 +43,12 @@ pub(crate) fn held_commit_line(agent: &str, sql: &str, connection: &str, rest: u
         "COMMIT" | "END" => "waits for your Commit",
         _ => "the open transaction is yours",
     };
-    (
-        format!("Not run: {agent}’s {verb} · {waits}"),
-        format!("The transaction on {connection} also holds writes that aren’t {agent}’s, so {verb} wasn’t sent. Commit or Roll back with the bar below.{after}"),
-    )
+    // A procedure or a prepared statement: what it ends can't be read.
+    let why = match verb.as_str() {
+        "CALL" | "EXECUTE" | "EXEC" | "DO" | "DECLARE" => format!("Jnana can’t tell whether {verb} ends the transaction on {connection}, which also holds writes that aren’t {agent}’s, so it wasn’t sent."),
+        _ => format!("The transaction on {connection} also holds writes that aren’t {agent}’s, so {verb} wasn’t sent."),
+    };
+    (format!("Not run: {agent}’s {verb} · {waits}"), format!("{why} Commit or Roll back with the bar below.{after}"))
 }
 
 #[cfg(test)]

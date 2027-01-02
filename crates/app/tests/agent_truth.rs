@@ -252,6 +252,11 @@ fn an_agent_ends_nothing_of_the_users_transaction(cx: &mut TestAppContext) {
         assert_eq!(sent.borrow().len(), 1, "{engine:?}: {out}");
         let out = answer(&ui, cx, "run", run(own));
         assert!(sent.borrow().len() > 1, "{engine:?}: {out}");
+        // A procedure on its way as the user's transaction opens: refused
+        // right before the send.
+        let held = call(&ui, cx, "run", json!({ "sql": "CALL p();", "terminal": terminal.entity_id().as_u64(), "reason": "Tidy up", "preview_ms": 3000 }));
+        cx.run_until_parked();
+        let before_call = sent.borrow().len();
         // The user's transaction.
         let txn = jnana_db::TxnId::for_test(9);
         let now = std::time::Instant::now();
@@ -269,7 +274,10 @@ fn an_agent_ends_nothing_of_the_users_transaction(cx: &mut TestAppContext) {
         let events = vec![jnana_db::SessionEvent::TxnOpened(txn), jnana_db::SessionEvent::State(snapshot)];
         cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
         cx.run_until_parked();
+        let out = wait_for(&ui, cx, held);
+        assert!(out["message"].as_str().is_some_and(|m| m.contains("can't tell")), "{engine:?}: {out}");
         let before = sent.borrow().len();
+        assert_eq!(before, before_call, "{engine:?}: {:?}", sent.borrow());
         for sql in refused {
             let out = answer(&ui, cx, "run", run(sql));
             assert!(out["message"].as_str().is_some_and(|m| m.contains("nothing was run")), "{engine:?} {sql}: {out}");

@@ -2356,7 +2356,14 @@ mod confirmation_stop {
     /// the user's write is not sent, nor anything after it.
     #[gpui_kit::test]
     fn an_agents_rollback_is_not_sent_into_the_users_transaction(cx: &mut TestAppContext) {
-        for text in ["ROLLBACK;\nINSERT INTO t VALUES (1);", "ROLLBACK TO SAVEPOINT a;\nINSERT INTO t VALUES (1);"] {
+        // Nor a procedure or a prepared statement, which may end it.
+        for text in [
+            "ROLLBACK;\nINSERT INTO t VALUES (1);",
+            "ROLLBACK TO SAVEPOINT a;\nINSERT INTO t VALUES (1);",
+            "CALL p();\nINSERT INTO t VALUES (1);",
+            "EXECUTE s;\nINSERT INTO t VALUES (1);",
+            "DO 'BEGIN END';\nINSERT INTO t VALUES (1);",
+        ] {
             let id = confirming_connection_with_txn(cx, false);
             let (handle, tab) = cx
                 .update(|cx| gpui_kit::open_window(Default::default(), cx, move |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.into(), false, window, cx))))

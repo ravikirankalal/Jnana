@@ -739,6 +739,21 @@ pub fn ends_or_takes_back(stmt: &str, engine: Engine) -> bool {
         || (engine == Engine::MySql && matches!(crate::engine::mysql::dialect::autocommit_set(stmt), Some(Some(true) | None)))
 }
 
+/// Whether what `stmt` does to an open transaction isn't in its text: it
+/// runs text or code held elsewhere (a prepared statement, `EXECUTE
+/// IMMEDIATE`, a procedure, an anonymous block or a compound statement),
+/// which may commit or roll back.
+pub fn effect_unseen(stmt: &str, engine: Engine) -> bool {
+    let run = match engine {
+        Engine::MySql => crate::engine::mysql::dialect::run_by(stmt).unwrap_or(stmt),
+        _ => stmt,
+    };
+    let first = sql::leading_keywords(run, 1).into_iter().next().unwrap_or_default();
+    safety::runs_a_program(run, engine)
+        || matches!(first.as_str(), "EXECUTE" | "EXEC" | "CALL" | "DO" | "DECLARE")
+        || (engine == Engine::Oracle && first == "BEGIN")
+}
+
 /// PostgreSQL's `PREPARE TRANSACTION`: the open one is set aside.
 fn prepares(stmt: &str, engine: Engine) -> bool {
     engine == Engine::Postgres && sql::prepared_as(stmt).is_some()
@@ -1245,6 +1260,25 @@ mod tests {
             (Oracle, "ALTER SESSION SET nls_date_format = 'YYYY'"),
         ] {
             assert!(!ends_or_takes_back(stmt, engine), "{engine:?} {stmt}");
+        }
+    }
+
+    /// Text or code held elsewhere, one of each word group.
+    #[test]
+    fn what_a_statement_does_can_be_out_of_its_text() {
+        for (engine, stmt) in [
+            (Postgres, "EXECUTE s"),
+            (MySql, "EXECUTE IMMEDIATE 'ROLLBACK'"),
+            (MySql, "CALL p()"),
+            (Postgres, "DO $$ BEGIN END $$"),
+            (Oracle, "BEGIN p; END;"),
+            (Oracle, "DECLARE n NUMBER; BEGIN NULL; END;"),
+            (MySql, "BEGIN NOT ATOMIC ROLLBACK; END"),
+        ] {
+            assert!(effect_unseen(stmt, engine), "{engine:?} {stmt}");
+        }
+        for (engine, stmt) in [(Postgres, "SELECT 'call'"), (Postgres, "BEGIN"), (MySql, "UPDATE t SET a = 1"), (Oracle, "SELECT 1 FROM dual")] {
+            assert!(!effect_unseen(stmt, engine), "{engine:?} {stmt}");
         }
     }
 
