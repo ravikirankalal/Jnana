@@ -130,6 +130,29 @@ impl UserSession {
         }
     }
 
+    /// PostgreSQL, Oracle: whether every deferred rule is met, checked before
+    /// a COMMIT that would take the person's changes with it if one weren't.
+    /// `SET CONSTRAINTS ALL IMMEDIATE` runs behind a savepoint that is gone
+    /// back to either way: a failure would break a PostgreSQL transaction,
+    /// and rules left immediate would refuse the person's next deferred row.
+    /// `Err`: what to say, and no COMMIT is sent.
+    pub(super) async fn check_deferred(&self) -> Result<(), (String, Option<ErrorKind>)> {
+        const POINT: &str = "jnana_rules";
+        let unchecked = |(e, kind): (String, Option<ErrorKind>)| {
+            (format!("Not committed: Jnana couldn’t check the rules that are checked at COMMIT.\n{e}"), kind)
+        };
+        self.own_step(&format!("SAVEPOINT {POINT}")).await.map_err(unchecked)?;
+        let met = self.own_step("SET CONSTRAINTS ALL IMMEDIATE").await;
+        let back = self.own_step(&format!("ROLLBACK TO SAVEPOINT {POINT}")).await;
+        if self.engine() == Engine::Postgres && back.is_ok() {
+            let _ = self.own_step(&format!("RELEASE SAVEPOINT {POINT}")).await;
+        }
+        met.map_err(|(e, kind)| {
+            (format!("Not committed: a rule that is checked at COMMIT isn’t met, and the transaction stays open with every change in it.\n{e}"), kind)
+        })?;
+        back.map_err(unchecked)
+    }
+
     /// The statement that ended a transaction with something of the person's
     /// in it, once.
     pub fn take_agent_ended(&self) -> Option<AgentEnded> {
@@ -139,12 +162,10 @@ impl UserSession {
     /// Keeps it where the transaction `before` saw is gone after `stmt`: by
     /// the server rolling it back, or by a program that went through the
     /// "can't tell" door.
-    pub(super) fn note_agent_ended(&self, before: &PersonsPart, agent: &str, stmt: &str, door: Option<session::Door>, outcome: &StreamOutcome) {
+    pub(super) fn note_agent_ended(&self, before: &PersonsPart, agent: &str, stmt: &str, door: Option<session::Door>, rolled: bool) {
         if !before.something || self.snapshot().txn.is_some_and(|t| t.id == before.txn) {
             return;
         }
-        let rolled = matches!(outcome, StreamOutcome::Error(e)
-            if self.engine() == Engine::MySql && (e.starts_with("ERROR 1205") || sql::server_rolled_back(self.engine(), e)));
         let how = match door {
             _ if rolled => EndedHow::RolledBack,
             Some(session::Door::CantTell) => EndedHow::Program,
@@ -162,32 +183,38 @@ impl UserSession {
         Some(PersonsPart { txn: txn.id, writes, something })
     }
 
-    /// MySQL and MariaDB: where `outcome` says the server rolled back the
-    /// whole transaction an agent's `stmt` ran in (a deadlock; a lock wait
-    /// with the server set to), says so with it, and what of the person's went
-    /// with it, to run again. Whether one was also what `before` saw.
-    pub(super) fn say_all_lost(&self, before: &PersonsPart, agent: &str, stmt: &str, outcome: &mut StreamOutcome) {
+    /// MySQL and MariaDB: the server rolled back the whole transaction with
+    /// `stmt`, savepoints too. Says so with its error, and what of the
+    /// person's went with it, to run again. `agent`: whose statement it was,
+    /// `None` for the person's own.
+    pub(super) fn say_all_lost(&self, before: &PersonsPart, agent: Option<&str>, stmt: &str, outcome: &mut StreamOutcome) {
         let StreamOutcome::Error(e) = outcome else { return };
-        if self.snapshot().txn.is_some_and(|t| t.id == before.txn) {
+        if !before.something {
             return;
         }
         let why = if e.starts_with("ERROR 1205") {
             "a lock wait that ran out"
-        } else if sql::server_rolled_back(self.engine(), e) {
+        } else if e.starts_with("ERROR 1213") {
             "a deadlock"
+        } else if e.starts_with("ERROR 1020") {
+            "a row that another session changed"
         } else {
-            return;
+            "this error"
         };
         let verb = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_else(|| "statement".into());
+        let whose = agent.map_or_else(|| "your".to_string(), |a| format!("{a}’s"));
         let mut said = format!(
-            "The server rolled back the whole transaction because of {why} in {agent}’s {verb}: everything in it is gone, and nothing is to be committed."
+            "The server rolled back the whole transaction because of {why} in {whose} {verb}: everything in it is gone, and nothing is to be committed."
         );
+        let theirs = if agent.is_some() { "The user’s" } else { "Your" };
         match before.writes.len() {
-            0 if before.something => said.push_str(" What the user had changed or locked in it is lost too."),
-            0 => {}
+            0 => {
+                let who = if agent.is_some() { "the user" } else { "you" };
+                said.push_str(&format!(" What {who} had changed or locked in it is lost too."));
+            }
             n => {
                 let changes = if n == 1 { "change is" } else { "changes are" };
-                said.push_str(&format!(" The user’s {n} {changes} lost. To run again:\n{};", before.writes.join(";\n")));
+                said.push_str(&format!(" {theirs} {n} {changes} lost. To run again:\n{};", before.writes.join(";\n")));
             }
         }
         e.push('\n');

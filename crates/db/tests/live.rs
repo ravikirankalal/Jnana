@@ -6047,7 +6047,8 @@ fn live_t63_a_refused_begin_or_commit_of_an_agents_costs_nothing() {
 }
 
 /// T82: a rule checked at COMMIT that the agent's row breaks doesn't take
-/// your rows with it.
+/// your rows with it, and checking it leaves the rules deferred as they
+/// were: your next such row is still taken.
 #[test]
 fn live_t82_a_deferred_rule_costs_you_nothing() {
     use jnana_db::Runner::{Agent, User};
@@ -6055,24 +6056,75 @@ fn live_t82_a_deferred_rule_costs_you_nothing() {
         return;
     }
     block_on(async {
-        let (conn, t) = held_terminal(Engine::Postgres).await;
-        apply(&conn, "DROP TABLE IF EXISTS jnana_deferred").await;
-        done(&conn, "CREATE TABLE jnana_deferred (id int PRIMARY KEY, ref int REFERENCES jnana_deferred DEFERRABLE INITIALLY DEFERRED)").await;
-        commit_open(&conn).await;
-        for sql in ["BEGIN", "INSERT INTO jnana_deferred VALUES (1, NULL)"] {
-            ok_by(&t, User, sql).await;
+        for engine in [Engine::Postgres, Engine::Oracle] {
+            let (conn, t) = held_terminal(engine).await;
+            apply(&conn, "DROP TABLE jnana_deferred").await;
+            let create = if engine == Engine::Oracle {
+                "CREATE TABLE jnana_deferred (id NUMBER PRIMARY KEY, ref NUMBER REFERENCES jnana_deferred DEFERRABLE INITIALLY DEFERRED)"
+            } else {
+                "CREATE TABLE jnana_deferred (id int PRIMARY KEY, ref int REFERENCES jnana_deferred DEFERRABLE INITIALLY DEFERRED)"
+            };
+            done(&conn, create).await;
+            commit_open(&conn).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_deferred VALUES (1, NULL)"]) {
+                ok_by(&t, User, sql).await;
+            }
+            let out = typed_as(&t, Agent, agent_with(None), "INSERT INTO jnana_deferred VALUES (2, 99)").await;
+            assert!(!matches!(out, Outcome::Error(_)), "{engine:?}: {out:?}");
+            let said = failed(typed_as(&t, Agent, agent_with(Some(jnana_db::Word::Always)), "COMMIT").await);
+            assert!(said.starts_with("Not committed"), "{engine:?}: {said}");
+            let txn = t.snapshot().txn.expect("still open");
+            assert!(!txn.aborted(), "{engine:?}");
+            assert_eq!(txn.writes.len(), 2, "{engine:?}");
+            ok_by(&t, User, "INSERT INTO jnana_deferred VALUES (3, 98)").await;
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_deferred").await;
+            apply(&conn, "DROP TABLE jnana_held").await;
+            commit_open(&conn).await;
+            step("close", conn.close()).await;
         }
-        let out = typed_as(&t, Agent, agent_with(None), "INSERT INTO jnana_deferred VALUES (2, 99)").await;
-        assert!(!matches!(out, Outcome::Error(_)), "{out:?}");
-        let said = failed(typed_as(&t, Agent, agent_with(Some(jnana_db::Word::Always)), "COMMIT").await);
-        assert!(said.starts_with("Not committed"), "{said}");
-        let txn = t.snapshot().txn.expect("still open");
-        assert!(!txn.aborted());
-        assert_eq!(txn.writes.len(), 2);
-        roll_back_held(&t).await;
-        done(&conn, "DROP TABLE jnana_deferred").await;
-        apply(&conn, "DROP TABLE jnana_held").await;
+    });
+}
+
+/// #284: MariaDB's "Record has changed since last read" rolls back the whole
+/// transaction, savepoints too: said at once with your statements to run
+/// again, also where you had only locked or read.
+#[test]
+fn live_284_mariadb_a_changed_row_rolls_back_all_and_is_said() {
+    use jnana_db::Runner::User;
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let (conn, t) = held_terminal(Engine::MySql).await;
+        let set = typed_by(&t, User, "SET SESSION innodb_snapshot_isolation = ON").await;
+        if !conn.server_info().version.contains("MariaDB") || matches!(set, Outcome::Error(_)) {
+            eprintln!("skipped: innodb_snapshot_isolation is MariaDB's");
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+            return;
+        }
+        done(&conn, "INSERT INTO jnana_held VALUES (1)").await;
         commit_open(&conn).await;
+        let other = connected(Engine::MySql).await;
+        for wrote in [true, false] {
+            for sql in ["START TRANSACTION", "SELECT id FROM jnana_held", "SAVEPOINT a"] {
+                ok_by(&t, User, sql).await;
+            }
+            if wrote {
+                ok_by(&t, User, "INSERT INTO jnana_held VALUES (10)").await;
+            }
+            done(&other, "UPDATE jnana_held SET id = id + 1 WHERE id < 10").await;
+            commit_open(&other).await;
+            let said = failed(typed_by(&t, User, "SELECT id FROM jnana_held WHERE id < 10 FOR UPDATE").await);
+            assert!(said.starts_with("ERROR 1020"), "{said}");
+            assert!(t.snapshot().txn.is_none(), "{said}");
+            if wrote {
+                assert!(said.contains("Your 1 change is lost") && said.contains("VALUES (10)"), "{said}");
+            }
+        }
+        step("close", other.close()).await;
+        apply(&conn, "DROP TABLE jnana_held").await;
         step("close", conn.close()).await;
     });
 }

@@ -1016,7 +1016,16 @@ impl UserSession {
                         }
                         _ => None,
                     };
-                    let persons = in_shared.as_ref().filter(|_| engine != Engine::Postgres).and_then(|_| self.persons_part());
+                    // What of the person's is there to be lost, where the
+                    // server can take it all back: an agent's statement in a
+                    // shared transaction, and on MySQL the person's own.
+                    let persons = (engine != Engine::Postgres
+                        && source != gate::Source::Internal
+                        && purpose == session::Purpose::Statement
+                        && origin == Origin::User
+                        && (in_shared.is_some() || engine == Engine::MySql && self.run_party() == Some(session::Party::You)))
+                    .then(|| self.persons_part())
+                    .flatten();
                     let shield = match &in_shared {
                         Some(_) => self.set_shield().await,
                         None => None,
@@ -1030,7 +1039,7 @@ impl UserSession {
                                 && sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "COMMIT" || w == "END")
                                 && !matches!(shield, Some(Err(_))) =>
                         {
-                            self.own_step("SET CONSTRAINTS ALL IMMEDIATE").await.err()
+                            self.check_deferred().await.err()
                         }
                         _ => None,
                     };
@@ -1043,7 +1052,7 @@ impl UserSession {
                         }
                         (_, Some((e, kind))) => {
                             not_sent = true;
-                            (StreamOutcome::Error(format!("{DEFERRED_UNMET}\n{e}")), kind)
+                            (StreamOutcome::Error(e), kind)
                         }
                         _ => self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await,
                     };
@@ -1052,11 +1061,14 @@ impl UserSession {
                         let went = !not_sent && kind != Some(ErrorKind::Refused) && !sink.not_sent();
                         self.leave_shield(point, stmt, went, &mut outcome).await;
                     }
-                    if let (Some(agent), Some(before)) = (&in_shared, &persons) {
-                        if engine == Engine::MySql {
-                            self.say_all_lost(before, &agent.name, stmt, &mut outcome);
+                    if let Some(before) = &persons {
+                        let agent = in_shared.as_ref().map(|a| a.name.as_ref());
+                        if said.rolled_back_all {
+                            self.say_all_lost(before, agent, stmt, &mut outcome);
                         }
-                        self.note_agent_ended(before, &agent.name, stmt, door, &outcome);
+                        if let Some(agent) = agent {
+                            self.note_agent_ended(before, agent, stmt, door, said.rolled_back_all);
+                        }
                     }
                     if in_shared.is_some()
                         && engine == Engine::MySql
@@ -1766,15 +1778,19 @@ impl UserSession {
                 outcome = StreamOutcome::Unknown(e.clone());
             }
         }
-        // MySQL, MariaDB: an error says nothing of the transaction, and a
+        // MySQL, MariaDB: an error says nothing of the transaction. A
         // statement that commits by itself (ALTER TABLE …) has committed
-        // what was open also when it then failed or was stopped. So after
-        // any error with changes open, the server is asked, and believed.
+        // what was open also when it then failed or was stopped, and an error
+        // may have rolled all of it back, savepoints too. So after any error
+        // in a transaction, also one with only reads or locks in it, the
+        // server is asked, and believed (one more trip only where none is
+        // open; asking opens none).
         let held_changes = held.is_some_and(|(writes, uncounted)| writes > 0 || uncounted);
         let asked = if engine == Engine::MySql
             && !lost
             && failed
-            && held_changes
+            && in_txn.is_some()
+            && !said.in_read_guard
             && commit_failed.is_none()
             && purpose == session::Purpose::Statement
         {
@@ -1785,6 +1801,8 @@ impl UserSession {
         // What became of those changes, where the transaction is gone and
         // the error didn't roll it back itself.
         let mut gone = None;
+        // None open after an error of a statement that can't commit.
+        let mut rolled_all = false;
         if committed_first {
             gone = Some(if unproven { Gone::Unsure } else { Gone::Committed });
             if held_changes && let StreamOutcome::Error(e) = &mut outcome {
@@ -1831,10 +1849,16 @@ impl UserSession {
             // The error is judged first.
             // With a statement that commits by itself a rollback proves
             // nothing: its implicit commit may have gone through first.
-            let rolled = !commits_itself && sql::server_rolled_back(engine, e);
+            let cant_commit =
+                matches!(sql::first_keyword(stmt).as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "WITH");
+            let rolled = !commits_itself && (sql::server_rolled_back(engine, e) || open == Some(false) && cant_commit);
+            rolled_all = rolled && open == Some(false);
             let unproven = sql::commit_unproven(engine, e);
             gone = match open {
                 _ if rolled => None,
+                // Nothing counted that could be saved or lost: nothing to
+                // tell, and a silent server proves nothing.
+                None if !held_changes => None,
                 Some(false) if commits_itself && !unproven => Some(Gone::Committed),
                 Some(false) => Some(Gone::Unsure),
                 None if silent => None,
@@ -1851,7 +1875,7 @@ impl UserSession {
                 }
                 None => None,
             };
-            if let Some(said) = said {
+            if let Some(said) = said.filter(|_| held_changes) {
                 e.push('\n');
                 e.push_str(&said);
             }
@@ -1945,7 +1969,9 @@ impl UserSession {
             || sink.more_error().is_some_and(|e| sql::server_rolled_back(engine, e))
             // PostgreSQL's PREPARE TRANSACTION that failed and left no block:
             // the server rolled it back.
-            || (engine == Engine::Postgres && failed && !lost && answer.status == Some(b'I') && sql::prepared_as(stmt).is_some());
+            || (engine == Engine::Postgres && failed && !lost && answer.status == Some(b'I') && sql::prepared_as(stmt).is_some())
+            || rolled_all;
+        said.rolled_back_all = engine == Engine::MySql && server_rolled_back && in_txn.is_some();
         // EXPLAIN ANALYZE of a write ran it: its rows are the plan's lines,
         // not rows changed, and how many changed isn't told.
         let explained = class == StatementClass::Write && matches!(sql::first_keyword(&statement).as_str(), "EXPLAIN" | "ANALYZE");
@@ -2621,10 +2647,6 @@ pub const NEEDS_WORD: &str =
 /// An agent's `BEGIN` where one is open with something of the person's in it.
 const ALREADY_OPEN: &str =
     "Not run: a transaction is already open here, with the user’s changes in it. Go on in that one.";
-
-/// An agent's COMMIT, allowed, that a deferred rule would have refused.
-const DEFERRED_UNMET: &str =
-    "Not committed: a rule that is checked at COMMIT isn’t met, and the transaction stays open with every change in it.";
 
 /// An agent's savepoint statement that would move or take away one of the
 /// person's.

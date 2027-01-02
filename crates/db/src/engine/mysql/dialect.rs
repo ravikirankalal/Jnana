@@ -155,10 +155,13 @@ impl Dialect for MyDialect {
         assigns(&switch_words(stmt, Engine::MySql), &["AUTOCOMMIT"], &["1", "ON", "TRUE", "DEFAULT"])
     }
 
-    /// A deadlock, error 1213 (read from the `ERROR 1213 (40001): ...` prefix
-    /// the driver renders, so localized messages are recognized too).
+    /// A deadlock, error 1213, and MariaDB's 1020 "Record has changed since
+    /// last read" (`innodb_snapshot_isolation`), which takes savepoints too
+    /// (read from the `ERROR 1213 (40001): ...` prefix the driver renders, so
+    /// localized messages are recognized too). Where the server can be asked
+    /// whether one is still open, its answer outranks this.
     fn server_rolled_back(&self, message: &str) -> bool {
-        message.starts_with("ERROR 1213 ")
+        message.starts_with("ERROR 1213 ") || message.starts_with("ERROR 1020 ")
     }
 
     /// A COMMIT refused by group replication (3100) is rolled back by the

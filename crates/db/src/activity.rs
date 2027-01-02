@@ -280,6 +280,8 @@ pub(crate) struct Said {
     /// It runs inside Jnana's own read-only guard (`BEGIN READ ONLY` …
     /// `ROLLBACK`), whose transaction is not the session's.
     pub in_read_guard: bool,
+    /// The server rolled back the whole transaction with this statement.
+    pub rolled_back_all: bool,
 }
 
 /// The transaction a statement ran in ([`ActivityEntry::txn`]), from the
