@@ -58,6 +58,12 @@ impl StatementFold {
         Some(Self { lines: lines.len(), characters, shown, cut, failed: failed.filter(|line| (shown..lines.len()).contains(line)) })
     }
 
+    /// Whether a folded statement draws its line `line` (from 0), rows past
+    /// its own included: a screen need not build the others.
+    pub fn draws(&self, line: usize) -> bool {
+        line < self.shown || line >= self.lines || self.failed == Some(line)
+    }
+
     /// The statement's own lines.
     pub(crate) fn lines(&self) -> usize {
         self.lines
@@ -93,7 +99,7 @@ impl StatementFold {
 
     /// What folds it back says (its text, then its accessible label).
     pub fn show_less_words(&self) -> (String, String) {
-        ("Show less".into(), "Show less: the query's first lines".into())
+        ("Show fewer lines".into(), "Show fewer lines: the query's first lines".into())
     }
 }
 
@@ -114,6 +120,16 @@ mod tests {
         let fold = StatementFold::of([40; 214], ROOM, None).expect("folds");
         assert_eq!(fold.show_all_words(), ("Show all 214 lines".into(), "Show all 214 lines of the query (206 more)".into()));
         assert!(StatementFold::of([40; 16], ROOM, None).is_some());
+        assert_eq!(fold.show_less_words().0, "Show fewer lines");
+    }
+
+    /// What a screen needs to build: the first lines, the one that failed and
+    /// the rows past the statement's own.
+    #[test]
+    fn it_says_which_lines_a_folded_one_draws() {
+        let fold = StatementFold::of([40; 214], ROOM, Some(179)).expect("folds");
+        let drawn: Vec<usize> = (0..216).filter(|line| fold.draws(*line)).collect();
+        assert_eq!(drawn, [0, 1, 2, 3, 4, 5, 6, 7, 179, 214, 215]);
     }
 
     /// Rows as drawn: one endless line folds, and so do a few in a narrow
