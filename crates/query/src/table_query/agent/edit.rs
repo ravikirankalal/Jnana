@@ -131,6 +131,11 @@ impl ResultsControls {
     pub fn agent_plan_edit(&self, edit: &AgentEdit, session: &str, cx: &App) -> Result<PlannedEdit, AgentEditRefusal> {
         // Said as the toggle says it: "no primary key" only when that is the
         // check's answer.
+        // The toggle's "Checking…" has no answer to come without a live
+        // connection to read the columns on.
+        if matches!(self.meta, TableMeta::Unknown) && self.connection.is_some_and(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).metadata(id).is_none()) {
+            return Err(refused("this table's rows can't be edited now: its connection isn't live, so whether they can be edited couldn't be read"));
+        }
         match self.edit_availability(cx) {
             EditAvailability::Enabled => {}
             EditAvailability::Disabled(why) => return Err(refused(format!("this table's rows can't be edited now. {why}"))),
