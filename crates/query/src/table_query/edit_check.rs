@@ -62,7 +62,20 @@ impl ResultsControls {
         if !matches!(self.meta, TableMeta::Unknown) || !self.shown.as_ref().is_some_and(|s| s.from_table) {
             return;
         }
-        self.ensure_meta(cx);
+        self.ensure_meta(Some(*EDIT_CHECK_SLOT), cx);
+    }
+
+    /// An agent's call needs the answer, and a tab nothing has drawn has
+    /// asked for none: starts the check if it isn't under way. `retry`: one
+    /// that failed is asked again. Its read takes no shared slot, so no tab
+    /// drawn meanwhile replaces it. Touches nothing the user typed or
+    /// focused.
+    pub fn agent_check_edit(&mut self, retry: bool, cx: &mut Context<Self>) {
+        if retry && matches!(self.meta, TableMeta::Failed(_)) {
+            self.meta = TableMeta::Unknown;
+            self.meta_asked_again = false;
+        }
+        self.ensure_meta(None, cx);
     }
 
     /// Where the edit check stands (test support): "idle", "loading",
@@ -79,10 +92,9 @@ impl ResultsControls {
     }
 
     /// Reads whether the table can be edited: a view, or a table without a
-    /// primary key, cannot. Through the metadata scheduler (`Now`, the
-    /// shared edit-check slot); a superseded read is asked again when the
-    /// tab is in front.
-    fn ensure_meta(&mut self, cx: &mut Context<Self>) {
+    /// primary key, cannot. Through the metadata scheduler (`Now`, in
+    /// `slot`); a superseded read is asked again when the tab is in front.
+    fn ensure_meta(&mut self, slot: Option<MetaSlot>, cx: &mut Context<Self>) {
         if !matches!(self.meta, TableMeta::Unknown) {
             return;
         }
@@ -96,7 +108,7 @@ impl ResultsControls {
         self.meta = TableMeta::Loading;
         self.meta_superseded = false;
         let target = table.target.clone();
-        let ticket = connection.list_columns(&target.schema, &target.name, MetaRequest::now(Some(*EDIT_CHECK_SLOT)));
+        let ticket = connection.list_columns(&target.schema, &target.name, MetaRequest::now(slot));
         self._meta_task = Some(cx.spawn(async move |this, cx| {
             let result = ticket.await;
             _ = this.update(cx, |this, cx| {

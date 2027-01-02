@@ -954,6 +954,77 @@ fn an_agents_queries_are_its_own(cx: &mut TestAppContext) {
     assert_eq!(last.agent_name.as_deref(), Some("RaviBot"));
 }
 
+/// public.users open with its rows and nothing read of its columns: the edit
+/// check has only the fake metadata lane to answer it.
+fn unchecked(ui: &Ui, cx: &mut TestAppContext) -> (Entity<QueryTab>, std::sync::Arc<jnana_db::FakeMeta>) {
+    let id = profile().id;
+    let fake = cx.update(|cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.simulate_session(id, cx);
+            r.simulate_metadata(id)
+        })
+    });
+    let workspace = ui.workspace.clone();
+    ui.act(cx, move |window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: id, schema: "public".into(), name: "users".into() }, window, cx);
+        });
+        let tab = workspace.read(cx).front_query().expect("the table tab");
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|script: &str, _, _| Some(Gated::Ran(rows(0, script, COLUMNS, DATA, false)))))
+        });
+    });
+    let tab = ui.front(cx);
+    let loaded = tab.clone();
+    ui.act(cx, |window, cx| {
+        loaded.update(cx, |t, cx| t.replay_table_run(Engine::Postgres, rows(0, "SELECT * FROM public.users", COLUMNS, DATA, false), window, cx));
+    });
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(AGENT, id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    cx.run_until_parked();
+    (tab, fake)
+}
+
+/// An edit of a table whose columns are still being read waits for them: it is
+/// never told the table has no primary key.
+#[gpui_kit::test]
+fn an_edit_waits_for_the_edit_check(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, fake) = unchecked(&ui, cx);
+    let task = start(&ui, cx, &tab, "table_edit", set_name("x"));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let mut steps = 0;
+    pump(&ui, cx, |_| {
+        steps += 1;
+        steps > 80
+    });
+    assert!(!controls.read_with(cx, |c, _| c.agent_asking()), "no card before the check has answered");
+    fake.release();
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.click(cx, "table-agent-card-deny");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "declined", "{out}");
+}
+
+/// A check that failed is said as that, and the next call asks again.
+#[gpui_kit::test]
+fn a_failed_edit_check_is_not_no_primary_key(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, fake) = unchecked(&ui, cx);
+    fake.fail_columns(Some("permission denied"));
+    fake.release();
+    let out = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    let said = out.to_string();
+    assert!(said.contains("read the columns") && said.contains("permission denied") && !said.contains("primary key"), "{out}");
+    fake.fail_columns(None);
+    let task = asked(&ui, cx, &tab, "x");
+    ui.click(cx, "table-agent-card-deny");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "declined", "{out}");
+}
+
 /// Points 8 and 9: with no terminal `open_table` asks for the connection
 /// rather than guessing one, and a missing table tab says how to open one.
 #[gpui_kit::test]

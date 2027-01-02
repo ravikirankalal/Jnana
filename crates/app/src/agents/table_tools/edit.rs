@@ -20,7 +20,7 @@ use super::super::tools::{Res, clock_now, sleep, str_arg, waited_since};
 use super::super::{ClientId, Hub, Target};
 use super::args::{edit_arg, keys_of_rows, undo_arg};
 use super::ran::{ALL_ROLLED_BACK, Ran, SEND_AGAIN, changes_json, edit_title, renumbered};
-use super::reach::{cannot_load, ensure_rows, on_the_way, run_note, settled, table_tab};
+use super::reach::{cannot_load, edit_checked, ensure_rows, on_the_way, run_note, settled, table_tab};
 use super::state::{me_and_session, say_kept, unchanged};
 use super::stops::{another_held, calm_strip_table, under_way};
 use super::told::{answered, object, pending_json};
@@ -85,6 +85,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
     if !undo.is_empty() {
         return table_undo(client, args, undo, tab, cx).await;
     }
+    edit_checked(client, args, &tab, t, cx).await?;
     let asked_for = cx.update(|cx| edit_arg(args, &tab, cx))?;
     let by_number = asked_for.by_number;
     // `me` is shown; `session` is who owns the changes.

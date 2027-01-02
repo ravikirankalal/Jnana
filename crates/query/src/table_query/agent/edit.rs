@@ -129,8 +129,13 @@ impl ResultsControls {
     /// Checks a call by the agent `session`: all of it can be made, or none
     /// of it is.
     pub fn agent_plan_edit(&self, edit: &AgentEdit, session: &str, cx: &App) -> Result<PlannedEdit, AgentEditRefusal> {
-        if self.edit_availability(cx) != EditAvailability::Enabled {
-            return Err(refused("this table's rows can't be edited (it needs a primary key, and a table rather than a view)"));
+        // Said as the toggle says it: "no primary key" only when that is the
+        // check's answer.
+        match self.edit_availability(cx) {
+            EditAvailability::Enabled => {}
+            EditAvailability::Disabled(why) => return Err(refused(format!("this table's rows can't be edited now. {why}"))),
+            EditAvailability::FromQuery(_) => return Err(refused("the tab shows the results of the user's own statement, not the table's rows")),
+            EditAvailability::Hidden => return Err(refused("this tab is not a table tab")),
         }
         let grid = self.grid().ok_or_else(|| refused("the tab shows no rows yet"))?;
         // While the rows are read again the open changes are on the old grid:
