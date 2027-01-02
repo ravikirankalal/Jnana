@@ -182,6 +182,19 @@ pub struct Share {
     pub uncounted: bool,
     /// A statement of theirs locks rows or tables until it ends.
     pub locked: bool,
+    /// They changed a setting of the session in it (PostgreSQL takes it back
+    /// with a rollback).
+    pub setting: bool,
+}
+
+/// One counted write: its statement, whose it was (`None`: Jnana's), whether
+/// they let go of it, and the rows it changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counted {
+    pub sql: String,
+    pub by: Option<Party>,
+    pub released: bool,
+    pub rows: u64,
 }
 
 /// Who the open transaction is of: facts only, with no rule in them. The
@@ -192,6 +205,12 @@ pub struct Held {
     pub opened_by: Option<Party>,
     /// One entry per party with something in it, in the order they came.
     pub shares: Vec<Share>,
+    /// Goes up whenever anything that can be lost or saved is added or taken
+    /// back: a permission is good for exactly one of these.
+    pub(super) changes: u64,
+    /// The same of the person's part alone: what a savepoint can tell its
+    /// going back would take.
+    pub(super) yours_changes: u64,
 }
 
 impl Held {
@@ -205,12 +224,21 @@ impl Held {
         self.shares.iter().any(|s| &s.by == by && s.released)
     }
 
+    /// Counts a change of `by`'s part (`None`: Jnana's, taken as the
+    /// person's).
+    pub(super) fn changed(&mut self, by: Option<&Party>) {
+        self.changes += 1;
+        if !matches!(by, Some(Party::Agent(_))) {
+            self.yours_changes += 1;
+        }
+    }
+
     /// The share `by`'s next statement goes into, called by its latest name.
     pub(super) fn share(&mut self, by: &Party) -> &mut Share {
         let at = match self.shares.iter().position(|s| &s.by == by && !s.released) {
             Some(at) => at,
             None => {
-                self.shares.push(Share { by: by.clone(), released: false, ran: false, wrote: false, uncounted: false, locked: false });
+                self.shares.push(Share { by: by.clone(), released: false, ran: false, wrote: false, uncounted: false, locked: false, setting: false });
                 self.shares.len() - 1
             }
         };
@@ -227,7 +255,7 @@ impl Held {
 #[derive(Clone, Default)]
 pub struct Writes {
     /// Each with whose it was, and whether they let go of it (Release).
-    list: Arc<Mutex<Vec<(String, Option<Party>, bool)>>>,
+    list: Arc<Mutex<Vec<Counted>>>,
     len: usize,
     /// Who opened the transaction and what is in it of whom.
     pub(super) held: Held,
@@ -266,17 +294,22 @@ impl Writes {
 
     /// The statement at `i`.
     pub fn get(&self, i: usize) -> Option<String> {
-        if i < self.len { self.list.lock().get(i).map(|(s, ..)| s.clone()) } else { None }
+        if i < self.len { self.list.lock().get(i).map(|w| w.sql.clone()) } else { None }
     }
 
     /// All of them, in order.
     pub fn to_vec(&self) -> Vec<String> {
-        self.list.lock()[..self.len].iter().map(|(s, ..)| s.clone()).collect()
+        self.list.lock()[..self.len].iter().map(|w| w.sql.clone()).collect()
+    }
+
+    /// All of them with whose each is and the rows it changed.
+    pub fn entries(&self) -> Vec<Counted> {
+        self.list.lock()[..self.len].to_vec()
     }
 
     /// How many of the counted ones are `by`'s, let go of or not.
     pub fn counted_by(&self, by: &Party) -> usize {
-        self.list.lock()[..self.len].iter().filter(|(_, p, _)| p.as_ref() == Some(by)).count()
+        self.list.lock()[..self.len].iter().filter(|w| w.by.as_ref() == Some(by)).count()
     }
 
     /// The counted ones that are the person's to answer for, in order: their
@@ -284,24 +317,24 @@ impl Writes {
     pub fn counted_for_you(&self) -> Vec<String> {
         self.list.lock()[..self.len]
             .iter()
-            .filter(|(_, p, released)| *released || *p == Some(Party::You))
-            .map(|(s, ..)| s.clone())
+            .filter(|w| w.released || w.by == Some(Party::You))
+            .map(|w| w.sql.clone())
             .collect()
     }
 
-    pub(super) fn push(&mut self, stmt: String, by: Option<Party>) {
+    pub(super) fn push(&mut self, sql: String, by: Option<Party>, rows: u64) {
         let mut list = self.list.lock();
         // A snapshot never pushes, so the list holds exactly `len` entries.
         list.truncate(self.len);
-        list.push((stmt, by, false));
+        list.push(Counted { sql, by, released: false, rows });
         self.len = list.len();
     }
 
     /// Every agent's share of it becomes the person's (Release).
     pub(super) fn let_go(&mut self) {
         let agents = |p: &Option<Party>| matches!(p, Some(Party::Agent(_)));
-        let kept: Vec<(String, Option<Party>, bool)> =
-            self.list.lock()[..self.len].iter().map(|(s, p, released)| (s.clone(), p.clone(), *released || agents(p))).collect();
+        let kept: Vec<Counted> =
+            self.list.lock()[..self.len].iter().map(|w| Counted { released: w.released || agents(&w.by), ..w.clone() }).collect();
         // A copy: snapshots taken before keep what they saw.
         self.list = Arc::new(Mutex::new(kept));
         for share in &mut self.held.shares {
@@ -340,6 +373,8 @@ pub(super) struct SavepointMark {
     pub(super) writes: usize,
     pub(super) rows_changed: u64,
     pub(super) pending_ddl: usize,
+    /// The person's changes counted by then ([`Held::yours_changes`]).
+    pub(super) yours: u64,
 }
 
 /// Whether `stmt` is a `SAVEPOINT`, `ROLLBACK TO` or `RELEASE`.
@@ -393,7 +428,7 @@ impl Writes {
     /// Test-only: writes holding `stmts`, for tests that stand in for a session.
     pub fn for_test(stmts: Vec<String>) -> Self {
         let len = stmts.len();
-        let list = stmts.into_iter().map(|s| (s, None, false)).collect();
+        let list = stmts.into_iter().map(|sql| Counted { sql, by: None, released: false, rows: 0 }).collect();
         Self { list: Arc::new(Mutex::new(list)), len, uncounted: false, aborted: false, held: Held::default() }
     }
 

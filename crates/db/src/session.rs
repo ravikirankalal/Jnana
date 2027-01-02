@@ -14,6 +14,7 @@
 //! [`Output`] it speaks and [`SessionCore`]) and its tests; the rest lives in
 //! children, re-exported here so `crate::session::X` paths do not change:
 //! - `model`: the ids, the state a snapshot shows, the events and errors.
+//! - `door`: what an agent's statement may do in a shared transaction.
 //! - `policy`: the transaction policy, steps and what the server says.
 //! - `handle`: the clock, [`Session`] (lock, fan-out, tokens) and the upkeep.
 //! - `end`: why a session ended ([`SessionEnd`]) and the words for it.
@@ -22,11 +23,14 @@
 //! connection that merges the sessions' events (`connection.rs`), the gate
 //! that decides what may run (`gate.rs`).
 
+mod door;
 mod end;
 mod handle;
 mod model;
 mod policy;
 
+pub use door::{Asked, Door, Seen, Stake, Verdict, Word, persons_stake, stakes};
+pub(crate) use door::{Judged, judge};
 pub use end::*;
 pub use handle::*;
 pub use model::*;
@@ -97,7 +101,9 @@ pub enum Input {
     /// Whose the statement now on the session is (`None`: Jnana's own), told
     /// as it goes out and again with its outcome. `marks`: it was run by them,
     /// not sent by Jnana for them. `wrote`: a write of theirs may be in it.
-    RunBy { by: Option<Party>, marks: bool, wrote: bool },
+    /// `unsure`: a read of theirs may have written, by how much nobody can
+    /// say. `setting`: they changed a setting of the session.
+    RunBy { by: Option<Party>, marks: bool, wrote: bool, unsure: bool, setting: bool },
     /// The agents let go of their part of the open transaction (Release).
     Released,
     /// PostgreSQL: Jnana went back to its own savepoint after an agent's
@@ -199,6 +205,8 @@ pub struct SessionCore {
     by: Option<Party>,
     marks: bool,
     wrote: bool,
+    unsure: bool,
+    setting: bool,
     /// Statements in flight, oldest first (normally at most one), with the
     /// epoch of the session each runs on, and the statement when it commits.
     in_flight: Vec<(RunId, Epoch, Option<String>)>,
@@ -212,8 +220,9 @@ pub struct SessionCore {
     /// transaction are ignored and dropped.
     savepoints: Vec<SavepointMark>,
     /// Savepoints set while no transaction was counted (Oracle, before its
-    /// first write): marks of nothing in the one that opens next.
-    early_savepoints: Vec<String>,
+    /// first write): marks of nothing in the one that opens next, each with
+    /// whose it is.
+    early_savepoints: Vec<(String, Option<Party>)>,
     /// The statement that may have committed this transaction, until the
     /// server says ([`Input::InDoubt`]).
     doubt: Option<(TxnId, String)>,
@@ -271,6 +280,8 @@ impl SessionCore {
             by: None,
             marks: false,
             wrote: false,
+            unsure: false,
+            setting: false,
             in_flight: Vec::new(),
             epoch: Epoch::FIRST,
             pending_ddl: Vec::new(),
@@ -555,13 +566,14 @@ impl SessionCore {
                     out.push(Output::Event(SessionEvent::ReconnectFailed { message, by }));
                 }
             }
-            Input::RunBy { by, marks, wrote } => {
-                (self.by, self.marks, self.wrote) = (by, marks, wrote);
+            Input::RunBy { by, marks, wrote, unsure, setting } => {
+                (self.by, self.marks, self.wrote, self.unsure, self.setting) = (by, marks, wrote, unsure, setting);
                 self.mark(false);
             }
             Input::Released => {
                 if let Some(t) = &mut self.txn {
                     t.writes.let_go();
+                    t.writes.held.changed(None);
                 }
             }
             Input::Restored => {
@@ -576,7 +588,9 @@ impl SessionCore {
                     if self.wrote
                         && let (Some(by), Some(t)) = (&self.by, &mut self.txn)
                     {
-                        t.writes.held.share(by).wrote = true;
+                        let share = t.writes.held.share(by);
+                        (share.wrote, share.uncounted) = (true, true);
+                        t.writes.held.changed(Some(by));
                     }
                 }
             }
@@ -600,6 +614,7 @@ impl SessionCore {
                         let share = t.writes.held.share(by);
                         (share.uncounted, share.wrote) = (true, true);
                     }
+                    t.writes.held.changed(self.by.as_ref());
                 }
             }
             Input::KeepOpen { txn } => {
@@ -729,7 +744,8 @@ impl SessionCore {
             && matches!(class, StatementClass::Write | StatementClass::Ddl)
             && let Some(txn) = &mut self.txn
         {
-            txn.writes.push(statement.clone(), self.by.clone());
+            txn.writes.push(statement.clone(), self.by.clone(), rows_changed);
+            txn.writes.held.changed(self.by.as_ref());
             txn.rows_changed += rows_changed;
         }
         if class == StatementClass::Transaction && step == TxnStep::None {
@@ -767,16 +783,31 @@ impl SessionCore {
     /// `SAVEPOINT` of the same name (MySQL and Oracle move theirs), or a
     /// `RELEASE` of theirs or of one set before theirs.
     pub fn takes_persons_savepoint(&self, stmt: &str) -> bool {
-        let Some(id) = self.txn.as_ref().map(|t| t.id) else { return false };
-        let marks: Vec<&SavepointMark> = self.savepoints.iter().filter(|m| m.txn == id).collect();
-        let persons = |m: &&SavepointMark| m.by == Some(Party::You);
+        let marks: Vec<(&str, Option<&Party>)> = match &self.txn {
+            Some(t) => self.savepoints.iter().filter(|m| m.txn == t.id).map(|m| (m.name.as_str(), m.by.as_ref())).collect(),
+            // Set before the transaction was counted: still theirs.
+            None => self.early_savepoints.iter().map(|(name, by)| (name.as_str(), by.as_ref())).collect(),
+        };
+        let persons = |(_, by): &(&str, Option<&Party>)| *by == Some(&Party::You);
         match SavepointOp::of(stmt) {
-            Some(SavepointOp::Set(name)) => marks.iter().any(|m| m.name == name && persons(m)),
+            Some(SavepointOp::Set(name)) => marks.iter().any(|m| m.0 == name && persons(m)),
             Some(SavepointOp::Release(name)) => {
-                marks.iter().rposition(|m| m.name == name).is_some_and(|at| marks[at..].iter().any(persons))
+                marks.iter().rposition(|m| m.0 == name).is_some_and(|at| marks[at..].iter().any(persons))
             }
             _ => false,
         }
+    }
+
+    /// Whether `stmt` goes back to a savepoint behind which something of the
+    /// person's came: it would be taken back with the rest. A savepoint
+    /// Jnana doesn't know of is taken to be.
+    pub fn rolls_back_yours(&self, stmt: &str) -> bool {
+        let Some(SavepointOp::RollbackTo(name)) = SavepointOp::of(stmt) else { return false };
+        let Some(t) = &self.txn else { return false };
+        self.savepoints
+            .iter()
+            .rfind(|m| m.txn == t.id && m.name == name)
+            .is_none_or(|m| m.yours != t.writes.held.yours_changes)
     }
 
     /// Keeps the savepoint marks of a successful `SAVEPOINT`, `ROLLBACK TO
@@ -798,7 +829,7 @@ impl SessionCore {
         let Some(txn) = &mut self.txn else {
             self.savepoints.clear();
             if let Some(SavepointOp::Set(name)) = SavepointOp::of(statement) {
-                self.early_savepoints.push(name);
+                self.early_savepoints.push((name, self.by.clone()));
             }
             return;
         };
@@ -814,6 +845,7 @@ impl SessionCore {
                 writes: txn.writes.len(),
                 rows_changed: txn.rows_changed,
                 pending_ddl: self.pending_ddl.len(),
+                yours: txn.writes.held.yours_changes,
             }),
             SavepointOp::RollbackTo(name) => {
                 if let Some(i) = latest(&self.savepoints, &name) {
@@ -822,6 +854,7 @@ impl SessionCore {
                     // PostgreSQL: rolling back to a savepoint ends the abort.
                     txn.writes.aborted = false;
                     txn.writes.rewind(m.writes);
+                    txn.writes.held.changes += 1;
                     txn.rows_changed = m.rows_changed;
                     self.pending_ddl.truncate(m.pending_ddl);
                 }
@@ -891,6 +924,7 @@ impl SessionCore {
                         let share = t.writes.held.share(by);
                         (share.uncounted, share.wrote) = (true, true);
                     }
+                    t.writes.held.changed(self.by.as_ref());
                 }
             }
             // One the server reports and the statement's words didn't open
@@ -929,7 +963,7 @@ impl SessionCore {
         self.savepoints.clear();
         let id = self.ids.next_txn();
         let early = std::mem::take(&mut self.early_savepoints);
-        self.savepoints.extend(early.into_iter().map(|name| SavepointMark { txn: id, name, by: None, writes: 0, rows_changed: 0, pending_ddl: 0 }));
+        self.savepoints.extend(early.into_iter().map(|(name, by)| SavepointMark { txn: id, name, by, writes: 0, rows_changed: 0, pending_ddl: 0, yours: 0 }));
         let mut writes = Writes::default();
         writes.held.opened_by = self.by.clone();
         self.txn = Some(TxnInfo {
@@ -955,6 +989,11 @@ impl SessionCore {
             share.ran = true;
             share.wrote |= self.wrote;
             share.locked |= locks;
+            share.uncounted |= self.unsure;
+            share.setting |= self.setting;
+            if locks || self.unsure || self.setting {
+                t.writes.held.changed(Some(by));
+            }
         }
     }
 

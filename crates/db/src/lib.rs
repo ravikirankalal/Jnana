@@ -118,6 +118,7 @@ pub(crate) use commits::commits_nothing_on;
 pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEnd, SessionEvent, SessionEvents, SessionSnapshot, commit_cut_by,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes, zero_is_unknown, AgentParty, Held, Party, Share,
+    Asked, Counted, Door, Seen, Stake, Verdict, Word, persons_stake, stakes,
 };
 pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest, Who};
 #[cfg(any(test, feature = "test-support"))]
@@ -148,7 +149,7 @@ pub use stop_keys::{StopPress, stop_key_down, stop_key_up, stop_keys_released};
 pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
-pub use user::{EditBy, EditFailure, EditFailureKind, SchemaOwed, SilentSession, UserSession};
+pub use user::{AgentEnded, EditBy, EditFailure, EditFailureKind, EndedHow, NEEDS_WORD, SchemaOwed, SilentSession, UserSession};
 pub use bind::{Bind, BindError, BoundStatement};
 pub use engine::{
     BindStyle, Catalog, CatalogShape, ContainerLevel, DdlSource, Dialect, EngineCapabilities, LiteralStyle, ObjectChildren,

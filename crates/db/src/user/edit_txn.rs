@@ -210,7 +210,7 @@ impl UserSession {
                             return Err(self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, e)));
                         }
                     } else {
-                        self.actor.apply(session::Input::RunBy { by: self.run_party(), marks: false, wrote: false });
+                        self.actor.apply(session::Input::RunBy { by: self.run_party(), marks: false, wrote: false, unsure: false, setting: false });
                         self.actor.apply(session::Input::BeginImplicit);
                     }
                     let opened = self.snapshot().txn.map(|t| (t.id, t.epoch));

@@ -4,7 +4,7 @@
 //! same.
 //!
 //! Not here: whose the transaction is (`session.rs`), whether the statement
-//! may run at all (`exec` and the gate).
+//! may run at all (`exec`, the gate and `session/door.rs`).
 
 use super::*;
 use crate::session::{AgentParty, Party, is_savepoint_statement};
@@ -17,8 +17,36 @@ pub(super) const ONLY_THIS_UNDONE: &str = "Only this statement was undone: the t
 pub(super) const NOT_KNOWN_KEPT: &str =
     "Jnana couldn’t go back to before this statement, so what is left of the transaction isn’t known: nothing of it is to be counted on.";
 
+/// Said where the failure took the whole transaction with it.
+pub(super) const TXN_GONE: &str = "The transaction that was open here is gone with it: nothing of it is to be counted on.";
+
 /// Said of an agent's CALL or block that failed part-way on MySQL.
 pub(super) const CALL_MAY_HAVE_LEFT: &str = "It failed part-way: changes it made may still be in the transaction.";
+
+/// An agent's statement that ended a transaction with something of the
+/// person's in it, unasked or unseen: what they are to be told in front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEnded {
+    pub agent: String,
+    pub statement: String,
+    pub how: EndedHow,
+    /// The person's counted statements that were in it.
+    pub yours: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedHow {
+    /// The server rolled it all back: a deadlock, a lock wait.
+    RolledBack,
+    /// A CALL or block ended it; saved or lost isn't known from that alone.
+    Program,
+}
+
+/// A savepoint of Jnana's own, and the transaction it is in.
+pub(super) struct Shield {
+    name: String,
+    txn: Option<TxnId>,
+}
 
 /// What the person had in the transaction as an agent's statement went into
 /// it, for what is said if the server rolls it all back.
@@ -27,16 +55,6 @@ pub(super) struct PersonsPart {
     writes: Vec<String>,
     /// A change or a lock of theirs, counted or not.
     something: bool,
-}
-
-/// Whether `stmt` begins or ends a transaction: a savepoint around it would go
-/// with it, or mean nothing.
-fn bounds_txn(stmt: &str) -> bool {
-    let words = sql::leading_keywords(stmt, 2);
-    let word = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
-    !is_savepoint_statement(stmt)
-        && (matches!(word(0), "BEGIN" | "START" | "COMMIT" | "END" | "ROLLBACK" | "ABORT")
-            || (word(0) == "PREPARE" && word(1) == "TRANSACTION"))
 }
 
 impl UserSession {
@@ -50,46 +68,59 @@ impl UserSession {
         })
     }
 
-    /// PostgreSQL: a savepoint of Jnana's own before `stmt`, by a name no one
-    /// else uses; `None` where the statement bounds a transaction itself.
-    /// `Err`: it couldn't be set, so the statement isn't to be sent.
-    pub(super) async fn set_shield(&self, stmt: &str) -> Option<Result<String, (String, Option<ErrorKind>)>> {
-        if self.engine() != Engine::Postgres || bounds_txn(stmt) {
+    /// PostgreSQL: a savepoint of Jnana's own before an agent's statement, by
+    /// a name no one else uses, also before one that begins or ends a
+    /// transaction: such a one that fails breaks the transaction as any other.
+    /// None in a transaction that has failed already, where a savepoint
+    /// can't be set and the agent's own `ROLLBACK TO` may repair it. `Err`:
+    /// it couldn't be set, so the statement isn't to be sent.
+    pub(super) async fn set_shield(&self) -> Option<Result<Shield, (String, Option<ErrorKind>)>> {
+        let txn = self.snapshot().txn;
+        if self.engine() != Engine::Postgres || txn.as_ref().is_some_and(|t| t.writes.aborted()) {
             return None;
         }
         let name = format!("jnana_agent_{}", uuid::Uuid::new_v4().simple());
-        Some(self.own_step(&format!("SAVEPOINT {name}")).await.map(|()| name))
+        let txn = txn.map(|t| t.id);
+        Some(self.own_step(&format!("SAVEPOINT {name}")).await.map(|()| Shield { name, txn }))
     }
 
-    /// After `stmt`: releases the savepoint `name`, or goes back to it where
-    /// the statement failed, and says so with its error.
-    pub(super) async fn leave_shield(&self, name: &str, stmt: &str, outcome: &mut StreamOutcome) {
+    /// After `stmt`: releases the savepoint, or goes back to it where the
+    /// statement failed, and says so with its error. `went`: the statement
+    /// reached the server.
+    pub(super) async fn leave_shield(&self, shield: &Shield, stmt: &str, went: bool, outcome: &mut StreamOutcome) {
         if !self.actor.usable() {
             return;
         }
+        let name = &shield.name;
+        let open = self.snapshot().txn.map(|t| t.id);
         if let StreamOutcome::Error(e) = outcome {
-            match self.own_step(&format!("ROLLBACK TO SAVEPOINT {name}")).await {
-                Ok(()) => {
-                    self.actor.apply(session::Input::Restored);
-                    let _ = self.own_step(&format!("RELEASE SAVEPOINT {name}")).await;
-                    e.push('\n');
-                    e.push_str(ONLY_THIS_UNDONE);
+            let said = if open.is_none() {
+                Some(TXN_GONE)
+            } else {
+                match self.own_step(&format!("ROLLBACK TO SAVEPOINT {name}")).await {
+                    Ok(()) => {
+                        self.actor.apply(session::Input::Restored);
+                        let _ = self.own_step(&format!("RELEASE SAVEPOINT {name}")).await;
+                        Some(ONLY_THIS_UNDONE).filter(|_| went)
+                    }
+                    Err(_) => Some(NOT_KNOWN_KEPT),
                 }
-                Err(_) => {
-                    e.push('\n');
-                    e.push_str(NOT_KNOWN_KEPT);
-                }
+            };
+            if let Some(said) = said {
+                e.push('\n');
+                e.push_str(said);
             }
-        // The agent's own SAVEPOINT, RELEASE or ROLLBACK TO: releasing ours
-        // would take theirs along, and their ROLLBACK TO takes ours away.
-        } else if !is_savepoint_statement(stmt) {
+        // Ended, or another one by now: the savepoint went with it. And the
+        // agent's own SAVEPOINT, RELEASE or ROLLBACK TO: releasing ours would
+        // take theirs along, and their ROLLBACK TO takes ours away.
+        } else if open == shield.txn && open.is_some() && !is_savepoint_statement(stmt) {
             let _ = self.own_step(&format!("RELEASE SAVEPOINT {name}")).await;
         }
     }
 
     /// One step of Jnana's around an agent's statement: no transaction opens or
     /// ends by it, nobody is marked for it, and History doesn't list it.
-    async fn own_step(&self, sql: &str) -> Result<(), (String, Option<ErrorKind>)> {
+    pub(super) async fn own_step(&self, sql: &str) -> Result<(), (String, Option<ErrorKind>)> {
         let mut sink = stream::Sink::collect(0);
         let step = Box::pin(self.exec(Stmt::from(sql), &mut sink, Origin::Internal, gate::Source::Internal, session::Purpose::Guard));
         let done = UNLISTED.scope((), step).await;
@@ -99,12 +130,35 @@ impl UserSession {
         }
     }
 
+    /// The statement that ended a transaction with something of the person's
+    /// in it, once.
+    pub fn take_agent_ended(&self) -> Option<AgentEnded> {
+        self.agent_ended.lock().take()
+    }
+
+    /// Keeps it where the transaction `before` saw is gone after `stmt`: by
+    /// the server rolling it back, or by a program that went through the
+    /// "can't tell" door.
+    pub(super) fn note_agent_ended(&self, before: &PersonsPart, agent: &str, stmt: &str, door: Option<session::Door>, outcome: &StreamOutcome) {
+        if !before.something || self.snapshot().txn.is_some_and(|t| t.id == before.txn) {
+            return;
+        }
+        let rolled = matches!(outcome, StreamOutcome::Error(e)
+            if self.engine() == Engine::MySql && (e.starts_with("ERROR 1205") || sql::server_rolled_back(self.engine(), e)));
+        let how = match door {
+            _ if rolled => EndedHow::RolledBack,
+            Some(session::Door::CantTell) => EndedHow::Program,
+            _ => return,
+        };
+        *self.agent_ended.lock() =
+            Some(AgentEnded { agent: agent.into(), statement: stmt.trim().into(), how, yours: before.writes.clone() });
+    }
+
     /// What the person has in the open transaction now.
     pub(super) fn persons_part(&self) -> Option<PersonsPart> {
         let txn = self.snapshot().txn?;
         let writes = txn.writes.counted_for_you();
-        let yours = |s: &&session::Share| s.released || s.by == Party::You;
-        let something = !writes.is_empty() || txn.held().shares.iter().filter(yours).any(|s| s.wrote || s.locked);
+        let something = session::persons_stake(&txn.writes);
         Some(PersonsPart { txn: txn.id, writes, something })
     }
 

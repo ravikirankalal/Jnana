@@ -1296,11 +1296,12 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
             if writes || super::unsaved::rolls_back(&sql, engine) {
                 super::unsaved::sending(client, id, key, &sql, engine, cx);
             }
+            let named = super::allow::named_mark(mark.clone(), client, cx);
             Ok(tab.update(cx, |tab, cx| {
                 if late_step.is_some() {
                     tab.set_code_run_step(late_step.clone());
                 }
-                tab.mark_next_run(mark.clone());
+                tab.mark_next_run(named);
                 // Run 9: the time it was held while the user decided is
                 // part of its block's wait ("7.3 s waiting for you to close
                 // Preferences").

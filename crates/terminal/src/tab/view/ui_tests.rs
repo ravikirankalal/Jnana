@@ -2300,6 +2300,7 @@ fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: g
             always_allowed: None,
             sent_by: None,
             code_run: None,
+            session: None,
         });
         let mut b = Block::new(5, "shop=#".into(), "SELECT 5;".into());
         t.stamp_block(&mut b);

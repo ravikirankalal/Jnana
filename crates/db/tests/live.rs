@@ -1629,6 +1629,18 @@ async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, creat
     assert_eq!(refused.kind, EditFailureKind::NotRun);
     commit_open(&conn).await;
 
+    // An agent's replay after an Undo that fails takes all of the edit back,
+    // and says nothing of the transaction going on.
+    let txn = step("begin", user.begin_edits(None)).await.expect("begin");
+    step("run", user.run_edits(txn, &plan(insert("9")).await, Some(1), None)).await.expect("run");
+    step("undo", user.undo_to(txn, 1, "insert of 1 row", None)).await.expect("undo");
+    let users = RowChange::Insert { values: vec![(0, Some("9".to_string())), (1, Some("users".to_string()))] };
+    step("the user's", user.run_edits(txn, &plan(users).await, Some(2), None)).await.expect("run");
+    let replayed = EditBy { replay: true, replay_of: agent_edit().agent, ..Default::default() };
+    let failed = step("replay", user.run_edits(txn, &plan(insert("9")).await, Some(3), replayed)).await.expect_err("duplicate key");
+    assert!(!failed.error.contains("goes on"), "{failed}");
+    assert!(!conn.in_transaction(), "rolled back");
+
     let _ = apply(&conn, drop).await;
     step("close", conn.close()).await;
     step("close", other.close()).await;
@@ -5838,10 +5850,293 @@ fn live_t70_a_deadlock_of_an_agents_write_says_what_you_lost() {
         let said = failed(out);
         assert!(said.contains("rolled back the whole transaction") && said.contains("1 change is lost") && said.contains("WHERE id = 1"), "{said}");
         assert!(t.snapshot().txn.is_none());
+        // Kept for the line in front, once.
+        let ended = t.take_agent_ended().expect("kept");
+        assert_eq!((ended.how, ended.yours.len()), (jnana_db::EndedHow::RolledBack, 1));
+        assert_eq!(t.take_agent_ended(), None);
         commit_open(&other).await;
         step("close", other.close()).await;
         apply(&conn, "DROP TABLE jnana_held").await;
         step("close", conn.close()).await;
+    });
+}
+
+/// The agent of the door tests, with the person's word for what it runs.
+fn agent_with(word: Option<jnana_db::Word>) -> jnana_db::Who {
+    jnana_db::Who::Agent(Some(jnana_db::AgentNote { name: "jnana live test".into(), session: Some("live".into()), word, ..Default::default() }))
+}
+
+/// Whether the agent's statement waits for the person's word.
+fn needs_word(out: &Outcome) -> bool {
+    matches!(out, Outcome::Error(e) if e == jnana_db::NEEDS_WORD)
+}
+
+/// T29, T31, T33, T77: over something of yours a COMMIT or a ROLLBACK needs
+/// your word and a BEGIN isn't sent; "Always allow" covers what saves, never
+/// what loses.
+#[test]
+fn live_t29_t31_t33_t77_the_doors() {
+    use jnana_db::Runner::{Agent, User};
+    use jnana_db::Word::Always;
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                ok_by(&t, User, sql).await;
+            }
+            for sql in ["COMMIT", "ROLLBACK"] {
+                let out = typed_as(&t, Agent, agent_with(None), sql).await;
+                assert!(needs_word(&out), "{engine:?} {sql}: {out:?}");
+            }
+            if let Some(begin) = begins(engine) {
+                let said = failed(typed_as(&t, Agent, agent_with(Some(Always)), begin).await);
+                assert!(said.contains("already open"), "{engine:?}: {said}");
+            }
+            // It writes in yours as ever, and rolls back nothing of it.
+            let out = typed_as(&t, Agent, agent_with(None), "INSERT INTO jnana_held VALUES (2)").await;
+            assert!(!matches!(out, Outcome::Error(_)), "{engine:?}: {out:?}");
+            let out = typed_as(&t, Agent, agent_with(Some(Always)), "ROLLBACK").await;
+            assert!(needs_word(&out), "{engine:?}: {out:?}");
+            assert!(t.persons_change_open(), "{engine:?}");
+            let out = typed_as(&t, Agent, agent_with(Some(Always)), "COMMIT").await;
+            assert!(!matches!(out, Outcome::Error(_) | Outcome::Unknown(_)), "{engine:?}: {out:?}");
+            assert!(t.snapshot().txn.is_none(), "{engine:?}");
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T84, T88: Allow is good for exactly what was seen.
+#[test]
+fn live_t84_t88_a_permission_is_good_for_what_was_seen() {
+    use jnana_db::Runner::{Agent, User};
+    use jnana_db::{Verdict, Word::Once};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                ok_by(&t, User, sql).await;
+            }
+            let seen = || match t.judge("COMMIT", &agent_with(None)) {
+                Verdict::NeedsWord(asked) => asked.seen,
+                other => panic!("{engine:?}: {other:?}"),
+            };
+            let old = seen();
+            ok_by(&t, User, "INSERT INTO jnana_held VALUES (2)").await;
+            let out = typed_as(&t, Agent, agent_with(Some(Once(old))), "COMMIT").await;
+            assert!(needs_word(&out), "{engine:?}: changed since: {out:?}");
+            let new = seen();
+            // Reading changes nothing of what was seen.
+            ok_by(&t, User, "SELECT count(*) FROM jnana_held").await;
+            let out = typed_as(&t, Agent, agent_with(Some(Once(new))), "COMMIT").await;
+            assert!(!matches!(out, Outcome::Error(_) | Outcome::Unknown(_)), "{engine:?}: {out:?}");
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T97: what you only read in the agent's is nothing of yours.
+#[test]
+fn live_t97_your_count_in_the_agents_raises_no_door() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                let out = typed_as(&t, Agent, agent_with(None), sql).await;
+                assert!(!matches!(out, Outcome::Error(_)), "{engine:?} {sql}: {out:?}");
+            }
+            ok_by(&t, User, "SELECT count(*) FROM jnana_held").await;
+            let out = typed_as(&t, Agent, agent_with(None), "COMMIT").await;
+            assert!(!matches!(out, Outcome::Error(_) | Outcome::Unknown(_)), "{engine:?}: {out:?}");
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T92, T93: back to a savepoint goes while only its own came after it.
+#[test]
+fn live_t92_t93_a_savepoint_with_something_of_yours_behind_it() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                ok_by(&t, User, sql).await;
+            }
+            for sql in ["SAVEPOINT theirs", "INSERT INTO jnana_held VALUES (2)", "ROLLBACK TO SAVEPOINT theirs"] {
+                let out = typed_as(&t, Agent, agent_with(None), sql).await;
+                assert!(!matches!(out, Outcome::Error(_)), "{engine:?} {sql}: {out:?}");
+            }
+            ok_by(&t, User, "INSERT INTO jnana_held VALUES (3)").await;
+            let out = typed_as(&t, Agent, agent_with(Some(jnana_db::Word::Always)), "ROLLBACK TO SAVEPOINT theirs").await;
+            assert!(needs_word(&out), "{engine:?}: {out:?}");
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// A savepoint you set before the first write is yours all the same.
+#[test]
+fn live_t66_your_savepoint_before_any_write() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["SAVEPOINT mine"]) {
+                ok_by(&t, User, sql).await;
+            }
+            let said = failed(typed_by(&t, Agent, "SAVEPOINT mine").await);
+            assert!(said.starts_with("Not run"), "{engine:?}: {said}");
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T63, T79: an agent's BEGIN or COMMIT that the server refuses costs
+/// nothing else, on PostgreSQL where any failure would break the whole.
+#[test]
+fn live_t63_a_refused_begin_or_commit_of_an_agents_costs_nothing() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let (conn, t) = held_terminal(Engine::Postgres).await;
+        // Nothing of yours but a read: no door, the savepoint alone.
+        for sql in ["BEGIN", "SELECT 1"] {
+            ok_by(&t, User, sql).await;
+        }
+        for sql in ["BEGIN ISOLATION LEVEL SERIALIZABLE", "COMMIT NOW"] {
+            failed(typed_as(&t, Agent, agent_with(None), sql).await);
+            assert!(!t.snapshot().txn.expect("open").aborted(), "{sql}");
+        }
+        // With a change of yours the doors keep both from going.
+        ok_by(&t, User, "INSERT INTO jnana_held VALUES (1)").await;
+        for sql in ["BEGIN ISOLATION LEVEL SERIALIZABLE", "COMMIT NOW"] {
+            failed(typed_as(&t, Agent, agent_with(None), sql).await);
+        }
+        ok_by(&t, User, "INSERT INTO jnana_held VALUES (2)").await;
+        assert_eq!(held_by(&t).2, 2);
+        roll_back_held(&t).await;
+        apply(&conn, "DROP TABLE jnana_held").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// T82: a rule checked at COMMIT that the agent's row breaks doesn't take
+/// your rows with it.
+#[test]
+fn live_t82_a_deferred_rule_costs_you_nothing() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let (conn, t) = held_terminal(Engine::Postgres).await;
+        apply(&conn, "DROP TABLE IF EXISTS jnana_deferred").await;
+        done(&conn, "CREATE TABLE jnana_deferred (id int PRIMARY KEY, ref int REFERENCES jnana_deferred DEFERRABLE INITIALLY DEFERRED)").await;
+        commit_open(&conn).await;
+        for sql in ["BEGIN", "INSERT INTO jnana_deferred VALUES (1, NULL)"] {
+            ok_by(&t, User, sql).await;
+        }
+        let out = typed_as(&t, Agent, agent_with(None), "INSERT INTO jnana_deferred VALUES (2, 99)").await;
+        assert!(!matches!(out, Outcome::Error(_)), "{out:?}");
+        let said = failed(typed_as(&t, Agent, agent_with(Some(jnana_db::Word::Always)), "COMMIT").await);
+        assert!(said.starts_with("Not committed"), "{said}");
+        let txn = t.snapshot().txn.expect("still open");
+        assert!(!txn.aborted());
+        assert_eq!(txn.writes.len(), 2);
+        roll_back_held(&t).await;
+        done(&conn, "DROP TABLE jnana_deferred").await;
+        apply(&conn, "DROP TABLE jnana_held").await;
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// T71, T72: a CALL that may hide an end needs your word over your change,
+/// and one that fails half way says that its changes may be there.
+#[test]
+fn live_t71_t72_an_agents_call_that_fails_half_way() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let (conn, t) = held_terminal(Engine::MySql).await;
+        apply(&conn, "DROP PROCEDURE IF EXISTS jnana_held_half").await;
+        done(&conn, "CREATE PROCEDURE jnana_held_half() BEGIN INSERT INTO jnana_held VALUES (2); SIGNAL SQLSTATE '45000'; END").await;
+        commit_open(&conn).await;
+        for sql in ["START TRANSACTION", "INSERT INTO jnana_held VALUES (1)"] {
+            ok_by(&t, User, sql).await;
+        }
+        let out = typed_as(&t, Agent, agent_with(None), "CALL jnana_held_half()").await;
+        assert!(needs_word(&out), "{out:?}");
+        let said = failed(typed_as(&t, Agent, agent_with(Some(jnana_db::Word::Always)), "CALL jnana_held_half()").await);
+        assert!(said.contains("may still be in the transaction"), "{said}");
+        assert!(t.persons_change_open());
+        assert!(t.snapshot().txn.expect("open").uncounted());
+        roll_back_held(&t).await;
+        done(&conn, "DROP PROCEDURE jnana_held_half").await;
+        apply(&conn, "DROP TABLE jnana_held").await;
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// T68, T69: you stop the agent's statement: only it ends, yours stays.
+#[test]
+fn live_t69_stopping_an_agents_statement_keeps_yours() {
+    use jnana_db::Runner::User;
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                ok_by(&t, User, sql).await;
+            }
+            let slow = if engine == Engine::Postgres { "SELECT pg_sleep(20)" } else { "SELECT SLEEP(20)" };
+            t.set_runner(jnana_db::Runner::Agent);
+            let (handle, done) = t.start_console_typed(slow, None, 10, RunRequest::of(agent_with(None)));
+            let stop = async {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                step("cancel", handle.cancel()).await.expect("cancel");
+            };
+            let (_, ran) = tokio::join!(stop, step(slow, done));
+            drop(ran);
+            let txn = t.snapshot().txn.expect("yours is open");
+            assert!(!txn.aborted(), "{engine:?}");
+            assert_eq!(txn.writes.len(), 1, "{engine:?}");
+            ok_by(&t, User, "INSERT INTO jnana_held VALUES (2)").await;
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
     });
 }
 
@@ -5925,11 +6220,16 @@ fn live_a_hidden_or_half_done_write_of_the_persons_counts_as_their_change() {
 /// One statement in terminal `t`, run by `who`, confirmed where the gate
 /// asks. It may fail: the caller looks.
 async fn typed_by(t: &jnana_db::console::TerminalSession, who: jnana_db::Runner, sql: &str) -> Outcome {
-    t.set_runner(who);
     let said = match who {
         jnana_db::Runner::Agent => jnana_db::Who::Agent(None),
         jnana_db::Runner::User => jnana_db::Who::You,
     };
+    typed_as(t, who, said, sql).await
+}
+
+/// [`typed_by`] with the request's own say of who it is for.
+async fn typed_as(t: &jnana_db::console::TerminalSession, who: jnana_db::Runner, said: jnana_db::Who, sql: &str) -> Outcome {
+    t.set_runner(who);
     let (handle, done) = t.start_console_typed(sql, None, 100, RunRequest::of(said.clone()));
     let mut ran = step(sql, done).await.expect("the run ran");
     drop(handle);

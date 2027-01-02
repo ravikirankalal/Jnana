@@ -205,13 +205,17 @@ impl TerminalTab {
         let Some(block) = self.blocks.iter().find(|b| b.id == id) else { return Who::You };
         let guest = self.session().is_some_and(|s| s.agent().is_none());
         let note = || {
-            let agent = block.agent.as_ref().filter(|_| guest)?;
+            let session = self.collab.sessions.get(&id);
+            // In an agent's own terminal the session's tag names it, where
+            // the app didn't say which session it is.
+            let agent = block.agent.as_ref().filter(|_| guest || session.is_some())?;
             Some(jnana_db::AgentNote {
                 name: agent.name.as_str().into(),
                 reason: Some(agent.reason.as_str()).filter(|r| !r.is_empty()).map(Into::into),
                 agent_name: agent.display.clone().or_else(|| self.guest_name(&agent.name)).map(Into::into),
                 code: self.collab.code_step_ref.clone(),
-                client: None,
+                session: session.map(|s| s.token.as_str().into()),
+                word: session.and_then(|s| s.word),
             })
         };
         match block.by() {
@@ -420,12 +424,25 @@ async fn run_sql(
                         let (handle, done) = session.start_console(sql, 0, record::request(who, &title, None, None));
                         let ended = done.await;
                         drop(handle);
-                        if let Ok(Gated::Ran(r)) = ended {
-                            this.update(cx, |t, _| t.add_server_time(id, r.elapsed)).ok()?;
-                            let (mut lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
-                            // Nobody typed it: said whose it is.
-                            lines.insert(0, Line::muted(format!("{sql} sent by Jnana (WHENEVER SQLERROR EXIT)")));
-                            push(this, id, lines, mark, cx)?;
+                        match ended {
+                            // An agent's, over something of yours: not sent,
+                            // and never told as sent.
+                            Ok(Gated::Ran(r)) if matches!(&r.outcome, jnana_db::Outcome::Error(e) if e == jnana_db::NEEDS_WORD) => {
+                                let line = Line::muted(format!("{sql} not sent: it needs your word (WHENEVER SQLERROR EXIT)"));
+                                push(this, id, vec![line], Mark::Refused, cx)?;
+                            }
+                            Ok(Gated::Ran(r)) => {
+                                this.update(cx, |t, _| t.add_server_time(id, r.elapsed)).ok()?;
+                                let (mut lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
+                                // Nobody typed it: said whose it is.
+                                lines.insert(0, Line::muted(format!("{sql} sent by Jnana (WHENEVER SQLERROR EXIT)")));
+                                push(this, id, lines, mark, cx)?;
+                            }
+                            Ok(Gated::Refused(r)) => {
+                                let line = Line::muted(format!("{sql} not sent: {} (WHENEVER SQLERROR EXIT)", r.message));
+                                push(this, id, vec![line], Mark::Refused, cx)?;
+                            }
+                            _ => {}
                         }
                     }
                     Some(Flow::Stop)

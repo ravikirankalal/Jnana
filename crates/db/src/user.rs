@@ -43,6 +43,7 @@ use outstanding::Waited;
 
 pub use edit_txn::{EditBy, EditFailure, EditFailureKind};
 pub use link::SilentSession;
+pub use shared::{AgentEnded, EndedHow};
 pub use state::SchemaOwed;
 
 use std::ops::Range;
@@ -217,6 +218,9 @@ pub struct UserSession {
     /// The server session was set read-only for the agent (Postgres, MySQL);
     /// false again on a new session.
     server_read_only: AtomicBool,
+    /// An agent's statement that ended a transaction with something of the
+    /// person's in it, until the terminal takes it.
+    agent_ended: parking_lot::Mutex<Option<AgentEnded>>,
 }
 
 /// The error of a COMMIT in a failed PostgreSQL transaction, which the
@@ -362,6 +366,7 @@ impl UserSession {
             output_off_by_user: AtomicBool::new(false),
             runner: parking_lot::Mutex::new(if agent.is_some() { crate::Runner::Agent } else { crate::Runner::User }),
             server_read_only: AtomicBool::new(false),
+            agent_ended: parking_lot::Mutex::new(None),
             agent,
             agent_tag,
         });
@@ -513,10 +518,39 @@ impl UserSession {
         })
     }
 
-    /// Whether the open transaction holds a change the person made: no agent
-    /// may roll it back, by closing the terminal or otherwise.
+    /// Whether the open transaction holds something of the person's that can
+    /// be lost (a change, a lock, a setting): no agent may roll it back, by
+    /// closing the terminal or otherwise.
     pub fn persons_change_open(&self) -> bool {
-        self.snapshot().txn.is_some_and(|t| t.held().shares.iter().any(|s| s.wrote && (s.released || s.by == session::Party::You)))
+        self.snapshot().txn.is_some_and(|t| session::persons_stake(&t.writes))
+    }
+
+    /// What the doors say of `stmt`, run for `who`, as things stand: the
+    /// person's word, asked for the first time or again, is needed, or not
+    /// (#282). `exec` judges each statement again as it is sent.
+    pub fn judge(&self, stmt: &str, who: &gate::Who) -> session::Verdict {
+        // Terminals only: a file's or a table tab's transaction is refused as
+        // a whole, before this.
+        let Some(txn) = self.snapshot().txn.filter(|_| self.id.is_terminal()) else { return session::Verdict::Runs(None) };
+        if !matches!(self.party_of(who.clone()), Some(session::Party::Agent(_))) {
+            return session::Verdict::Runs(None);
+        }
+        let engine = self.engine();
+        let word = match who {
+            gate::Who::Agent(Some(note)) => note.word,
+            _ => None,
+        };
+        session::judge(
+            &txn,
+            session::Judged {
+                stmt,
+                engine,
+                step: session::TxnStep::with(stmt, engine, false),
+                own_id: self.server_session_id(),
+                rolls_back_yours: self.actor.rolls_back_yours(stmt),
+                word,
+            },
+        )
     }
 
     /// Release: the agents let go of what they have in the open transaction,
@@ -528,12 +562,16 @@ impl UserSession {
     /// Whose the statements of the current run are, by its request alone;
     /// `None`: Jnana's own.
     fn run_party(&self) -> Option<session::Party> {
-        match crate::current_run_who() {
+        self.party_of(crate::current_run_who())
+    }
+
+    fn party_of(&self, who: gate::Who) -> Option<session::Party> {
+        match who {
             gate::Who::You => Some(session::Party::You),
             gate::Who::Agent(note) => {
                 // With no note, the session's own tag names it.
                 let note = note.or_else(|| self.history_agent());
-                let key = note.as_ref().map(|n| n.client.map_or_else(|| n.name.clone(), |id| format!("client {id}").into()));
+                let key = note.as_ref().map(|n| n.session.clone().unwrap_or_else(|| n.name.clone()));
                 let name = note.map(|n| n.agent_name.unwrap_or(n.name));
                 let unnamed = || Arc::from("The agent");
                 Some(session::Party::Agent(session::AgentParty { key: key.unwrap_or_else(unnamed), name: name.unwrap_or_else(unnamed) }))
@@ -741,7 +779,7 @@ impl UserSession {
             return false;
         }
         // Found open: the person's, with what may be a write in it.
-        self.actor.apply(session::Input::RunBy { by: Some(session::Party::You), marks: false, wrote: true });
+        self.actor.apply(session::Input::RunBy { by: Some(session::Party::You), marks: false, wrote: true, unsure: false, setting: false });
         self.actor.apply(session::Input::BeginImplicit);
         self.snapshot().txn.is_some()
     }
@@ -845,6 +883,8 @@ impl UserSession {
         // person's. Found so, nothing of Jnana's own (START TRANSACTION,
         // ROLLBACK) is sent into it either.
         let found = source != gate::Source::Internal && purpose == session::Purpose::Statement && self.adopt_unseen_txn().await;
+        // The door an agent's statement goes through by the person's word.
+        let mut door = None;
         let refusal = if source == gate::Source::Internal {
             None
         } else if found && self.history_agent().is_some() {
@@ -852,7 +892,19 @@ impl UserSession {
         } else if matches!(self.run_party(), Some(session::Party::Agent(_))) && self.actor.takes_persons_savepoint(stmt) {
             Some(PERSONS_SAVEPOINT.to_string())
         } else {
-            gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name).map(|r| r.message)
+            gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name).map(|r| r.message).or_else(|| {
+                if purpose != session::Purpose::Statement || origin != Origin::User {
+                    return None;
+                }
+                match self.judge(stmt, &crate::current_run_who()) {
+                    session::Verdict::Runs(through) => {
+                        door = through;
+                        None
+                    }
+                    session::Verdict::NeedsWord(_) => Some(NEEDS_WORD.to_string()),
+                    session::Verdict::NotSent => Some(ALREADY_OPEN.to_string()),
+                }
+            })
         };
         let (outcome, kind) = if let Some(message) = refusal {
             (StreamOutcome::Error(message), Some(ErrorKind::Refused))
@@ -950,32 +1002,61 @@ impl UserSession {
                     said.in_read_guard = guard == gate::Guard::ReadTxn;
                     // An agent's statement going into a transaction that
                     // isn't all its own (#282).
+                    // Not in the grid's edit transaction: a failure there
+                    // takes back all of the edit.
                     let in_shared = match self.run_party() {
                         Some(session::Party::Agent(agent))
                             if source != gate::Source::Internal
                                 && purpose == session::Purpose::Statement
                                 && origin == Origin::User
+                                && !self.in_edit_txn()
                                 && self.shared_with_others(&agent) =>
                         {
                             Some(agent)
                         }
                         _ => None,
                     };
-                    let persons = in_shared.as_ref().filter(|_| engine == Engine::MySql).and_then(|_| self.persons_part());
+                    let persons = in_shared.as_ref().filter(|_| engine != Engine::Postgres).and_then(|_| self.persons_part());
                     let shield = match &in_shared {
-                        Some(_) => self.set_shield(stmt).await,
+                        Some(_) => self.set_shield().await,
                         None => None,
                     };
-                    let (mut outcome, kind) = match &shield {
+                    // A COMMIT over the person's changes that a deferred rule
+                    // would refuse takes them with it: the rules are checked
+                    // first, inside the transaction.
+                    let unmet = match door {
+                        Some(session::Door::Saves)
+                            if engine != Engine::MySql
+                                && sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "COMMIT" || w == "END")
+                                && !matches!(shield, Some(Err(_))) =>
+                        {
+                            self.own_step("SET CONSTRAINTS ALL IMMEDIATE").await.err()
+                        }
+                        _ => None,
+                    };
+                    let mut not_sent = false;
+                    let (mut outcome, kind) = match (&shield, unmet) {
                         // No way back could be set: not sent.
-                        Some(Err((e, kind))) => (StreamOutcome::Error(e.clone()), *kind),
+                        (Some(Err((e, kind))), _) => {
+                            not_sent = true;
+                            (StreamOutcome::Error(e.clone()), *kind)
+                        }
+                        (_, Some((e, kind))) => {
+                            not_sent = true;
+                            (StreamOutcome::Error(format!("{DEFERRED_UNMET}\n{e}")), kind)
+                        }
                         _ => self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await,
                     };
-                    if let Some(Ok(name)) = &shield {
-                        self.leave_shield(name, stmt, &mut outcome).await;
+                    if let Some(Ok(point)) = &shield {
+                        // Stopped before it went: nothing of it to speak of.
+                        let went = !not_sent && kind != Some(ErrorKind::Refused) && !sink.not_sent();
+                        self.leave_shield(point, stmt, went, &mut outcome).await;
                     }
                     if let (Some(agent), Some(before)) = (&in_shared, &persons) {
-                        self.say_all_lost(before, &agent.name, stmt, &mut outcome);
+                        if engine == Engine::MySql {
+                            self.say_all_lost(before, &agent.name, stmt, &mut outcome);
+                        }
+                        self.note_agent_ended(before, &agent.name, stmt, door, &outcome);
                     }
                     if in_shared.is_some()
                         && engine == Engine::MySql
@@ -1387,7 +1468,7 @@ impl UserSession {
             self.last_sent.lock().2 = now;
             // Marked as it goes out: whatever comes of it, it ran in there.
             let marks = origin == Origin::User && purpose == session::Purpose::Statement;
-            self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, wrote: false });
+            self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, wrote: false, unsure: false, setting: false });
             Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await)
         };
         let exec = match &stop {
@@ -1901,11 +1982,22 @@ impl UserSession {
             || unsure
             || (failed && safety::runs_a_program(stmt, engine))
             // MySQL doesn't say whether a transaction wrote, so a function
-            // called in a SELECT may have.
-            || (engine == Engine::MySql && stmt.contains('('));
+            // called in a SELECT may have; a listed built-in can't.
+            || (engine == Engine::MySql && stmt.contains('(') && !crate::bare_read::calls_nothing_that_writes(stmt, engine));
         // Settled by the outcome: what of theirs may now be in it.
         let marks = origin == Origin::User && purpose == session::Purpose::Statement;
-        self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, wrote: may_have_written });
+        // A read that may have written, by how much nobody can say; a setting
+        // of the session, which PostgreSQL takes back with a rollback.
+        let doubt = !failed
+            && class == StatementClass::Read
+            && may_have_written
+            && !crate::bare_read::calls_nothing_that_writes(stmt, engine);
+        let setting = !failed && engine == Engine::Postgres && class == StatementClass::Session && {
+            let words = sql::leading_keywords(stmt, 2);
+            words.first().is_some_and(|w| w == "RESET" || w == "SET")
+                && !words.get(1).is_some_and(|w| w == "TRANSACTION" || w == "CONSTRAINTS")
+        };
+        self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, wrote: may_have_written, unsure: doubt, setting });
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
@@ -2520,6 +2612,19 @@ impl Drop for InUse {
 /// The run's note when Jnana rolled back the transaction its own BEGIN
 /// opened for a statement that failed.
 pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
+
+/// An agent's statement that needs the person's word (#282): the terminal
+/// tells it by this.
+pub const NEEDS_WORD: &str =
+    "Not run: this needs the user’s word, as their changes are in the open transaction: it is theirs to commit or roll back.";
+
+/// An agent's `BEGIN` where one is open with something of the person's in it.
+const ALREADY_OPEN: &str =
+    "Not run: a transaction is already open here, with the user’s changes in it. Go on in that one.";
+
+/// An agent's COMMIT, allowed, that a deferred rule would have refused.
+const DEFERRED_UNMET: &str =
+    "Not committed: a rule that is checked at COMMIT isn’t met, and the transaction stays open with every change in it.";
 
 /// An agent's savepoint statement that would move or take away one of the
 /// person's.

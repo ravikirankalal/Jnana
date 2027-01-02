@@ -201,6 +201,11 @@ pub struct AgentAllow {
     /// [`AllowKind`]).
     #[serde(default, deserialize_with = "current_kinds")]
     pub kinds: BTreeMap<AllowKind, String>,
+    /// Whether the writes' Always allow also covers commits of the user's
+    /// changes (#282). Its own fact, never read from `kinds`: one given before
+    /// it says nothing of commits, and an older Jnana ignores it.
+    #[serde(default)]
+    pub covers_commits: bool,
     // `questions` (per-agent switches for Jnana's questions) was removed;
     // older files that hold it still load.
 }
@@ -497,7 +502,7 @@ impl AgentPrefs {
         let i = match self.agent_allow.iter().position(|a| a.agent == agent) {
             Some(i) => i,
             None if on => {
-                self.agent_allow.push(AgentAllow { agent: agent.into(), kinds: BTreeMap::new() });
+                self.agent_allow.push(AgentAllow { agent: agent.into(), kinds: BTreeMap::new(), covers_commits: false });
                 self.agent_allow.len() - 1
             }
             None => return,
@@ -510,6 +515,20 @@ impl AgentPrefs {
         }
         if a.kinds.is_empty() {
             self.agent_allow.remove(i);
+        }
+    }
+
+    /// Whether `agent`'s Always allow reaches to committing the user's
+    /// changes: only where the user said so for commits.
+    pub fn covers_commits(&self, agent: &str) -> bool {
+        self.agent_allows(agent).is_some_and(|a| a.covers_commits && a.kinds.contains_key(&AllowKind::Writes))
+    }
+
+    /// "Always allow writes and commits": also turns the writes on.
+    pub fn allow_writes_and_commits(&mut self, agent: &str, now: &str) {
+        self.set_allowed(agent, AllowKind::Writes, true, now);
+        if let Some(a) = self.agent_allow.iter_mut().find(|a| a.agent == agent) {
+            a.covers_commits = true;
         }
     }
 
@@ -774,6 +793,24 @@ mod tests {
         // ROLLBACK and BEGIN are still no kind of their own.
         assert_eq!(AllowKind::of_statement("BEGIN", pg), None);
         assert_eq!(AllowKind::of_statement("SAVEPOINT a", pg), None);
+    }
+
+    /// T104, T105: a permission from before commits were part of it, or read
+    /// back from a file, never widens by itself.
+    #[test]
+    fn an_old_always_allow_covers_no_commit() {
+        let old = format!(r#"{{"agent_allow": [{{"agent": "Claude Code", "kinds": {{"writes": "{NOW}"}}}}]}}"#);
+        let mut prefs: AgentPrefs = serde_json::from_str(&old).unwrap();
+        assert!(prefs.allowed("Claude Code", AllowKind::Writes).is_some() && !prefs.covers_commits("Claude Code"));
+        prefs.set_allowed("Claude Code", AllowKind::Writes, true, "again");
+        assert!(!prefs.covers_commits("Claude Code"), "turned on again is not for commits");
+        prefs.allow_writes_and_commits("Claude Code", "later");
+        assert!(prefs.covers_commits("Claude Code"));
+        let back: AgentPrefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert!(back.covers_commits("Claude Code"));
+        prefs.set_allowed("Claude Code", AllowKind::Writes, false, NOW);
+        prefs.set_allowed("Claude Code", AllowKind::Writes, true, NOW);
+        assert!(!prefs.covers_commits("Claude Code"), "revoked, then allowed for writes alone");
     }
 
     #[test]

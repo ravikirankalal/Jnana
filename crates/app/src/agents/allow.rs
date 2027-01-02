@@ -267,6 +267,17 @@ pub fn tab_allowances(tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &
     jnana_terminal::TabAllowances { agent }
 }
 
+/// `mark` with who `client` is (its session token, the same over a
+/// reconnect) and the user's standing word on commits (#282).
+pub(super) fn named_mark(mut mark: jnana_terminal::RunMark, client: super::ClientId, cx: &App) -> jnana_terminal::RunMark {
+    let Some(hub) = super::Hub::try_global(cx) else { return mark };
+    let hub = hub.read(cx);
+    mark.session = hub.session_token(client);
+    let covers = hub.client_name(client).is_some_and(|name| AppPrefs::global(cx).prefs().agents.covers_commits(&name));
+    mark.word = covers.then_some(jnana_db::Word::Always);
+    mark
+}
+
 /// Keeps `tab`'s allowances current (its chip).
 pub fn sync_tab(tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &mut App) {
     let a = tab_allowances(tab, cx);

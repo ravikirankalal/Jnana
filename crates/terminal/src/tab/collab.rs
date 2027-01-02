@@ -132,6 +132,8 @@ pub(crate) struct Collab {
     pub held_write_run: Option<CodeRunStep>,
     /// What the agent's next run is beyond its reason (approved, added lines).
     pub mark: RunMark,
+    /// By block: the agent session that ran it, where the app said.
+    pub sessions: std::collections::HashMap<u64, AgentSeen>,
     /// The user's answers, each drawn as one line after block `.0`
     /// (`None`: before the first block).
     pub answers: Vec<(Option<u64>, super::approval::AnswerLine)>,
@@ -332,6 +334,8 @@ pub(crate) struct NextRun {
     pub sent_by: Option<String>,
     /// The code-run step it is (17d).
     pub code_run: Option<CodeRunStep>,
+    /// The agent session it is for.
+    pub session: Option<AgentSeen>,
 }
 
 /// What the agent's next run is, beyond its reason (issue #85).
@@ -353,6 +357,19 @@ pub struct RunMark {
     /// The transaction its write or COMMIT builds on: the session refuses
     /// it once that one is gone ([`jnana_db::RunRequest::needs_txn`]).
     pub needs_txn: Option<jnana_db::TxnId>,
+    /// The agent's session token: who it is, over a reconnect and also as a
+    /// guest in your terminal.
+    pub session: Option<String>,
+    /// Your word for it, where it ends or may end a transaction that holds
+    /// something of yours.
+    pub word: Option<jnana_db::Word>,
+}
+
+/// The agent session a block ran for, and your word with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentSeen {
+    pub token: String,
+    pub word: Option<jnana_db::Word>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -546,7 +563,7 @@ impl TerminalTab {
         // Run 9: the app's hold before this call belongs to this run.
         self.collab.held_launch = held;
         self.collab.needs_txn = mark.needs_txn;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed, sent_by: mark.sent_by, code_run });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed, sent_by: mark.sent_by, code_run, session: mark.session.map(|token| AgentSeen { token, word: mark.word }) });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -580,7 +597,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, code_run: self.collab.code_run.clone() });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, code_run: self.collab.code_run.clone(), session: None });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -756,7 +773,7 @@ impl TerminalTab {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
             // A guest's ask keeps its name for the attribution (AN8).
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: ask.guest, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, code_run: ask.code_run });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: ask.guest, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, code_run: ask.code_run, session: None });
         }
     }
 
@@ -789,6 +806,18 @@ impl TerminalTab {
             false => name.as_deref().and_then(|n| self.guest_name(n)),
         }
         .filter(|d| Some(d) != name.as_ref());
+        // Which agent session: as the app said it, else the step's (the
+        // COMMIT Jnana sends after it).
+        let seen = next.as_ref().and_then(|n| {
+            n.session.clone().or_else(|| {
+                let step = n.step.filter(|_| n.by == RunBy::Agent)?;
+                let same = self.blocks.iter().rev().filter(|b| b.agent.as_ref().is_some_and(|a| a.step == Some(step)));
+                same.filter_map(|b| self.collab.sessions.get(&b.id)).next().cloned()
+            })
+        });
+        if let Some(seen) = seen {
+            self.collab.sessions.insert(block.id, seen);
+        }
         if let (Some(name), Some(n)) = (name, &next) {
             block.agent = Some(BlockAgent {
                 name,
