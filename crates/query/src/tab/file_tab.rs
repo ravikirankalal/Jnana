@@ -327,7 +327,7 @@ impl QueryTab {
     pub fn save_for_close(&mut self, cx: &mut Context<Self>) -> Option<NotWritten> {
         self.file.as_ref()?;
         if self.changed_on_disk() {
-            return Some(NotWritten::ChangedOnDisk);
+            return Some(if self.asks_about_disk() { NotWritten::ChangedOnDisk } else { NotWritten::BeingChecked });
         }
         if !self.is_unsaved(cx) {
             return None;

@@ -222,6 +222,9 @@ fn record(steps: &AgentSteps, connection: Uuid, ix: usize, cx: &App) -> Option<W
     // A block that was running or uncommitted is not there (or not the
     // same) after a restart: no link to it.
     let linkable = e.block.is_none() || (!open && !uncommitted && seen.as_ref().is_some_and(|s| s.check.is_some()));
+    // A COMMIT under way may still go through after Jnana is gone.
+    let session = tab.as_ref().and_then(|t| t.read(cx).session_key()).or_else(|| file.as_ref().and_then(|f| f.read(cx).session_key(cx)));
+    let committing = session.is_some_and(|key| jnana_query::txn::commit_under_way(key, cx));
     let row = Row {
         step: e.step,
         by: by_word(e.by).into(),
@@ -255,7 +258,7 @@ fn record(steps: &AgentSteps, connection: Uuid, ix: usize, cx: &App) -> Option<W
         open,
         waiting,
         uncommitted,
-        clean: steps.quitting && (open || uncommitted),
+        clean: steps.quitting && (open || uncommitted) && !committing,
     };
     let engine = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine);
     let record = ActivityRecord { connection, uid, at: at.timestamp_micros(), data: serde_json::to_string(&row).ok()?, statements, engine };

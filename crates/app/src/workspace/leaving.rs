@@ -234,7 +234,8 @@ impl Workspace {
         for tab in self.every_query_tab() {
             // Never written over unasked: the question says so.
             if tab.read(cx).changed_on_disk() {
-                let words = jnana_query::NotWritten::ChangedOnDisk.words(&tab.read(cx).title());
+                let why = if tab.read(cx).asks_about_disk() { jnana_query::NotWritten::ChangedOnDisk } else { jnana_query::NotWritten::BeingChecked };
+                let words = why.words(&tab.read(cx).title());
                 failed.push((words, "Its latest edits are lost."));
                 continue;
             }
