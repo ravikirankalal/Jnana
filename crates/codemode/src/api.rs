@@ -316,7 +316,9 @@ pub fn ts_type(schema: &Value, depth: usize) -> String {
             "null" => "null".into(),
             "array" => {
                 let item = obj.get("items").map(|i| ts_type(i, depth)).unwrap_or_else(|| "any".into());
-                if item.contains(' ') && !item.starts_with('{') {
+                // A union is bracketed; one `Record<…>` needs no brackets.
+                let record = item.starts_with("Record<") && item.ends_with('>') && !item.contains("> | ");
+                if item.contains(' ') && !item.starts_with('{') && !record {
                     format!("({item})[]")
                 } else {
                     format!("{item}[]")

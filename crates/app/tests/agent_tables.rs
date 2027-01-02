@@ -1235,6 +1235,9 @@ fn a_code_run_pauses_on_the_table_card(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_card_answered_after_eleven_minutes_lets_the_code_go_on(cx: &mut TestAppContext) {
     let ui = boot(cx);
+    // Or the waiting card's animation draws every frame of the eleven
+    // minutes the clock jumps.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (tab, db) = setup(&ui, cx);
     let (window, workspace) = (ui.window, ui.workspace.clone());
     let file = tab.entity_id().as_u64();
