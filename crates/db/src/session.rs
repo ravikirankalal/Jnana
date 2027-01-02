@@ -454,7 +454,7 @@ impl SessionCore {
                         }
                         server => server,
                     };
-                    let locks = ok && takes_locks(&statement);
+                    let locks = ok && takes_locks(&statement, class);
                     self.finished(statement, class, step, origin, purpose, ok, rows_changed, server_rolled_back, now, policy, &mut out);
                     // Nor is one opened from what the server says after a
                     // statement of Jnana's own.
@@ -1209,13 +1209,15 @@ impl SessionCore {
 }
 
 /// Whether `statement` takes locks on rows or tables that it holds until its
-/// transaction ends, by its words.
-pub(crate) fn takes_locks(statement: &str) -> bool {
+/// transaction ends: a `LOCK`, or a SELECT (a read) that says so. Not what
+/// only names such a SELECT, as a procedure's cursor does.
+pub(crate) fn takes_locks(statement: &str, class: StatementClass) -> bool {
     let words = crate::safety::words_by(statement, &crate::sql::LexRules::STANDARD);
     // FOR [NO KEY] UPDATE, FOR [KEY] SHARE, MySQL's LOCK IN SHARE MODE.
     words.first().is_some_and(|w| w == "LOCK")
-        || words.windows(2).any(|w| w[0] == "FOR" && matches!(w[1].as_str(), "UPDATE" | "SHARE" | "NO" | "KEY"))
-        || words.windows(3).any(|w| w[0] == "LOCK" && w[1] == "IN" && w[2] == "SHARE")
+        || class == StatementClass::Read
+            && (words.windows(2).any(|w| w[0] == "FOR" && matches!(w[1].as_str(), "UPDATE" | "SHARE" | "NO" | "KEY"))
+                || words.windows(3).any(|w| w[0] == "LOCK" && w[1] == "IN" && w[2] == "SHARE"))
 }
 
 #[cfg(test)]

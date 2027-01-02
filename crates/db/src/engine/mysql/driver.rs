@@ -348,7 +348,8 @@ impl MySession {
                 // later row rolls the transaction back).
                 if let Err(e) = sqlx::Connection::ping(&mut *conn).await {
                     let error = describe_error(&e);
-                    if e.as_database_error().is_some() && !error.starts_with("ERROR 1317 ") {
+                    let ours = early_stop.is_some() && error.starts_with("ERROR 1317 ");
+                    if e.as_database_error().is_some() && !ours {
                         sink.set_late_error(error);
                     }
                     // Its status flags, which the error's packet has none of.

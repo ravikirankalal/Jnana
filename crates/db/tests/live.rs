@@ -6340,6 +6340,35 @@ fn live_t07_oracle_rows_you_lock_are_a_transaction_of_yours() {
     });
 }
 
+/// #286: a write whose rows run past the row limit is read to its end, never
+/// cancelled: what is shown as done is on the server.
+#[test]
+fn live_286_a_write_cut_at_the_row_limit_stays_done() {
+    use jnana_db::Runner::User;
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let (conn, t) = held_terminal(Engine::Postgres).await;
+        apply(&conn, "DROP TABLE IF EXISTS jnana_wide").await;
+        done(&conn, "CREATE TABLE jnana_wide (n int, pad text)").await;
+        done(&conn, "INSERT INTO jnana_wide SELECT g, repeat('x', 4000) FROM generate_series(1, 3000) g").await;
+        done(&conn, "CREATE OR REPLACE FUNCTION jnana_wide_bump(k int) RETURNS text LANGUAGE sql AS 'UPDATE jnana_wide SET n = n + 10000 WHERE n = k; SELECT repeat(''y'', 4000)'").await;
+        commit_open(&conn).await;
+        // `typed_by` keeps 100 rows.
+        ok_by(&t, User, "UPDATE jnana_wide SET n = n + 1 WHERE n > 0 RETURNING *").await;
+        ok_by(&t, User, "SELECT jnana_wide_bump(g + 1) FROM generate_series(1, 3000) g").await;
+        let got = one(&conn, "SELECT count(*) FROM jnana_wide WHERE n > 10000", 5).await;
+        assert_eq!(rows(&got).cell(0, 0), Some("3000"), "{got:?}");
+        commit_open(&conn).await;
+        done(&conn, "DROP FUNCTION jnana_wide_bump(int)").await;
+        done(&conn, "DROP TABLE jnana_wide").await;
+        apply(&conn, "DROP TABLE jnana_held").await;
+        commit_open(&conn).await;
+        step("close", conn.close()).await;
+    });
+}
+
 /// T97: what you only read in the agent's is nothing of yours.
 #[test]
 fn live_t97_your_count_in_the_agents_raises_no_door() {
