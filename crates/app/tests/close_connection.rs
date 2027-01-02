@@ -652,6 +652,96 @@ fn a_change_nobody_reported_keeps_the_text_through_closing(cx: &mut TestAppConte
     came_back_asking(&ui, cx, &path, &text);
 }
 
+/// `-- Umsätze für März` as Latin-1 writes it.
+const LATIN_1: &[u8] = b"-- Ums\xe4tze f\xfcr M\xe4rz\nselect 1;\n";
+
+/// A script that isn't UTF-8 keeps its bytes through typing and quitting,
+/// and what was typed comes back.
+#[gpui_kit::test]
+fn a_file_that_isnt_utf8_is_never_written(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let dir = config_dir().join(format!("latin-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("umsatz.sql");
+    std::fs::write(&path, LATIN_1).unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    assert!(there(&ui, cx, "not-utf8-save-as"), "the bar says so");
+    ui.type_text(cx, " -- mine");
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1, "autosave");
+
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(!there(&ui, cx, "quit-warning"), "the text is kept");
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1, "quit");
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+
+    let again = boot_bare(next, false);
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    let back = again.tabs(next).into_iter().find(|t| t.read_with(next, |t, _| t.file_path() == Some(path.as_path()))).expect("the file's tab");
+    assert_eq!(back.read_with(next, |t, cx| t.sql(cx)), text);
+    assert!(back.read_with(next, |t, _| t.not_utf8() && !t.asks_about_disk()));
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1);
+}
+
+/// One file open under two connections: what one tab writes reaches the
+/// other, and neither writes over the other's unsaved text.
+#[gpui_kit::test]
+fn one_file_in_two_tabs_never_loses_either_text(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let first = profile().id;
+    let second = Uuid::new_v4();
+    cx.update(|cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = second;
+        p.name = "second".into();
+        p.database = "shop_two".into();
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    let dir = config_dir().join(format!("twice-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shared.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let open = |ui: &Ui, cx: &mut TestAppContext, id: Uuid| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+        ui.front(cx)
+    };
+    let a = open(&ui, cx, first);
+    let b = open(&ui, cx, second);
+    assert_ne!(a, b);
+    let later = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+    };
+    let sql = |cx: &mut TestAppContext, t: &gpui_kit::Entity<jnana_query::QueryTab>| t.read_with(cx, |t, cx| t.sql(cx));
+
+    ui.type_text(cx, " -- from b");
+    later(cx);
+    assert_eq!(sql(cx, &a), sql(cx, &b), "the other tab takes it");
+
+    // Both with text not yet written: the first saved wins the file, the
+    // other keeps its text and asks.
+    ui.type_text(cx, " -- b again");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    ui.act(cx, |window, cx| a.update(cx, |t, cx| t.insert_at_cursor("-- a\n", window, cx)));
+    let (mine_a, mine_b) = (sql(cx, &a), sql(cx, &b));
+    cx.executor().advance_clock(std::time::Duration::from_millis(450));
+    cx.run_until_parked();
+    later(cx);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), mine_b);
+    assert!(a.read_with(cx, |t, _| t.asks_about_disk()));
+    assert_eq!(sql(cx, &a), mine_a);
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx)));
+}
+
 /// Delete connection says when text typed there goes with it, and only then.
 #[gpui_kit::test]
 fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {

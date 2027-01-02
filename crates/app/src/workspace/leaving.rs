@@ -247,9 +247,13 @@ impl Workspace {
         for tab in self.every_query_tab() {
             // Never written over unasked: its text is kept in a draft, and
             // the question says so only where that failed.
-            if tab.read(cx).changed_on_disk() {
+            if tab.read(cx).holds_text(cx) {
                 if !named || self.held_draft(&tab, cx).is_none() {
-                    let why = if tab.read(cx).asks_about_disk() { jnana_query::NotWritten::ChangedOnDisk } else { jnana_query::NotWritten::BeingChecked };
+                    let why = match tab.read(cx) {
+                        t if t.asks_about_disk() => jnana_query::NotWritten::ChangedOnDisk,
+                        t if t.changed_on_disk() => jnana_query::NotWritten::BeingChecked,
+                        _ => jnana_query::NotWritten::NotUtf8,
+                    };
                     let words = why.words(&tab.read(cx).title());
                     failed.push((words, "Its latest edits are lost."));
                 }

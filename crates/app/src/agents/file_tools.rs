@@ -483,6 +483,12 @@ fn edit_args(args: &Value) -> Result<(usize, usize, String), AgentError> {
 async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     let (start, end, text) = edit_args(args)?;
+    // Never written: an edit would stay in the tab and read as saved.
+    if cx.update(|cx| file.read(cx).not_utf8()) {
+        show(&file, t, cx)?;
+        let name = cx.update(|cx| name_of(&file, cx));
+        return Err(err(Code::UnsavedChanges, format!("{name} isn't UTF-8 text: Jnana can't save it without damaging its letters, so nothing was edited. read_file and run_file still work; the user can save a UTF-8 copy with Save as….")));
+    }
     // An edit now would mix a third text into the user's choice.
     if cx.update(|cx| file.read(cx).changed_on_disk()) {
         show(&file, t, cx)?;

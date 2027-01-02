@@ -31,6 +31,8 @@ pub enum NotWritten {
     BeingChecked,
     /// The write failed, and why.
     Failed(String),
+    /// The file isn't UTF-8 text: never written over.
+    NotUtf8,
 }
 
 impl NotWritten {
@@ -41,6 +43,7 @@ impl NotWritten {
             Self::ChangedOnDisk => format!("{name} changed on disk; your edits aren\u{2019}t saved"),
             Self::BeingChecked => format!("{name} is being checked for changes on disk; your edits aren\u{2019}t saved yet"),
             Self::Failed(reason) => format!("{name} couldn\u{2019}t be saved: {reason}"),
+            Self::NotUtf8 => format!("{name} isn\u{2019}t UTF-8 text; your edits aren\u{2019}t saved"),
         }
     }
 }
@@ -59,6 +62,9 @@ pub(crate) struct ScriptFile {
     pub(crate) disk_change: Option<String>,
     /// A Keep mine or Replace found yet another version and wrote nothing.
     pub(crate) changed_again: bool,
+    /// The file isn't UTF-8 text, so it is never written: the text it was
+    /// read as (empty where that isn't known), to tell what was typed since.
+    pub(crate) not_utf8: Option<String>,
     /// Jnana named the file itself (`Query 3.sql`, on a first edit or ⌘S in
     /// "Save to the Jnana folder" mode): the first ⌘S asks the user to
     /// confirm or change the name.

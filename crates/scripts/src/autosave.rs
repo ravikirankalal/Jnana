@@ -274,9 +274,21 @@ fn describe_error(e: &std::io::Error) -> String {
 /// Writes `text` to `path` now, atomically, as Jnana's own change (for a
 /// first save or Save As outside an [`Autosaver`]).
 pub fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
+    if not_utf8(path) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, NOT_UTF8));
+    }
     let before = watch::known(path);
     watch::note_contents(path, text.as_bytes());
     fsio::write_atomic(path, text.as_bytes()).inspect_err(|_| watch::set_known(path, before))
+}
+
+/// Why a file that isn't UTF-8 text is never written over: read as text, its
+/// other letters are lost.
+pub const NOT_UTF8: &str = "it isn\u{2019}t UTF-8 text";
+
+/// Whether the file at `path` is there and can't be read exactly.
+pub fn not_utf8(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
 }
 
 /// Reads a script and records its text as Jnana's own, so the watcher only

@@ -1610,6 +1610,15 @@ impl Workspace {
             // draft that kept the text.
             if matches!(event, QueryTabEvent::SaveStateChanged) {
                 this.drop_held_draft(&tab, cx);
+                // The same file open twice (two connections): what one tab
+                // wrote is a change made elsewhere to the other.
+                if let Some(path) = tab.read(cx).file_path().map(std::path::Path::to_path_buf) {
+                    for other in this.all_query_tabs() {
+                        if other != tab && other.read(cx).file_path() == Some(path.as_path()) {
+                            other.update(cx, |t, cx| t.written_by_another_tab(cx));
+                        }
+                    }
+                }
             }
             // A first save, Save as or a rename: the next launch reopens the
             // file under its new name, even after a crash.

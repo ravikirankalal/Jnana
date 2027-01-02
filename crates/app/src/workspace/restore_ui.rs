@@ -491,7 +491,7 @@ impl Workspace {
             let file = scripts::tab_file(&q, cx);
             // A file changed on disk is never written over: as at quit, the
             // draft keeps the text, with the file's path.
-            let held = file.clone().filter(|_| tab.changed_on_disk());
+            let held = file.clone().filter(|_| tab.holds_text(cx));
             if file.is_some() && held.is_none() {
                 if tab.is_unsaved(cx) && !tab.edits_unsavable(cx) {
                     let title = tab.title();
@@ -614,7 +614,7 @@ impl Workspace {
             let tab = q.read(cx);
             let text = tab.sql(cx);
             // Never written to its file: the draft is where it is kept.
-            let held = scripts::tab_file(&q, cx).filter(|_| tab.changed_on_disk());
+            let held = scripts::tab_file(&q, cx).filter(|_| tab.holds_text(cx));
             if tab.table_target().is_some() || (held.is_none() && (scripts::tab_file(&q, cx).is_some() || text.trim().is_empty())) {
                 replaced.extend(before);
                 continue;
@@ -652,7 +652,7 @@ impl Workspace {
     /// The draft that keeps file tab `q`'s text while its file stands
     /// changed on disk.
     pub(super) fn held_draft(&self, q: &Entity<QueryTab>, cx: &App) -> Option<std::path::PathBuf> {
-        let held = q.read(cx).changed_on_disk();
+        let held = q.read(cx).holds_text(cx);
         self.leave_drafts.get(&q.entity_id()).filter(|p| held && p.is_file() && restore::drafts::file(p).is_some()).cloned()
     }
 

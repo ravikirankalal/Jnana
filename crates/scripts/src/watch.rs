@@ -87,8 +87,12 @@ pub(crate) fn set_known(path: &Path, print: Option<u64>) {
 /// other than `before` (what Jnana last read or wrote), than what it notes
 /// now and than `text` itself. Reads the file; a file gone is no change.
 pub(crate) fn changed_elsewhere(path: &Path, before: Option<u64>, text: &[u8]) -> Option<Vec<u8>> {
-    before?;
     let bytes = std::fs::read(path).ok()?;
+    // A file that isn't UTF-8 is never written over, whoever read it.
+    if std::str::from_utf8(&bytes).is_err() {
+        return Some(bytes);
+    }
+    before?;
     (bytes != text && Some(fsio::fingerprint(&bytes)) != before && !is_own_contents(path, &bytes)).then_some(bytes)
 }
 

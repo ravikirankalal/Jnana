@@ -643,6 +643,34 @@ fn a_write_never_replaces_a_version_nobody_reported(cx: &mut TestAppContext) {
     }
 }
 
+/// A script that isn't UTF-8 keeps its bytes: neither the autosave, ⌘S,
+/// closing nor Save as onto itself writes it; Save as elsewhere writes UTF-8.
+#[gpui_kit::test]
+fn a_file_that_isnt_utf8_keeps_its_bytes(cx: &mut TestAppContext) {
+    const LATIN_1: &[u8] = b"-- Ums\xe4tze f\xfcr M\xe4rz\nselect 1;\n";
+    let dir = temp_dir("latin");
+    let path = dir.join("umsatz.sql");
+    std::fs::write(&path, LATIN_1).unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    assert!(tab.read_with(cx, |t, cx| t.not_utf8() && !t.is_unsaved(cx)));
+    focus_editor(&tab, cx);
+    cx.simulate_input("x");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1, "autosave");
+    assert!(tab.read_with(cx, |t, cx| t.is_unsaved(cx) && t.holds_text(cx)));
+    assert!(matches!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::Failed(_)));
+    assert_eq!(tab.update(cx, |t, cx| t.save_for_close(cx)), Some(crate::NotWritten::NotUtf8));
+    assert!(matches!(tab.update(cx, |t, cx| t.save_as(path.clone(), cx)), SaveOutcome::Failed(_)));
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1);
+    let copy = dir.join("umsatz-utf8.sql");
+    assert_eq!(tab.update(cx, |t, cx| t.save_as(copy.clone(), cx)), SaveOutcome::Saved);
+    assert!(std::fs::read_to_string(&copy).is_ok());
+    assert!(tab.read_with(cx, |t, cx| !t.not_utf8() && !t.is_unsaved(cx)));
+}
+
 /// QA round 3: an edit, then a run straight away (its name written above
 /// the statement before the first autosave lands). The watcher can read the
 /// file between Jnana's own writes: the text the tab opened with, or one it
