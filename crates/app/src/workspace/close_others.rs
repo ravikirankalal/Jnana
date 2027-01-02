@@ -11,6 +11,7 @@
 
 use gpui_kit::{Context, Entity, EntityId, Window};
 use jnana_query::QueryTab;
+use jnana_ui::system::MarkKind;
 use uuid::Uuid;
 
 use super::Workspace;
@@ -98,6 +99,11 @@ impl Workspace {
         }
         // Each whose save fails, one at a time.
         for q in queries(&closing.tabs) {
+            // Already answered in the first question: it closes, and ⌘⇧T
+            // has its text.
+            if closing.agreed.contains(&(q.entity_id(), MarkKind::Failed)) {
+                continue;
+            }
             let Some(reason) = q.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
             self.bring_tab_forward(&BarTab::Query(q.clone()), window, cx);
             let close = q.clone();

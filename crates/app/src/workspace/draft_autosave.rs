@@ -73,6 +73,11 @@ impl Workspace {
             return;
         };
         let t = tab.read(cx);
+        // The draft a file tab came back from stays while it still asks.
+        if t.changed_on_disk() {
+            self.drafts_due.remove(&key);
+            return;
+        }
         let before = self.leave_drafts.get(&key).cloned();
         let text = t.sql(cx);
         if t.is_table_tab() || t.file_path().is_some() || text.trim().is_empty() {

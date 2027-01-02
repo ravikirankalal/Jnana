@@ -65,7 +65,7 @@ fn bar_title(tab: &Entity<TerminalTab>, number: usize, cx: &gpui_kit::App) -> Sh
 /// asked about first.
 pub(super) fn terminal_close_asks(tab: &Entity<TerminalTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     let t = tab.read(cx);
-    t.session_key().filter(|key| t.txn(cx).is_some() && !jnana_query::txn::is_let_go(*key, cx))
+    t.session_key().filter(|key| t.txn(cx).is_some() && !jnana_query::txn::is_let_go(*key, cx) && !jnana_query::txn::has_ended(*key, cx))
 }
 
 /// The menu of the terminal tab in front (its chevron): Rename…, Close other

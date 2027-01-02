@@ -372,8 +372,16 @@ fn an_agent_leaves_a_file_changed_on_disk_to_the_user(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let path = tab.read_with(cx, |t, _| t.file_path().expect("a file").to_path_buf());
     let text = tab.read_with(cx, |t, cx| t.sql(cx));
-    for tool in ["save_file", "run_file", "edit_file", "rename_file", "move_file", "delete_file"] {
-        let args = json!({ "file": "disk-agent.sql", "reason": "Keep it", "start_line": 1, "text": "select 3;", "new_name": "other", "folder": "sub" });
+    let file = "disk-agent.sql";
+    let calls = [
+        ("save_file", json!({ "file": file, "reason": "Keep it" })),
+        ("run_file", json!({ "file": file, "reason": "Keep it" })),
+        ("edit_file", json!({ "file": file, "reason": "Keep it", "start_line": 1, "text": "select 3;" })),
+        ("rename_file", json!({ "file": file, "reason": "Keep it", "new_name": "other" })),
+        ("move_file", json!({ "file": file, "reason": "Keep it", "folder": "sub" })),
+        ("delete_file", json!({ "file": file, "reason": "Keep it" })),
+    ];
+    for (tool, args) in calls {
         let out = answer(&ui, cx, tool, args);
         assert_eq!(out["code"], "unsaved_changes", "{tool}: {out}");
         assert!(out.to_string().contains("changed on disk") && out.to_string().contains("read_file"), "{tool}: {out}");

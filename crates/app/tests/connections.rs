@@ -278,10 +278,14 @@ fn close_other_tabs_asks_about_an_open_change_first(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (id, tab) = confirming_session(&ui, cx);
     open_txn(cx, id, &tab, vec![]);
-    ui.act(cx, |window, cx| {
-        let intent = jnana_ui::intent::Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() };
-        ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx));
-    });
+    // Opens the schema tab, or brings it forward.
+    let show_schema = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| {
+            let intent = jnana_ui::intent::Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() };
+            ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx));
+        });
+    };
+    show_schema(&ui, cx);
     let before = ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids());
     let schema = *before.last().expect("the schema tab");
     let close_others = |ui: &Ui, cx: &mut TestAppContext| {
@@ -292,9 +296,24 @@ fn close_other_tabs_asks_about_an_open_change_first(cx: &mut TestAppContext) {
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids()), before, "nothing closed");
     assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(SessionKey::first(id)).is_some()));
 
+    // The question left the tab it asked about in front.
+    show_schema(&ui, cx);
     close_others(&ui, cx);
     ui.click(cx, "tx-guard-rollback");
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids()), vec![schema], "the schema tab alone");
+}
+
+/// A change Roll back has just ended, which the session still publishes, is
+/// not asked about again.
+#[gpui_kit::test]
+fn a_change_just_ended_is_not_asked_about_again(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
+    cx.update(|cx| Transactions::ensure(cx).update(cx, |t, cx| t.simulate_end_unpublished(SessionKey::first(id), cx)));
+    ui.press(cx, "secondary-w");
+    ui.look(cx, |window, _| assert!(!shown(window, "tx-guard-body")));
+    assert!(!ui.tabs(cx).contains(&tab), "closed");
 }
 
 /// A COMMIT under way is asked about first, as closing its tab alone does:

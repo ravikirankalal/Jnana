@@ -32,7 +32,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_connections::ConnectionRegistry;
-use jnana_query::QueryTab;
+use jnana_query::{NotWritten, QueryTab};
 use jnana_ui::system::{AgentMark, Answers, DialogWords, MarkColumn, MarkKind, Question as _, StateMark};
 use uuid::Uuid;
 
@@ -40,8 +40,9 @@ use super::bar_order::BarTab;
 use super::{Workspace, connection};
 use crate::agents::closing::Gone;
 
-/// Something a tab's close stops: its run, or (`true`) an agent's card.
-pub(super) type Stop = (EntityId, bool);
+/// Something a tab's close costs, by what it is: its run, an agent's card,
+/// or edits that can't reach their file.
+pub(super) type Stop = (EntityId, MarkKind);
 
 fn stop_of(stake: &Stake) -> Option<Stop> {
     let id = match stake.show.as_ref()? {
@@ -49,7 +50,10 @@ fn stop_of(stake: &Stake) -> Option<Stop> {
         Review::Terminal(t) => t.entity_id(),
         Review::Edit(t) => t.entity_id(),
     };
-    Some((id, matches!(stake.mark, Mark::State(MarkKind::Waiting))))
+    match &stake.mark {
+        Mark::State(kind) => Some((id, *kind)),
+        Mark::Agent(_) => None,
+    }
 }
 
 /// What the question's go button runs.
@@ -198,10 +202,29 @@ impl Workspace {
         stakes
     }
 
-    /// Before several tabs of `id` close together: where that would stop
-    /// something not yet in `agreed`, one question naming all that would
-    /// stop, then `then` with what was agreed to. Whether it asked. Open
-    /// changes and unsaved text are asked about tab by tab.
+    /// Edits of these file tabs that can't reach their files: closing keeps
+    /// them only for ⌘⇧T.
+    fn unsaved_stakes(&self, queries: &[Entity<QueryTab>], cx: &mut Context<Self>) -> Vec<Stake> {
+        let mut stakes = Vec::new();
+        for tab in queries {
+            // Tried once more first: a save that works now loses nothing.
+            let Some(why) = tab.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
+            let file = tab.read(cx).file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let words = match why {
+                NotWritten::ChangedOnDisk => format!("Edits not saved: {file} changed on disk"),
+                NotWritten::BeingChecked => format!("Edits not saved: {file} is being checked for changes on disk"),
+                NotWritten::Failed(reason) => format!("Edits not saved: {file} couldn\u{2019}t be saved: {reason}"),
+            };
+            stakes.push(Stake { mark: Mark::State(MarkKind::Failed), words: words.into(), show: Some(Review::Query(tab.clone())) });
+        }
+        stakes
+    }
+
+    /// Before several tabs of `id` close together: where something would be
+    /// stopped, or kept only for ⌘⇧T, and isn't yet in `agreed`, one
+    /// question naming it all, then `then` with what was agreed to. Whether
+    /// it asked. What needs a choice (open changes, unsaved text with no
+    /// file) is asked about tab by tab.
     pub(super) fn ask_before_stopping(
         &mut self,
         id: Uuid,
@@ -214,7 +237,8 @@ impl Workspace {
     ) -> bool {
         let queries: Vec<Entity<QueryTab>> = closing.iter().filter_map(|t| if let BarTab::Query(q) = t { Some(q.clone()) } else { None }).collect();
         let terminals: Vec<_> = closing.iter().filter_map(|t| if let BarTab::Terminal(t) = t { Some(t.clone()) } else { None }).collect();
-        let stakes = self.stop_stakes(id, &queries, &terminals, cx);
+        let mut stakes = self.unsaved_stakes(&queries, cx);
+        stakes.extend(self.stop_stakes(id, &queries, &terminals, cx));
         let stops: Vec<Stop> = stakes.iter().filter_map(stop_of).collect();
         if stops.iter().all(|stop| agreed.contains(stop)) {
             return false;

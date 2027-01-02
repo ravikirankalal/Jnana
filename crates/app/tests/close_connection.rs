@@ -521,13 +521,10 @@ fn a_file_changed_on_disk_is_asked_about_and_keeps_its_text(cx: &mut TestAppCont
     let (tab, path, text) = a_script_changed_on_disk(&ui, cx, "daily.sql");
     let disk = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
 
-    // The connection and quitting say it, and write over nothing.
+    // The connection says it, and writes over nothing.
     ask(&ui, cx, id);
     assert!(says(&ui, cx, CHANGED) || ui.look(cx, |w, _| w.find("close-line-0").value().is_some_and(|v| v.contains(CHANGED))));
     ui.click(cx, "close-cancel");
-    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
-    assert!(says(&ui, cx, CHANGED), "quit asks");
-    ui.click(cx, "quit-warning-quiet");
     assert_eq!(disk(&path), "SELECT 2;", "not written over");
 
     // Closing the tab asks; Cancel keeps it.
@@ -549,8 +546,35 @@ fn a_file_changed_on_disk_is_asked_about_and_keeps_its_text(cx: &mut TestAppCont
     assert_eq!(disk(&path), "SELECT 2;");
 }
 
-/// "Close tabs to the right" and "Close other tabs" ask one tab after
-/// another: Cancel at the first leaves the rest.
+/// Quitting keeps the text typed over a changed file: it asks nothing, and
+/// the tab comes back with it, still asking Reload or Keep mine.
+#[gpui_kit::test]
+fn quitting_keeps_the_text_of_a_file_changed_on_disk(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let (_tab, path, text) = a_script_changed_on_disk(&ui, cx, "kept.sql");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(!there(&ui, cx, "quit-warning"), "nothing is lost");
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    assert!(saved.tabs.iter().any(|t| matches!(t, jnana::restore::SavedTab::Draft(_))), "{saved:?}");
+
+    let again = boot_bare(next, false);
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    let back = again
+        .tabs(next)
+        .into_iter()
+        .find(|t| t.read_with(next, |t, _| t.file_path() == Some(path.as_path())))
+        .expect("the file's tab");
+    assert_eq!(back.read_with(next, |t, cx| t.sql(cx)), text);
+    assert!(back.read_with(next, |t, _| t.asks_about_disk()), "Reload or Keep mine");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;");
+}
+
+/// "Close tabs to the right" and "Close other tabs" name a changed file in
+/// their one question; Cancel closes nothing.
 #[gpui_kit::test]
 fn closing_several_asks_about_a_changed_file_and_cancel_stops_there(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -565,14 +589,15 @@ fn closing_several_asks_about_a_changed_file_and_cancel_stops_there(cx: &mut Tes
 
     ui.click(cx, ElementId::from(("tab-menu", first.entity_id().as_u64())));
     ui.click_label(cx, "Close tabs to the right");
-    assert!(says(&ui, cx, CHANGED));
-    ui.click(cx, "close-unsaved-quiet");
+    // The file is named in the one question, not asked about by itself.
+    let line = ui.look(cx, |w, _| w.find("close-line-0").value().map(str::to_string)).unwrap_or_default();
+    assert_eq!(line, "Edits not saved: nightly.sql changed on disk");
+    ui.click(cx, "close-cancel");
     assert!(ui.tabs(cx).contains(&changed) && ui.tabs(cx).contains(&last), "nothing closed");
 
-    command(&ui, cx, ShellCommand::PrevQueryTab);
-    assert_eq!(ui.front(cx), first, "the tab before the asked one");
     command(&ui, cx, ShellCommand::CloseOtherTabs);
-    ui.click(cx, "close-unsaved-primary");
+    ui.click(cx, "close-go");
+    assert!(!there(&ui, cx, "close-unsaved"), "one answer");
     assert_eq!(ui.tabs(cx), vec![first]);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;");
 }
@@ -648,12 +673,13 @@ fn saving_writes_over_a_changed_file_only_in_sight_of_the_question(cx: &mut Test
     assert_eq!(said(&ui, cx), "orders.sql changed on disk: not saved");
     assert_eq!(disk(&path), "SELECT 2;");
 
-    // A terminal in front: the question is out of sight.
-    command(&ui, cx, ShellCommand::NewTerminal);
+    // The output maximized: the question is out of sight.
+    command(&ui, cx, ShellCommand::MaximizeOutput);
+    assert!(!there(&ui, cx, "disk-keep"));
     command(&ui, cx, ShellCommand::SaveScript);
     assert_eq!(disk(&path), "SELECT 2;", "not written");
     assert_eq!(ui.front(cx), tab);
-    assert!(there(&ui, cx, "disk-keep"), "the tab came forward with it");
+    assert!(there(&ui, cx, "disk-keep"), "the editor came back with it");
 
     command(&ui, cx, ShellCommand::SaveScript);
     assert!(disk(&path).contains("mine"), "Keep mine");

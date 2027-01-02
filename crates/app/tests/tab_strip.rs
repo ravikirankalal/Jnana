@@ -346,6 +346,9 @@ fn tab_bounds(ui: &Ui, cx: &mut TestAppContext, label: &str) -> gpui_kit::Bounds
 fn the_tab_list_stands_over_the_panels_refresh(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
+    // Refresh is offered once connected.
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(profile().id, cx)));
+    cx.run_until_parked();
     for width in [880., 1100., 1440.] {
         resize(&ui, cx, width);
         ui.look(cx, |w, _| {

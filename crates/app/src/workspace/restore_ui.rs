@@ -277,8 +277,19 @@ impl Workspace {
                         Made::Query(self.restore_query(id, query, window, cx))
                     })
                 }
-                // An untitled tab's text comes back in an untitled tab.
+                // An untitled tab's text comes back in an untitled tab; a
+                // file tab's, held at quit over a file changed on disk, in
+                // its file's tab, asking Reload or Keep mine again.
                 SavedTab::Draft(path) => match std::fs::read_to_string(path) {
+                    Ok(text) if restore::drafts::file(path).is_some_and(|f| f.is_file()) => {
+                        restore::drafts::file(path).map(|file| {
+                            let query = scripts::open_file_tab(&file, id, window, cx);
+                            self.leave_drafts.insert(query.entity_id(), path.clone());
+                            let query = self.restore_query(id, query, window, cx);
+                            query.update(cx, |q, cx| q.restore_unwritten(text, true, window, cx));
+                            Made::Query(query)
+                        })
+                    }
                     Ok(text) => {
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
                         self.leave_drafts.insert(query.entity_id(), path.clone());
@@ -575,8 +586,9 @@ impl Workspace {
 
     /// Quit (and window close): untitled query tabs with text are written
     /// to drafts, so they come back with their connection next launch
-    /// (14l). Drafts written by an earlier quit that was cancelled are
-    /// replaced. Returns how many couldn't be written.
+    /// (14l), and so is the text of a file tab whose file changed on disk.
+    /// Drafts written by an earlier quit that was cancelled are replaced.
+    /// Returns how many untitled ones couldn't be written.
     pub fn keep_drafts_for_leaving(&mut self, cx: &App) -> usize {
         let mut failed = 0;
         let tabs: Vec<(Uuid, Entity<QueryTab>)> =
@@ -586,7 +598,9 @@ impl Workspace {
             let before = old.remove(&q.entity_id());
             let tab = q.read(cx);
             let text = tab.sql(cx);
-            if tab.table_target().is_some() || scripts::tab_file(&q, cx).is_some() || text.trim().is_empty() {
+            // Never written to its file: the draft is where it is kept.
+            let held = scripts::tab_file(&q, cx).filter(|_| tab.changed_on_disk());
+            if tab.table_target().is_some() || (held.is_none() && (scripts::tab_file(&q, cx).is_some() || text.trim().is_empty())) {
                 if let Some(path) = before {
                     restore::drafts::remove(&path, cx);
                 }
@@ -594,7 +608,11 @@ impl Workspace {
             }
             // The older draft goes only once the new one is written.
             let name = tab.custom_title().map(|n| n.to_string());
-            match restore::drafts::write(connection, &text, name.as_deref(), cx) {
+            let written = restore::drafts::write(connection, &text, name.as_deref(), cx).and_then(|path| match &held {
+                Some(file) => restore::drafts::set_file(&path, file).map(|()| path.clone()).inspect_err(|_| restore::drafts::remove(&path, cx)),
+                None => Ok(path),
+            });
+            match written {
                 Ok(path) => {
                     self.leave_drafts.insert(q.entity_id(), path);
                     if let Some(path) = before {
@@ -602,8 +620,9 @@ impl Workspace {
                     }
                 }
                 Err(e) => {
-                    log::warn!("couldn’t keep an untitled tab’s text: {e}");
-                    failed += 1;
+                    log::warn!("couldn’t keep a tab’s text: {e}");
+                    // A file tab's is said by name (`save_for_leaving`).
+                    failed += usize::from(held.is_none());
                     if let Some(path) = before {
                         self.leave_drafts.insert(q.entity_id(), path);
                     }
@@ -615,6 +634,13 @@ impl Workspace {
             restore::drafts::remove(&path, cx);
         }
         failed
+    }
+
+    /// The draft that keeps file tab `q`'s text while its file stands
+    /// changed on disk.
+    pub(super) fn held_draft(&self, q: &Entity<QueryTab>, cx: &App) -> Option<std::path::PathBuf> {
+        let held = q.read(cx).changed_on_disk();
+        self.leave_drafts.get(&q.entity_id()).filter(|p| held && p.is_file() && restore::drafts::file(p).is_some()).cloned()
     }
 
     /// Forgets `id`'s remembered tabs: their saved blocks and drafts go.
@@ -671,6 +697,8 @@ impl Workspace {
             let saved = if let Some(t) = q.read(cx).home_target() {
                 let state = q.read(cx).table_state(cx).filter(|s| !s.is_default());
                 Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string(), state })
+            } else if let Some(draft) = self.held_draft(q, cx) {
+                Some(SavedTab::Draft(draft))
             } else if let Some(path) = scripts::tab_file(q, cx) {
                 Some(SavedTab::File(path))
             } else if let Some(old) = self.waits_for(q, cx) {

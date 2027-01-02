@@ -224,7 +224,8 @@ impl Workspace {
         let mut failed: Vec<Ends> = Vec::new();
         let mut drafts = self.keep_drafts_for_leaving(cx);
         // A draft comes back only if the session file names it.
-        if !self.persist_session(cx) {
+        let named = self.persist_session(cx);
+        if !named {
             let untitled = |t: &&Entity<QueryTab>| self.leave_drafts.contains_key(&t.entity_id()) && t.read(cx).file_path().is_none();
             drafts += self.every_query_tab().iter().filter(untitled).count();
         }
@@ -232,11 +233,14 @@ impl Workspace {
             failed.push((format!("The text of {drafts} untitled tab(s) couldn\u{2019}t be saved"), "It is lost."));
         }
         for tab in self.every_query_tab() {
-            // Never written over unasked: the question says so.
+            // Never written over unasked: its text is kept in a draft, and
+            // the question says so only where that failed.
             if tab.read(cx).changed_on_disk() {
-                let why = if tab.read(cx).asks_about_disk() { jnana_query::NotWritten::ChangedOnDisk } else { jnana_query::NotWritten::BeingChecked };
-                let words = why.words(&tab.read(cx).title());
-                failed.push((words, "Its latest edits are lost."));
+                if !named || self.held_draft(&tab, cx).is_none() {
+                    let why = if tab.read(cx).asks_about_disk() { jnana_query::NotWritten::ChangedOnDisk } else { jnana_query::NotWritten::BeingChecked };
+                    let words = why.words(&tab.read(cx).title());
+                    failed.push((words, "Its latest edits are lost."));
+                }
                 continue;
             }
             if let Err(e) = crate::scripts::save_now(&tab, cx) {

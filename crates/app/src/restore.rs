@@ -723,6 +723,17 @@ pub mod drafts {
         std::fs::read_to_string(path.with_extension("number")).ok()?.trim().parse().ok()
     }
 
+    /// The draft is the text a file tab held while its file had changed on
+    /// disk: `file` goes beside it (`<draft>.file`). An older Jnana brings
+    /// the text back in an untitled tab.
+    pub fn set_file(path: &std::path::Path, file: &std::path::Path) -> std::io::Result<()> {
+        std::fs::write(path.with_extension("file"), super::path_field(file))
+    }
+
+    pub fn file(path: &std::path::Path) -> Option<PathBuf> {
+        std::fs::read_to_string(path.with_extension("file")).ok().map(|field| super::field_path(&field))
+    }
+
     /// The folder every connection's drafts folder is in.
     fn root(cx: &App) -> PathBuf {
         if let Some(own) = cx.try_global::<Root>() {
@@ -748,6 +759,7 @@ pub mod drafts {
             let _ = std::fs::remove_file(path);
             let _ = std::fs::remove_file(path.with_extension("name"));
             let _ = std::fs::remove_file(path.with_extension("number"));
+            let _ = std::fs::remove_file(path.with_extension("file"));
         }
     }
 

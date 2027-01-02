@@ -269,7 +269,12 @@ impl SaveStatus {
 
 /// What a save says of files it left alone because they changed on disk.
 pub(crate) fn changed_not_saved(names: &[String]) -> String {
-    format!("{} changed on disk: not saved", names.join(", "))
+    let which = match names {
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+        [] => String::new(),
+    };
+    format!("{which} changed on disk: not saved")
 }
 
 /// The "+" menu's terminal item and the empty state's: its name and tooltip.

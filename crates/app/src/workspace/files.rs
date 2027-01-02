@@ -233,8 +233,7 @@ impl Workspace {
         // A file changed on disk: ⌘S is Keep mine only with that question on
         // screen. Out of sight, the tab comes forward with it instead.
         if !as_new && tab.read(cx).changed_on_disk() {
-            let in_sight = self.conns.front_other().is_none() && tab.read(cx).file_bar_in_sight();
-            if !in_sight {
+            if !tab.read(cx).file_bar_in_sight() {
                 self.conns.show_query(&tab);
                 tab.update(cx, |t, cx| t.bring_file_bar_into_sight(cx));
                 self.focus_front(window, cx);
@@ -716,10 +715,7 @@ fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
             let name = tab.read(cx).file_path().map(file_name).unwrap_or_default();
             status.failed += 1;
             status.changed.push(name);
-            if status.failed_tab.is_none() {
-                status.failed_tab = Some(tab.entity_id());
-                status.error = super::changed_not_saved(&status.changed);
-            }
+            status.failed_tab.get_or_insert(tab.entity_id());
             continue;
         }
         match scripts::save_now(tab, cx) {
@@ -727,12 +723,17 @@ fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
             Ok(false) => {}
             Err(e) => {
                 status.failed += 1;
-                if status.failed_tab.is_none() {
-                    status.failed_tab = Some(tab.entity_id());
+                status.failed_tab.get_or_insert(tab.entity_id());
+                if status.error.is_empty() {
                     status.error = e.to_string();
                 }
             }
         }
+    }
+    // The tooltip names every file left alone.
+    if !status.changed.is_empty() {
+        let left = format!("{} changed on disk: not saved", status.changed.join(", "));
+        status.error = if status.error.is_empty() { left } else { format!("{}; {left}", status.error) };
     }
     status
 }
@@ -760,6 +761,7 @@ pub(super) fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Opti
             .find(|key| {
                 // Its writes, Confirm commits on or off (uncommitted()).
                 !jnana_query::txn::is_let_go(*key, cx)
+                    && !jnana_query::txn::has_ended(*key, cx)
                     && (jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id()))
                         || super::connection::uncommitted_tab(*key, cx) == Some(tab.entity_id()))
             })
@@ -771,7 +773,9 @@ pub(super) fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Opti
 pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     let key = tab.read(cx).session_key(cx)?;
     let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-    let open = (jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some()) && !jnana_query::txn::is_let_go(key, cx);
+    let open = (jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some())
+        && !jnana_query::txn::is_let_go(key, cx)
+        && !jnana_query::txn::has_ended(key, cx);
     open.then_some(key)
 }
 
