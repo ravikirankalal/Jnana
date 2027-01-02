@@ -1258,6 +1258,35 @@ fn a_card_answered_after_eleven_minutes_lets_the_code_go_on(cx: &mut TestAppCont
     assert_eq!(db.calls().last().map(String::as_str), Some("commit for RaviBot"), "{:?}", db.calls());
 }
 
+/// Rolled back behind the agent between two edits: the next is not sent, once.
+#[gpui_kit::test]
+fn an_edit_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.answer_row(&["1", "x"]);
+    let first = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(first["status"], "ran", "{first}");
+    let txn = jnana_db::TxnId::for_test(9);
+    session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn))]);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 1, rows_changed: 1 };
+    session(cx, vec![ended, published(2, jnana_db::Link::Connected, None)]);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, |_, cx| controls.update(cx, |c, cx| c.idle_rollback_for_test(cx)));
+    let sent = db.calls().len();
+    let out = call(&ui, cx, &tab, "table_edit", set_name("y"));
+    assert_eq!((out["code"].as_str(), out["status"].as_str()), (Some("transaction_lost"), Some("not_run")), "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("were rolled back at") && m.contains("nothing of them is saved")), "{out}");
+    assert_eq!(db.calls().len(), sent, "{:?}", db.calls());
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.answer_row(&["1", "y"]);
+    let again = call(&ui, cx, &tab, "table_edit", set_name("y"));
+    assert_eq!(again["status"], "ran", "told once: {again}");
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
 /// E7: an argument the tool doesn't take is named, and nothing runs.
 #[gpui_kit::test]
 fn an_unknown_argument_is_refused_by_name(cx: &mut TestAppContext) {

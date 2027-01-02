@@ -27,6 +27,65 @@ fn hold(ui: &Ui, cx: &mut TestAppContext) {
     ui.look(cx, |_, _| ());
 }
 
+/// A file's run after the agent's writes there were rolled back behind it
+/// is not sent, once.
+#[gpui_kit::test]
+fn a_file_run_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    cx.update(|cx| jnana::agents::give_terminal_for_test(&terminal, cx));
+    let open = json!({ "path": "agent-lost.sql", "text": "update accounts set status = 'x';", "connection": PROFILE_NAME, "reason": "Freeze" });
+    let opened = answer(&ui, cx, "open_file", open);
+    let holds = |cx: &mut TestAppContext| ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, cx| t.sql(cx).contains("status = 'x'")));
+    pump(&ui, cx, |cx| holds(cx).is_some());
+    let file = holds(cx).expect("the file's tab");
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        file.update(cx, |t, _| {
+            t.simulate(Rc::new(move |script: &str, _, _| {
+                seen.borrow_mut().push(script.to_string());
+                None
+            }))
+        })
+    });
+    let run = json!({ "file": opened["handle"], "reason": "Freeze the accounts" });
+    let first = answer(&ui, cx, "run_file", run.clone());
+    assert_eq!(sent.borrow().len(), 1, "{first}");
+    let id = profile().id;
+    let txn = jnana_db::TxnId::for_test(9);
+    let published = |rev: u64, open: bool| {
+        let now = std::time::Instant::now();
+        let txn = open.then(|| jnana_db::TxnInfo {
+            id: txn,
+            epoch: jnana_db::Epoch::FIRST,
+            opened_by: jnana_db::TxnOrigin::Confirming,
+            opened_at: now,
+            last_activity: now,
+            deadline: None,
+            writes: jnana_db::Writes::for_test(vec!["update accounts set status = 'x'".into()]),
+            rows_changed: 1,
+        });
+        let snapshot = jnana_db::SessionSnapshot { rev, link: jnana_db::Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+        jnana_db::SessionEvent::State(snapshot)
+    };
+    let opened_events = vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, true)];
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 1, rows_changed: 1 };
+    for events in [opened_events, vec![ended, published(2, false)]] {
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+        cx.run_until_parked();
+    }
+    let out = answer(&ui, cx, "run_file", run.clone());
+    assert_eq!((out["code"].as_str(), out["status"].as_str()), (Some("transaction_lost"), Some("not_run")), "{out}");
+    assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+    let again = answer(&ui, cx, "run_file", run);
+    assert_eq!(sent.borrow().len(), 2, "told once: {again}");
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
 fn call(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Task<Result<Value, Value>> {
     let (window, workspace) = (ui.window, ui.workspace.clone());
     cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, tool, args, cx))

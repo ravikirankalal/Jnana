@@ -146,11 +146,6 @@ pub(super) fn built_on(key: SessionKey, cx: &gpui_kit::App) -> Option<BuiltOn> {
 
 const ROLLED_BACK: &str = "the transaction your earlier changes were in was rolled back while the card waited";
 
-/// Whether the transaction `noted` is gone without having committed.
-fn ended_unsaved(noted: jnana_db::TxnId, open: Option<jnana_db::TxnId>, last: Option<(jnana_db::TxnId, &str)>) -> bool {
-    open != Some(noted) && last != Some((noted, "committed"))
-}
-
 /// Why a write still waiting must not run: its code run is over, or the
 /// transaction it builds on is gone.
 fn closed_why(args: &Value, built_on: Option<BuiltOn>, cx: &gpui_kit::App) -> Option<&'static str> {
@@ -159,7 +154,9 @@ fn closed_why(args: &Value, built_on: Option<BuiltOn>, cx: &gpui_kit::App) -> Op
     }
     let (key, noted) = built_on?;
     let open = ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id);
-    ended_unsaved(noted, open, super::wait_tools::last_ended_of(key, cx)).then_some(ROLLED_BACK)
+    // Gone without having committed: it may have committed and another
+    // begun and ended since, and a committed one is never called rolled back.
+    (open != Some(noted) && super::wait_tools::status_of(key, noted, cx) != Some("committed")).then_some(ROLLED_BACK)
 }
 
 /// How long the card waits for the user's answer (Activity says this real
@@ -472,6 +469,10 @@ pub(super) async fn approve(
             cx.default_global::<Waits>().0.remove(&tab.entity_id());
             // The user sees why the card went.
             tab.update(cx, |tab, cx| tab.withdraw_approval_because(why, cx));
+            // This answer says the loss: not refused a second time.
+            if why == ROLLED_BACK {
+                super::unsaved::told(_client, built_on.map(|b| b.0), cx);
+            }
         });
         set_state(tab, AgentState::Idle, cx);
         let transaction = cx.update(|cx| super::tools::transaction_in(tab.read(cx), cx)).unwrap_or_else(|| json!({ "open": false }));
@@ -619,7 +620,7 @@ const HELD_WITHDRAWN: &str = "the agent's code run ended while the write waited 
 
 /// Whether `sql` holds procedural code (a PL/SQL or DO block, a procedure
 /// call): it may write whatever its statements say, so it is always asked.
-fn holds_procedural_code(sql: &str, engine: jnana_db::Engine) -> bool {
+pub(super) fn holds_procedural_code(sql: &str, engine: jnana_db::Engine) -> bool {
     jnana_db::sql::split_with_ranges(sql, engine)
         .into_iter()
         .filter_map(|r| sql.get(r))

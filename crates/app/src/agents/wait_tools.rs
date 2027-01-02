@@ -90,6 +90,8 @@ struct Seen {
 struct Txns {
     open: HashMap<SessionKey, Seen>,
     ended: HashMap<SessionKey, Ended>,
+    /// How each one that ended did.
+    statuses: HashMap<(SessionKey, jnana_db::TxnId), &'static str>,
 }
 impl Global for Txns {}
 
@@ -207,7 +209,14 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
             }
             let holder = seen.and_then(|s| s.holder).or_else(|| ConnectionRegistry::global(cx).read(cx).holder_of(*key));
             super::session_state::news::transaction_ended(*key, holder, &ended, t, cx);
-            cx.default_global::<Txns>().ended.insert(*key, ended);
+            // A file's tab may have handed its session back by now: its
+            // holder finds it where the session no longer does.
+            let held_by = holder.and_then(|id| t.startup.read(cx).workspace()?.read(cx).all_query_tabs().into_iter().find(|q| q.entity_id() == id));
+            let running = agent_running || held_by.or_else(|| file_of(*key, t, cx)).is_some_and(|f| f.read(cx).is_running());
+            super::unsaved::ended(*key, &ended, running, cx);
+            let txns = cx.default_global::<Txns>();
+            txns.statuses.insert((*key, ended.txn), ended.status);
+            txns.ended.insert(*key, ended);
         }
         _ => {}
     }
@@ -375,6 +384,12 @@ fn terminal_of(key: SessionKey, t: &Target, cx: &App) -> Option<Entity<TerminalT
 /// How the last transaction on `key` ended, if Jnana saw it.
 fn last_ended(key: SessionKey, cx: &App) -> Option<Ended> {
     cx.try_global::<Txns>().and_then(|t| t.ended.get(&key).cloned())
+}
+
+/// How transaction `txn` of `key` ended, if Jnana saw it end: asked of one
+/// that others may have followed.
+pub(super) fn status_of(key: SessionKey, txn: jnana_db::TxnId, cx: &App) -> Option<&'static str> {
+    cx.try_global::<Txns>().and_then(|t| t.statuses.get(&(key, txn)).copied())
 }
 
 /// The last transaction on `key` Jnana saw end, and how.

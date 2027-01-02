@@ -266,6 +266,7 @@ pub(super) fn outcome_of(code: Code) -> String {
         Code::Connecting => "still connecting",
         Code::NeedsName => "it hadn’t registered a name",
         Code::NameTaken => "that name was taken",
+        Code::TransactionLost => "its earlier changes were rolled back",
     };
     format!("not run: {why}")
 }
@@ -274,7 +275,7 @@ pub(super) fn outcome_of(code: Code) -> String {
 /// connection's safety said no (Spec (d)). `connection_busy` leaves its
 /// line where it is decided (`check_hold`).
 fn refusal_line(code: Code) -> bool {
-    matches!(code, Code::ReadOnly | Code::UserPromptOpen | Code::TransactionOpen | Code::NoAccess)
+    matches!(code, Code::ReadOnly | Code::UserPromptOpen | Code::TransactionOpen | Code::NoAccess | Code::TransactionLost)
 }
 
 /// The refusal's own line, on the connection it was about (its
@@ -295,6 +296,7 @@ async fn refused(client: ClientId, agent: &str, args: &Value, answer: &Value, co
             Code::ReadOnly => format!("{conn} is Read only for agents, so it wasn’t sent."),
             Code::UserPromptOpen => "A confirmation was open in Jnana, so nothing ran behind it.".to_string(),
             Code::TransactionOpen => format!("A transaction is open{}; it has to end first, so this didn’t run.", place.unwrap_or_default()),
+            Code::TransactionLost => format!("Its earlier changes{} were rolled back, so this wasn’t sent.", place.unwrap_or_default()),
             _ => format!("Agents have no access to {conn}, so nothing was sent."),
         };
         let entry = Entry {

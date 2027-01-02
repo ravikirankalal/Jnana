@@ -25,6 +25,11 @@ use crate::agent_steps::AgentState;
 /// card.
 pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
+    // A COMMIT over changes rolled back behind it is not sent, once
+    // (`unsaved`); a ROLLBACK goes through.
+    if commit && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), "table_commit", cx)) {
+        return Err(e);
+    }
     cx.update(|cx| unchanged(client, args, &tab, Call::End, cx))?;
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
     let session = cx.update(|cx| me_and_session(client, cx).1);
@@ -43,6 +48,7 @@ pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t
         let out = if changes.is_empty() { json!({ "status": "not_run", "message": "Nothing of yours is uncommitted in this tab, so nothing was run; table_read's last_end says how your changes ended." }) } else { table_end::not_yours() };
         return Ok(answered(client, &tab, step, out, cx));
     }
+    cx.update(|cx| crate::agents::unsaved::sending(client, tab.entity_id(), tab.read(cx).own_session_key(cx), !commit, cx));
     if !cx.update(|cx| controls.update(cx, |c, cx| c.agent_end(commit, note, &session, cx))) {
         finish(&tab, ix, Some("not run".into()), cx);
         let out = json!({ "status": "not_run", "message": "A change of yours has not run, so neither COMMIT nor ROLLBACK was sent; table_read shows where it stands." });

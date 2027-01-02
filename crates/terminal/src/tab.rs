@@ -563,6 +563,10 @@ pub struct TerminalTab {
     auto_commit: Option<allow::AutoCommitState>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
+    /// Headless tests: the session `session_key` names for a tab that has
+    /// none.
+    #[cfg(feature = "test-support")]
+    forced_key: Option<jnana_connections::SessionKey>,
     /// Headless tests: the prompt reads as in a transaction with one write
     /// (a simulated run has no session to ask).
     #[cfg(any(test, feature = "test-support"))]
@@ -779,6 +783,8 @@ impl TerminalTab {
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
+            #[cfg(feature = "test-support")]
+            forced_key: None,
             #[cfg(any(test, feature = "test-support"))]
             simulated_txn_open: false,
             #[cfg(any(test, feature = "test-support"))]

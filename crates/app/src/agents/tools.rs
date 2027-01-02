@@ -1042,6 +1042,13 @@ fn sql_and_reason(args: &Value) -> Result<(String, String), AgentError> {
     Ok((sql, reason))
 }
 
+/// Why a statement was kept back at the last moment.
+enum Kept {
+    /// A stop.
+    Stopped(&'static str),
+    /// The agent's earlier writes were rolled back behind it.
+    Lost(AgentError),
+}
 
 pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let (sql, reason) = sql_and_reason(args)?;
@@ -1051,6 +1058,13 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // name; `guest` (the program) stays the key.
     if let Some(program) = &guest {
         cx.update(|cx| super::name_guest(client, &tab, program, cx));
+    }
+    // Its earlier writes here were rolled back behind it: this write or
+    // COMMIT is not sent, once (`unsaved`). Asked before any card, and once
+    // more as the last thing before the send.
+    let writes = cx.update(|cx| super::unsaved::changes_or_commits(&sql, tab.read(cx).engine()));
+    if writes && let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab.entity_id(), &sql, cx)) {
+        return Err(e);
     }
     // 16 Dec (the user): an agent never asks to commit; see `split_held_commit`.
     let (sql, held_commit, commits_allowed) = commit::split_held_commit(client, &tab, sql, cx)?;
@@ -1198,6 +1212,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         .get("_code_step")
         .and_then(|c| Some(jnana_terminal::CodeRunStep::new(c.get("run")?.as_str()?.to_string(), c.get("n")?.as_u64()? as u32)))
         .filter(|_| cx.update(|cx| tab.read(cx).code_run_step().is_none()));
+    // A write by its words, or one a card or Always allow was asked for.
+    let writes = writes || approved || always_allowed.is_some();
     let started = cx
         .update_window(t.window, |_, window, cx| {
             // The last thing before the run, with nothing awaited between:
@@ -1207,7 +1223,19 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     tab.agent_send_ended();
                     tab.record_halted(guest.as_deref(), &sql, &reason, Some(step), cx);
                 });
-                return Err(why);
+                return Err(Kept::Stopped(why));
+            }
+            // And a rollback that came since.
+            if writes && let Some(e) = super::unsaved::refuse(client, tab.entity_id(), &sql, cx) {
+                tab.update(cx, |tab, cx| {
+                    tab.agent_send_ended();
+                    tab.record_lost(guest.as_deref(), &sql, &reason, Some(step), cx);
+                });
+                return Err(Kept::Lost(e));
+            }
+            let own_rollback = super::unsaved::rolls_back(&sql, tab.read(cx).engine());
+            if writes || own_rollback {
+                super::unsaved::sending(client, tab.entity_id(), tab.read(cx).session_key(), own_rollback, cx);
             }
             Ok(tab.update(cx, |tab, cx| {
                 if late_step.is_some() {
@@ -1232,7 +1260,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         .map_err(window_gone)?;
     let started = match started {
         Ok(started) => started,
-        Err(why) => {
+        Err(Kept::Lost(e)) => {
+            super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
+            return Err(e);
+        }
+        Err(Kept::Stopped(why)) => {
             let mut out = super::halt::kept_back(why, &sql);
             out["step"] = json!(step);
             cx.update(|cx| {

@@ -93,6 +93,21 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         terminals.retain(|tab| open.contains(tab));
         crate::agents::halt::ticket(client, args, &terminals, Some(&file), cx)
     });
+    // The tab's earlier writes of this agent were rolled back behind it:
+    // its next write or COMMIT there is not sent (`unsaved`).
+    let (writes, rolls_back, what) = cx.update(|cx| {
+        let Some((_, engine)) = access else { return (false, false, String::new()) };
+        let f = file.read(cx);
+        let text = f.sql(cx);
+        let chosen = match statement {
+            Some(n) => jnana_db::sql::split_statements_in(&text, engine, f.server_settings(cx)).into_iter().nth(n.saturating_sub(1)).unwrap_or_default(),
+            None => text,
+        };
+        (crate::agents::unsaved::changes_or_commits(&chosen, engine), crate::agents::unsaved::rolls_back(&chosen, engine), chosen)
+    });
+    if writes && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, file.entity_id(), &what, cx)) {
+        return Err(e);
+    }
     match access {
         // Reads run as they are. A write never runs unchecked: like
         // procedural code it waits for the user's Run it on the approval
@@ -334,9 +349,24 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // Where Activity's log stood before this run: its step's last word is
     // read from what the run logged after it (settle_when_ended).
     let log_mark = cx.update(|cx| jnana_connections::StatementLog::try_global(cx).map_or(0, |l| l.read(cx).activity().last_seq()));
-    let halted = |cx: &gpui_kit::App| ticket.stopped(t, cx);
+    // Asked before each part is sent: a rollback that came since the call
+    // began keeps the rest back.
+    let halted = |cx: &gpui_kit::App| ticket.stopped(t, cx).or_else(|| (writes && crate::agents::unsaved::pending(client, file.entity_id(), cx)).then_some(crate::agents::unsaved::REST_NOT_SENT));
+    // Noted on the tab's session as it stands, and again once the run has
+    // one (a tab takes its session as it first runs).
+    let note = |cx: &mut gpui_kit::App| {
+        if (writes || rolls_back) && !crate::agents::unsaved::pending(client, file.entity_id(), cx) {
+            crate::agents::unsaved::sending(client, file.entity_id(), file.read(cx).own_session_key(cx), rolls_back, cx);
+        }
+    };
+    cx.update(|cx| note(cx));
     let card = carded.as_ref().map(|(_, card)| card);
     let all = run_segments(&file, segments, &statements, request, &name, &reason, card, wait, &halted, t.window, cx).await?;
+    cx.update(|cx| {
+        if file.read(cx).own_session_key(cx).is_some_and(|k| jnana_connections::ConnectionRegistry::global(cx).read(cx).txn(k).is_some()) {
+            note(cx);
+        }
+    });
     let timed_out = all.timed_out;
     // The row says how many statements failed ("1 failed").
     // (Not the statement a closed tab cancelled.)
@@ -513,7 +543,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     } else if always_allowed.is_none() && !covered.is_empty() {
         out["approved_on_card"] = json!(false);
     }
-    let outcome = if all.halted == Some(CARD_CHANGED) {
+    let outcome = if all.halted == Some(crate::agents::unsaved::REST_NOT_SENT) {
+        "not run: its earlier changes were rolled back".to_string()
+    } else if all.halted == Some(CARD_CHANGED) {
         if all.ran.is_empty() { "not run: the file changed".to_string() } else { "stopped: the file changed".to_string() }
     } else if all.halted.is_some_and(|why| why.starts_with("the tab ")) {
         if all.ran.is_empty() { "not run: session lost".to_string() } else { "stopped: session lost".to_string() }
@@ -616,5 +648,19 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         settle_when_ended(&file, ix, log_mark, slow, cx);
     }
     calm_strip(client, &file, step, cx);
+    // Rolled back behind the run as it came to a part: thrown, as a call
+    // that began after it would be, with what did and didn't go.
+    if all.halted == Some(crate::agents::unsaved::REST_NOT_SENT)
+        && let Some(mut e) = cx.update(|cx| crate::agents::unsaved::refuse(client, file.entity_id(), &what, cx))
+    {
+        if let (Some(extra), Value::Object(mut told)) = (e.extra.take(), out) {
+            told.remove("message");
+            if let Value::Object(extra) = extra {
+                told.extend(extra.into_iter().filter(|(k, _)| k != "not_run"));
+            }
+            e.extra = Some(Value::Object(told));
+        }
+        return Err(e);
+    }
     Ok(out)
 }

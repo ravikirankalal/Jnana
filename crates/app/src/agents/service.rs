@@ -188,7 +188,9 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                         if let Ok(Value::Object(out)) = &mut result {
                             let lost = cx.update(|cx| {
                                 let token = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client));
-                                token.map(|tk| wait_tools::take_lost(&tk, cx)).unwrap_or_default()
+                                // Said once more by later answers while the
+                                // next write is still to be refused for it.
+                                token.map(|tk| Some(wait_tools::take_lost(&tk, cx)).filter(|l| !l.is_empty()).unwrap_or_else(|| super::unsaved::carried(&tk, cx))).unwrap_or_default()
                             });
                             if !lost.is_empty() {
                                 out.insert("transaction_lost".into(), Value::Array(lost));

@@ -215,6 +215,7 @@ Every error is one shape, the JSON text of the MCP error result (`isError: true`
 | `user_prompt_open` | One of Jnana's questions is open and waits for the user (see Blocking confirmations); the answer has `prompt`, `request` and `next` |
 | `unsaved_changes` | A file has changes the user hasn't saved (`delete_file`), or the user's values or typing stand in the way (`table_edit`, `table_query`) |
 | `tab_changed` | The table tab changed since the agent looked; nothing was run (`tab_state`, `changed_since`) |
+| `transaction_lost` | The agent's uncommitted writes in this tab were rolled back by something other than its own ROLLBACK (the idle limit, the server, a lost session, the user's Roll back). Its next write or COMMIT there is not sent, once: `status: "not_run"`, `not_run`, `transaction_lost`. Reads go through and say it; after the refusal things go as usual |
 
 `bad_args` also covers a name that breaks the naming rule, and a second `register` with another name.
 
@@ -583,7 +584,7 @@ One task is one `codemode` call. Put all its queries in one async function, read
 
 **What throws and what answers.** A call that did nothing throws `JnanaError` (`declined`, `refused`, `not_connected`, `needs_user`, …). A statement the database rejected does not throw: the answer says `status: "failed"` and the block has its `error`. Check it before using `rows`.
 
-**Cards.** A write waits for the user's Allow inside the call, as long as the user takes: your code pauses at that line and goes on with the answer; nothing is lost. So does a question, a handed-over statement (`ask_to_run`), a table tab's card, a Commit and anything held while the user decides. `codemode` answers `paused` after its `wait_ms`: `wait { run }` picks it up. Only a `wait_ms` your own code passes to a call ends that step earlier; a Stop, your leaving or a limit ends the whole run, and the answer says which. When a run ends, whatever of it still waits closes (a card, a handed-over statement, a held call), so await every call. A card whose write joins a transaction of yours that is rolled back meanwhile (the idle rollback) is taken back: `not_run`, and start the writes again.
+**Cards.** A write waits for the user's Allow inside the call, as long as the user takes: your code pauses at that line and goes on with the answer; nothing is lost. So does a question, a handed-over statement (`ask_to_run`), a table tab's card, a Commit and anything held while the user decides. `codemode` answers `paused` after its `wait_ms`: `wait { run }` picks it up. Only a `wait_ms` your own code passes to a call ends that step earlier; a Stop, your leaving or a limit ends the whole run, and the answer says which. When a run ends, whatever of it still waits closes (a card, a handed-over statement, a held call), so await every call. A card whose write joins a transaction of yours that is rolled back meanwhile (the idle rollback) is taken back: `not_run`, and start the writes again. With no card up, the next write or COMMIT throws `transaction_lost` instead of going out without the earlier ones.
 
 **Long answers.** `describe` and `search_objects` can be very long (columns, indexes, constraints): return what you need from them, such as names and types, not the answer (first example below).
 

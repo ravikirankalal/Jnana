@@ -50,6 +50,11 @@ fn wait_of(args: &Value) -> Duration {
 
 pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
+    // Its earlier changes here were rolled back behind it: not run, once
+    // (`unsaved`). Asked again as the last thing before the send.
+    if let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), "table_edit", cx)) {
+        return Err(e);
+    }
     // A tab without its session takes no change: it would only be kept, and
     // an agent's is not kept to be run later.
     if let Some(why) = cx.update(|cx| tab.update(cx, |t, cx| t.hold_send(cx))) {
@@ -258,6 +263,10 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
             };
             if let Some((status, why)) = refusal {
                 cx.update(|cx| controls.update(cx, |c, cx| c.agent_withdraw(&ticket, cx)));
+                // This answer says the loss: not refused a second time.
+                if why.starts_with("the transaction your earlier changes were in") {
+                    cx.update(|cx| crate::agents::unsaved::told(client, tab.read(cx).own_session_key(cx), cx));
+                }
                 let next = match (status, why) {
                     ("no_answer", _) => " Tell the user, and call again once they are there.",
                     (_, "the user chose Deny" | "the user chose Stop") => STOPPED_NEXT,
@@ -273,6 +282,12 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
         // it waited.
         if let Err(e) = settled(&tab, cx).await {
             finish(&tab, ix, Some("not run".into()), cx);
+            return Err(e);
+        }
+        // A rollback that came since the call began (held, carded, or a slow
+        // read between): nothing is awaited from here to the send.
+        if let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), &title, cx)) {
+            finish(&tab, ix, Some("not run: its earlier changes were rolled back".into()), cx);
             return Err(e);
         }
         if let Err(e) = cx.update(|cx| unchanged(client, args, &tab, Call::Edit { keys: &keys, by_number }, cx)) {
@@ -297,6 +312,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
             finish(&tab, ix, Some("not run".into()), cx);
             return Err(err(Code::TabChanged, "What a row on the card holds changed while it waited: nothing was run.").hint("read the rows with table_read, then call again"));
         }
+        cx.update(|cx| crate::agents::unsaved::sending(client, tab.entity_id(), tab.read(cx).own_session_key(cx), false, cx));
         let made = cx
             .update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_run_edit(&plan_now, note.clone(), &session, window, cx)))
             .map_err(window_gone)?;
@@ -357,6 +373,9 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                 }
             });
             finish(&tab, ix, Some("uncommitted".into()), cx);
+            // Noted on the session the change went in (a tab may take its
+            // session only as it runs).
+            cx.update(|cx| crate::agents::unsaved::sending(client, tab.entity_id(), tab.read(cx).own_session_key(cx), false, cx));
             calm_strip_table(client, &tab, step, cx);
             let mut out = json!({ "status": "ran", "changes": changes_json(id, &plan, &told), "not_run": [] });
             if always {
@@ -372,6 +391,9 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
         AgentOutcome::Failed { why, words, refused } => {
             let changes = cx.update(|cx| controls.read(cx).agent_pending_changes(cx));
             cx.update(|cx| controls.update(cx, |c, cx| c.agent_drop_failed(&session, cx)));
+            // This answer says everything was rolled back: not refused for
+            // it again.
+            cx.update(|cx| crate::agents::unsaved::told(client, tab.read(cx).own_session_key(cx), cx));
             finish(&tab, ix, Some("failed".into()), cx);
             if why == "not_sent" {
                 json!({ "status": "not_run", "message": format!("Nothing was sent: {words}"), "not_run": not_run(&words) })

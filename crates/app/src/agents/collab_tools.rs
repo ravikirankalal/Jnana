@@ -686,6 +686,13 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         });
     }
     let engine = cx.update(|cx| tab.read(cx).engine());
+    // A write or COMMIT over changes rolled back behind it is not even
+    // handed over, once (`unsaved`).
+    if super::unsaved::changes_or_commits(&sql, engine)
+        && let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab.entity_id(), &sql, cx))
+    {
+        return Err(e);
+    }
     let names = super::names::require(args, &sql, engine)?;
     let name = names.first().cloned().unwrap_or_default();
     // Stuck fix: on a lost or connecting terminal nothing is handed over;

@@ -372,6 +372,134 @@ fn a_card_left_by_code_that_returned_closes(cx: &mut TestAppContext) {
     assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
 }
 
+/// The agent's terminal with a session whose events the test pushes, runs
+/// that finish, and writes always allowed.
+fn always_allowed(ui: &Ui, cx: &mut TestAppContext) -> (Entity<TerminalTab>, Sent) {
+    let (tab, sent) = setup(ui, cx);
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.force_session_key_for_test(jnana_connections::SessionKey::first(profile().id));
+            t.simulate(Rc::new(move |sql: &str| {
+                seen.borrow_mut().push(sql.to_string());
+                Some(Gated::Ran(StatementResult {
+                    sql: sql.to_string(),
+                    outcome: Outcome::Affected(1),
+                    elapsed: Duration::from_millis(3),
+                    error_kind: None,
+                    note: None,
+                    kind: StatementKind::Write,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }));
+        })
+    });
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    (tab, sent)
+}
+
+fn published(rev: u64, txn: Option<jnana_db::TxnId>) -> jnana_db::SessionEvent {
+    let now = std::time::Instant::now();
+    let txn = txn.map(|id| jnana_db::TxnInfo {
+        id,
+        epoch: jnana_db::Epoch::FIRST,
+        opened_by: jnana_db::TxnOrigin::Confirming,
+        opened_at: now,
+        last_activity: now,
+        deadline: None,
+        writes: jnana_db::Writes::for_test(vec![WRITE.into()]),
+        rows_changed: 1,
+    });
+    let snapshot = jnana_db::SessionSnapshot { rev, link: jnana_db::Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+    jnana_db::SessionEvent::State(snapshot)
+}
+
+fn push(cx: &mut TestAppContext, events: Vec<jnana_db::SessionEvent>) {
+    let id = profile().id;
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+}
+
+/// The agent's write, and the transaction it left open.
+fn wrote(ui: &Ui, cx: &mut TestAppContext, sent: &Sent) {
+    let task = call(ui, cx, "run", json!({ "sql": WRITE, "reason": "Freeze", "preview_ms": 0 }));
+    let ran = answer(ui, cx, task);
+    assert_eq!(sent.borrow().len(), 1, "{ran}");
+    let txn = jnana_db::TxnId::for_test(9);
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, Some(txn))]);
+}
+
+/// The idle limit rolls it back.
+fn idle_rollback(cx: &mut TestAppContext) {
+    let txn = jnana_db::TxnId::for_test(9);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 1, rows_changed: 1 };
+    push(cx, vec![ended, published(2, None)]);
+}
+
+fn refused_for_the_loss(out: &Value) {
+    assert_eq!((out["code"].as_str(), out["status"].as_str()), (Some("transaction_lost"), Some("not_run")), "{out}");
+    let message = out["message"].as_str().unwrap_or_default();
+    assert!(message.contains("your earlier changes (1) were rolled back at") && message.contains("nothing of them is saved"), "{out}");
+}
+
+/// A rollback behind the agent during a read: its COMMIT is not sent, once,
+/// and then things go on as usual.
+#[gpui_kit::test]
+fn a_commit_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (_tab, sent) = always_allowed(&ui, cx);
+    wrote(&ui, cx, &sent);
+    let read = call(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Look", "preview_ms": 0 }));
+    let read = answer(&ui, cx, read);
+    assert_eq!(sent.borrow().len(), 2, "{read}");
+    idle_rollback(cx);
+    let commit = call(&ui, cx, "run", json!({ "sql": "commit;", "reason": "Save", "preview_ms": 0 }));
+    let commit = answer(&ui, cx, commit);
+    refused_for_the_loss(&commit);
+    assert_eq!(sent.borrow().len(), 2, "{:?}", sent.borrow());
+    let again = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Start again", "preview_ms": 0 }));
+    let again = answer(&ui, cx, again);
+    assert_eq!(sent.borrow().len(), 3, "told once: {again}");
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// A reading call goes through after the rollback; the next write still
+/// isn't sent.
+#[gpui_kit::test]
+fn a_read_goes_through_and_the_next_write_does_not(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (_tab, sent) = always_allowed(&ui, cx);
+    wrote(&ui, cx, &sent);
+    idle_rollback(cx);
+    let read = call(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Look", "preview_ms": 0 }));
+    let read = answer(&ui, cx, read);
+    assert_eq!(sent.borrow().len(), 2, "{read}");
+    let write = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Go on", "preview_ms": 0 }));
+    let write = answer(&ui, cx, write);
+    refused_for_the_loss(&write);
+    assert_eq!(sent.borrow().len(), 2, "{:?}", sent.borrow());
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// Held while the user decides, allowed by Always allow with no card: the
+/// rollback that came meanwhile keeps it back.
+#[gpui_kit::test]
+fn a_held_write_is_not_sent_over_a_rollback(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (_tab, sent) = always_allowed(&ui, cx);
+    wrote(&ui, cx, &sent);
+    ui.press(cx, if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," });
+    let held = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Go on", "preview_ms": 0 }));
+    settle(&ui, cx);
+    idle_rollback(cx);
+    ui.press(cx, "escape");
+    let out = answer(&ui, cx, held);
+    refused_for_the_loss(&out);
+    assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
 /// The stop is never held by the card it cancels.
 #[gpui_kit::test]
 fn stop_is_not_held_by_the_card(cx: &mut TestAppContext) {

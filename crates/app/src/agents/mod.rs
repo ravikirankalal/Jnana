@@ -82,6 +82,7 @@ pub(crate) mod tab_return;
 mod test_hooks;
 mod unknown_args;
 pub mod tools;
+mod unsaved;
 mod wait_tools;
 pub(crate) mod wait_notify;
 
