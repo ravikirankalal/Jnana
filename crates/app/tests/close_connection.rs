@@ -777,9 +777,10 @@ fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
     ui.type_text(cx, " kept");
     assert!(tab.read_with(cx, |t, cx| t.sql(cx)).contains("kept"), "the keys are the editor's");
 
-    // The file changes while the question stands: it asks about that one.
+    // The file changes while the question stands, and no watcher says so:
+    // it is read before writing, and asked about.
     command(&ui, cx, ShellCommand::SaveScript);
-    cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("SELECT 3;", cx)));
+    std::fs::write(&path, "SELECT 3;").unwrap();
     ui.click(cx, "ok");
     assert_eq!(disk(&path), "SELECT 3;", "the answer was about another version");
     ui.click(cx, "ok");
@@ -789,6 +790,10 @@ fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
     // The bar's own button is the answer.
     cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("SELECT 4;", cx)));
     cx.run_until_parked();
+    std::fs::write(&path, "SELECT 5;").unwrap();
+    ui.click(cx, "disk-keep");
+    assert_eq!(disk(&path), "SELECT 5;", "a version the bar wasn't about is left");
+    assert!(there(&ui, cx, "disk-keep"));
     ui.click(cx, "disk-keep");
     assert!(!there(&ui, cx, "replace-title"));
     assert!(disk(&path).contains("mine"), "Keep mine");

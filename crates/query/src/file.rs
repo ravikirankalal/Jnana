@@ -57,6 +57,8 @@ pub(crate) struct ScriptFile {
     /// The file changed on disk while an edit was waiting to be saved: its
     /// new text, until Reload or Keep mine.
     pub(crate) disk_change: Option<String>,
+    /// A Keep mine or Replace found yet another version and wrote nothing.
+    pub(crate) changed_again: bool,
     /// Jnana named the file itself (`Query 3.sql`, on a first edit or ⌘S in
     /// "Save to the Jnana folder" mode): the first ⌘S asks the user to
     /// confirm or change the name.

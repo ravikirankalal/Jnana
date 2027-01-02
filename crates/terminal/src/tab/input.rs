@@ -288,6 +288,8 @@ impl TerminalTab {
     /// ⌘L: forget the blocks (a running one stays).
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.blocks.retain(Block::is_running);
+        self.open_statements.retain(|id| self.blocks.iter().any(|b| b.id == *id));
+        self.statement_focus.borrow_mut().retain(|id, _| self.blocks.iter().any(|b| b.id == *id));
         self.selected = None;
         self.save(cx);
         cx.notify();

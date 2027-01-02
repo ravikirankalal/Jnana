@@ -1,9 +1,9 @@
 //! A block's query: its lines in the SQL palette with Jnana's notes, folded
 //! when it is long (board `terminal-long-query`) and opened or folded again.
 //!
-//! Only the lines in sight are built: a folded query of thousands of lines
-//! costs a frame what its first lines cost. The result of the same block is
-//! `result_grid.rs`'s.
+//! Only the lines in sight are built and laid out; each frame still copies
+//! and counts the whole text of a long query in view. The result of the same
+//! block is `result_grid.rs`'s.
 //!
 //! Not here: the rule of what folds and how the lines and their fold line are
 //! drawn (`jnana_ui::system`: `StatementFold`, `StatementLines`,

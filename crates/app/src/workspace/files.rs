@@ -275,9 +275,12 @@ impl Workspace {
                 .title(DialogWords::new("replace-title", title.clone()))
                 .description(DialogWords::new("replace-text", text.clone()))
                 .question(YesOrNo::new("Replace").dangerous().on_yes(move |_, window, cx| {
-                    _ = this.update(cx, |this, cx| match tab.read(cx).disk_version().map(str::to_string) {
-                        Some(now) if now != version => this.ask_replace(tab.clone(), now, window, cx),
-                        _ => tab.update(cx, |t, cx| t.keep_mine(cx)),
+                    _ = this.update(cx, |this, cx| {
+                        if !tab.update(cx, |t, cx| t.replace_version(&version, cx))
+                            && let Some(now) = tab.read(cx).disk_version().map(str::to_string)
+                        {
+                            this.ask_replace(tab.clone(), now, window, cx);
+                        }
                     });
                 }))
         });
