@@ -1101,6 +1101,15 @@ fn a_call_adds_and_deletes_rows_under_one_card(cx: &mut TestAppContext) {
     let out = call(&ui, cx, &tab, "table_edit", json!({ "undo": [id.clone()], "reason": "Take it back" }));
     assert_eq!((out["status"].as_str(), &out["undid"]), (Some("ran"), &json!([id])), "{out}");
     assert_eq!(out["transaction"], json!({ "open": false }), "{out}");
+    // The transaction it emptied is closed as the agent's own, so the end is
+    // never its loss: its next change goes on.
+    pump(&ui, cx, |_| db.calls().iter().any(|c| c.starts_with("roll back")));
+    assert!(db.calls().iter().any(|c| c == "roll back for RaviBot"), "{:?}", db.calls());
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
 }
 
 /// Once the user has a change of their own in the transaction it is theirs:

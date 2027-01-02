@@ -377,7 +377,10 @@ impl UserSession {
         let by = by.into();
         let agent = by.agent.is_some();
         let _lock = self.run_lock.lock().await;
-        self.check_edit_txn_owner(txn, agent)?;
+        // With every action undone there is nothing of the user's left to
+        // lose: an agent's undo that emptied it closes it, as its own.
+        let holds = !self.edits.lock().ran.is_empty();
+        self.check_edit_txn_owner(txn, agent && holds)?;
         // Who asked is what the end is told as.
         let cause = if agent { RollbackCause::Agent } else { RollbackCause::User };
         self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), self.undo_all(txn, cause)))).await;

@@ -154,11 +154,21 @@ pub(super) fn ran(client: ClientId, tab: EntityId, key: Option<SessionKey>, stil
     (wrote.token, wrote.tab, wrote.txn, wrote.live) = (token, tab, Some(txn), still_running);
 }
 
+/// How many of the noted agent's changes the user's Undo took out of table
+/// transaction `txn` on `key` as it emptied it.
+pub(super) fn undone_by_user(key: SessionKey, txn: TxnId, t: &Target, cx: &App) -> usize {
+    let Some(wrote) = cx.try_global::<Unsaved>().and_then(|u| u.wrote.get(&key)) else { return 0 };
+    let Some(ws) = t.startup.read(cx).workspace() else { return 0 };
+    let tabs = ws.read(cx).all_query_tabs();
+    tabs.iter().find(|f| f.entity_id() == wrote.tab).map_or(0, |f| f.read(cx).results_controls().read(cx).agent_changes_the_user_undid(txn, &wrote.token))
+}
+
 /// How transaction `txn` on `key` ended. `writes`: how many statements it
 /// held, `None` where the server holds some that weren't counted.
-/// `running`: the agent's run is still going there.
+/// `running`: the agent's run is still going there. `undone`: the agent's
+/// changes the user's Undo took as it ([`undone_by_user`]).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn ended(key: SessionKey, e: &super::wait_tools::Ended, cause: Option<RollbackCause>, writes: Option<usize>, running: bool, committing: bool, cx: &mut App) {
+pub(super) fn ended(key: SessionKey, e: &super::wait_tools::Ended, cause: Option<RollbackCause>, writes: Option<usize>, undone: usize, running: bool, committing: bool, cx: &mut App) {
     if !cx.has_global::<Unsaved>() {
         return;
     }
@@ -177,13 +187,17 @@ pub(super) fn ended(key: SessionKey, e: &super::wait_tools::Ended, cause: Option
         all.wrote.remove(&key);
     }
     // A commit saved them; a COMMIT nobody can vouch for is said as that.
-    if e.status != "rolled_back" || own || writes == Some(0) {
+    // A transaction an Undo emptied holds no write, and the change is gone
+    // all the same.
+    if e.status != "rolled_back" || (undone == 0 && (own || writes == Some(0))) {
         return;
     }
     let why = match &e.why {
+        _ if undone > 0 => "the user took them back with Undo".into(),
         Some(why) => why.clone(),
         None => "the user rolled them back".into(),
     };
+    let writes = if undone > 0 { Some(undone) } else { writes };
     let at = super::sessions::clock(e.at);
     // Two losses before it was told: both counted.
     let writes = match all.lost.get(&(tab, token.clone())) {

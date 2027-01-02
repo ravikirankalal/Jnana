@@ -505,6 +505,12 @@ impl ResultsControls {
         Ok(before)
     }
 
+    /// How many of agent `session`'s changes the user's Undo took out of
+    /// transaction `txn`, where that emptied and closed it.
+    pub fn agent_changes_the_user_undid(&self, txn: jnana_db::TxnId, session: &str) -> usize {
+        self.edits.emptied.as_ref().filter(|(id, _)| *id == txn).map_or(0, |(_, taken)| taken.iter().filter(|s| *s == session).count())
+    }
+
     /// Where the undo of `ids` stands; `before` as [`Self::agent_undo`] gave.
     pub fn agent_undo_outcome(&self, ids: &[u32], before: &[u32]) -> AgentOutcome {
         let journal = &self.edits.journal;

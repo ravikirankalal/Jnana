@@ -229,7 +229,8 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                     let engine = tab.engine();
                     tab.blocks().last().is_some_and(|b| jnana_db::AllowKind::is_commit(&b.input, engine))
                 });
-            super::unsaved::ended(*key, &ended, cause, ended.writes, running, committing, cx);
+            let undone = super::unsaved::undone_by_user(*key, ended.txn, t, cx);
+            super::unsaved::ended(*key, &ended, cause, ended.writes, undone, running, committing, cx);
             let txns = cx.default_global::<Txns>();
             txns.statuses.push_back(((*key, ended.txn), ended.status));
             if txns.statuses.len() > STATUSES_KEPT {
