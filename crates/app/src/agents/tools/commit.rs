@@ -160,7 +160,7 @@ pub(in crate::agents) fn users_txn_refusal(tab: &Entity<TerminalTab>, cx: &App) 
             format!("Run it in a terminal of your own (run with connection \"{connection}\", without terminal)")
         }
     };
-    Some(err(Code::NeedsUser, format!("The user has uncommitted changes open in this terminal: nothing was run here. {elsewhere}, or call wait_transaction.")))
+    Some(err(Code::NeedsUser, format!("The user has a transaction open in this terminal: nothing was run here. {elsewhere}, or call wait_transaction.")))
 }
 
 /// A run whose whole input was the agent's COMMIT, held by Confirm commits

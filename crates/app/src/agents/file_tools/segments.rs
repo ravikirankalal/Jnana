@@ -22,7 +22,7 @@ use crate::agents::tools::{MAX_BYTES, add_rows, sleep};
 
 /// Why an agent's run sends nothing into a file tab whose open transaction
 /// isn't its own.
-pub(super) const KEPT_OUT: &str = "the user has uncommitted changes open in this file tab";
+pub(super) const KEPT_OUT: &str = "the user has a transaction open in this file tab";
 
 /// Why a part of a run the user allowed on a card was not sent.
 pub(super) const CARD_CHANGED: &str = "the file changed while the approval card waited, so it no longer holds what was allowed";

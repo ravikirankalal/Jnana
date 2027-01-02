@@ -183,6 +183,21 @@ fn person_runs_then_agent_force_closes(ui: &Ui, cx: &mut TestAppContext, tab: &E
     answer
 }
 
+/// Cancelling the person's statement would abort their transaction on
+/// PostgreSQL: an agent's `stop` leaves it running.
+#[gpui_kit::test]
+fn an_agents_stop_leaves_the_persons_statement_running(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select 1;", window, cx)));
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    let stop = call(&ui, cx, "stop", json!({}));
+    let stop = answer(&ui, cx, stop);
+    assert_eq!(stop["stopped"], json!(false), "{stop}");
+    assert_eq!(stop["message"], json!("The statement running there is the user's: not stopped."), "{stop}");
+    assert!(tab.read_with(cx, |t, _| t.is_running() && t.persons_run_under_way()), "and it runs on");
+}
+
 #[gpui_kit::test]
 fn an_agent_cannot_force_close_over_the_persons_running_statement(cx: &mut TestAppContext) {
     let ui = boot(cx);

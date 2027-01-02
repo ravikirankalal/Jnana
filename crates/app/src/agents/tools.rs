@@ -443,13 +443,18 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
             let by = cx.update(|cx| Hub::global(cx).read(cx).cancelled_by(client)).ok_or_else(super::identity::needs_name)?;
             show_tab(&tab, t, cx)?;
             // A statement let through and not sent yet is kept back.
-            let (running, block, pending) = cx.update(|cx| {
+            let (running, block, pending, theirs) = cx.update(|cx| {
                 tab.update(cx, |t, cx| {
+                    // The user's statement is theirs to cancel: on PostgreSQL
+                    // a cancel aborts their transaction.
+                    if t.persons_run_under_way() {
+                        return (false, None, false, true);
+                    }
                     let running = t.is_running();
                     let pending = !running && t.agent_send_pending();
                     let block = running.then(|| t.blocks().last().map(|b| b.id)).flatten();
                     t.cancel_by(by, cx);
-                    (running, block, pending)
+                    (running, block, pending, false)
                 })
             });
             // So is one put in the user's prompt for them to run.
@@ -486,7 +491,7 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
             // So is a statement waiting at Jnana's question: stop is Esc.
             let left = cx.update(|cx| {
                 tab.update(cx, |t, cx| {
-                    let asked = t.confirming();
+                    let asked = t.confirming_agents();
                     if asked {
                         t.dismiss_confirm(cx);
                     }
@@ -512,7 +517,11 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
                 out["stopped"] = json!(true);
                 out["message"] = json!("Your statement had not been sent yet: it was kept back and won't be sent.");
             }
-            cx.update(|cx| say_past_limit(&mut out, tab.read(cx).past_limit()));
+            if !theirs {
+                cx.update(|cx| say_past_limit(&mut out, tab.read(cx).past_limit()));
+            } else if out["stopped"] != true {
+                out["message"] = json!("The statement running there is the user's: not stopped.");
+            }
             if asked {
                 out["stopped"] = json!(true);
                 out["withdrawn_from_prompt"] = json!(true);

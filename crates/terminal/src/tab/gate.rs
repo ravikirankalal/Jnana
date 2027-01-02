@@ -197,4 +197,10 @@ impl TerminalTab {
     pub fn confirming(&self) -> bool {
         self.confirm.is_some()
     }
+
+    /// Whether the question waiting is about an agent's own statement: the
+    /// only one its `stop` may leave.
+    pub fn confirming_agents(&self) -> bool {
+        self.confirm.as_ref().is_some_and(|c| self.blocks.iter().any(|b| b.id == c.block && b.run_by == block::RunBy::Agent))
+    }
 }
