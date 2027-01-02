@@ -303,7 +303,8 @@ fn close_other_tabs_takes_the_schema_tabs_and_reopen_brings_them_back(cx: &mut T
 fn close_tabs_to_the_right_takes_the_schema_tabs_and_reopen_brings_them_back(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let before = a_query_tab_and_two_schema_tabs(&ui, cx);
-    ui.click(cx, "tab-more");
+    let front = ui.front(cx);
+    ui.click(cx, gpui_kit::ElementId::from(("tab-menu", front.entity_id().as_u64())));
     ui.click_label(cx, "Close tabs to the right");
     assert!(schemas(&ui, cx).is_empty());
     assert_eq!(bar(&ui, cx), before[..1]);

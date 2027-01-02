@@ -20,6 +20,7 @@
 //! their own connection (WAL), through indexes, and never load everything.
 //! `history.jsonl` (the store before phase 7) is imported once.
 
+mod activity;
 mod columns;
 mod identity;
 mod moves;
@@ -48,6 +49,7 @@ use crate::{Engine, StatementClass};
 
 pub use identity::{QueryKey, normalize};
 pub use moves::MovedHistory;
+pub use activity::{ACTIVITY_CAP, ActivityRecord, StoredActivity};
 pub(crate) use identity::{NormWord, norm_words};
 pub use columns::columns_used;
 pub use tables::tables_used;
@@ -841,7 +843,7 @@ impl History {
         let (tx, rx) = mpsc::channel();
         let ids = writer::open_ids(&path)?;
         let (thread, last_id) = writer::spawn(write, dir.to_path_buf(), inner.clone(), rx)?;
-        Ok(Self {
+        let history = Self {
             dir: dir.to_path_buf(),
             read: Mutex::new(read),
             tx: Mutex::new(Some(tx)),
@@ -852,7 +854,9 @@ impl History {
             suggest: crate::suggest::Cache::default(),
             unfinished: Mutex::new(HashMap::new()),
             unfinished_key: std::sync::atomic::AtomicU64::new(0),
-        })
+        };
+        history.send(writer::Msg::DropClearedActivity);
+        Ok(history)
     }
 
     /// Holds `run`, a statement about to be sent, until its outcome is
@@ -958,6 +962,30 @@ impl History {
             return;
         }
         self.send(writer::Msg::TableOpen { connection, schema: schema.to_string(), name: name.to_string(), at: micros(Local::now()) });
+    }
+
+    /// Writes the Agent panel's rows (again where they changed), in the
+    /// background.
+    pub fn record_activity(&self, records: Vec<ActivityRecord>) {
+        if !records.is_empty() {
+            self.send(writer::Msg::Activity(records));
+        }
+    }
+
+    /// `connection`'s kept Agent panel rows, oldest first. Reads what is
+    /// written.
+    pub fn activity(&self, connection: uuid::Uuid) -> Result<Vec<StoredActivity>> {
+        activity::read(&self.read.lock(), connection)
+    }
+
+    /// One Agent panel row goes (a card that was answered).
+    pub fn drop_activity(&self, connection: uuid::Uuid, uid: u64) {
+        self.send(writer::Msg::DropActivity(connection, uid));
+    }
+
+    /// A deleted connection's Agent panel rows go.
+    pub fn forget_activity(&self, connection: uuid::Uuid) {
+        self.send(writer::Msg::ForgetActivity(connection));
     }
 
     /// Notes that the user or an agent filtered or sorted a table by

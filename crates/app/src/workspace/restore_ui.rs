@@ -277,8 +277,19 @@ impl Workspace {
                         Made::Query(self.restore_query(id, query, window, cx))
                     })
                 }
-                // An untitled tab's text comes back in an untitled tab.
+                // An untitled tab's text comes back in an untitled tab; a
+                // file tab's, held at quit over a file changed on disk, in
+                // its file's tab, asking Reload or Keep mine again.
                 SavedTab::Draft(path) => match std::fs::read_to_string(path) {
+                    Ok(text) if restore::drafts::file(path).is_some_and(|f| f.is_file()) => {
+                        restore::drafts::file(path).map(|file| {
+                            let query = scripts::open_file_tab(&file, id, window, cx);
+                            self.leave_drafts.insert(query.entity_id(), path.clone());
+                            let query = self.restore_query(id, query, window, cx);
+                            query.update(cx, |q, cx| q.restore_unwritten(text, true, window, cx));
+                            Made::Query(query)
+                        })
+                    }
                     Ok(text) => {
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
                         self.leave_drafts.insert(query.entity_id(), path.clone());
@@ -461,30 +472,36 @@ impl Workspace {
 
     /// Before connection `id` closes: everything typed in it is put on disk.
     /// Pending edits are written to their files, untitled text to new drafts
-    /// (the older draft goes only once the new one is there) and each
-    /// terminal with its unrun prompt. A file whose edits can't be written
-    /// is left to the question, which names it. `Err` says what could not be
-    /// kept: the connection must then stay open.
+    /// (the older draft goes only once the session file names the new one),
+    /// so is the text of a file changed on disk, and each terminal with its
+    /// unrun prompt. A file whose save fails is left to the question, which
+    /// names it. `Err` says what could not be kept: the connection must then
+    /// stay open.
     pub(super) fn keep_typed(&mut self, id: Uuid, cx: &mut Context<Self>) -> Result<(), String> {
         let tabs: Vec<Entity<QueryTab>> = self.conns.get(id).map(|c| c.strip()).unwrap_or_default();
+        // Drafts no tab has any more: they go once the session file has let
+        // go of them.
+        let mut replaced = Vec::new();
         for q in tabs {
             let tab = q.read(cx);
             if tab.table_target().is_some() {
                 continue;
             }
-            if scripts::tab_file(&q, cx).is_some() {
+            let file = scripts::tab_file(&q, cx);
+            // A file changed on disk is never written over: as at quit, the
+            // draft keeps the text, with the file's path.
+            let held = file.clone().filter(|_| tab.changed_on_disk());
+            if file.is_some() && held.is_none() {
                 if tab.is_unsaved(cx) && !tab.edits_unsavable(cx) {
                     let title = tab.title();
                     scripts::save_now(&q, cx).map_err(|e| format!("{title} couldn\u{2019}t be saved ({e})."))?;
                 }
                 // Its file has the text now.
-                if let Some(old) = self.leave_drafts.remove(&q.entity_id()) {
-                    restore::drafts::remove(&old, cx);
-                }
+                replaced.extend(self.leave_drafts.remove(&q.entity_id()));
                 continue;
             }
             let (title, text) = (tab.title(), tab.sql(cx));
-            let new = if text.trim().is_empty() {
+            let new = if held.is_none() && text.trim().is_empty() {
                 None
             } else {
                 let name = tab.custom_title().map(|n| n.to_string());
@@ -492,14 +509,19 @@ impl Workspace {
                 let unsaved = |e: std::io::Error| format!("The text of {title} couldn\u{2019}t be saved ({}).", jnana_ui::io_words(&e));
                 let path = restore::drafts::write(id, &text, name.as_deref(), cx).map_err(unsaved)?;
                 restore::drafts::set_number(&path, number).map_err(unsaved)?;
+                if let Some(file) = &held {
+                    restore::drafts::set_file(&path, file).map_err(unsaved)?;
+                }
                 Some(path)
             };
-            let old = match new {
+            replaced.extend(match new {
                 Some(path) => self.leave_drafts.insert(q.entity_id(), path),
                 None => self.leave_drafts.remove(&q.entity_id()),
-            };
-            if let Some(old) = old {
-                restore::drafts::remove(&old, cx);
+            });
+        }
+        if !replaced.is_empty() && !self.restoring && !self.leaving && self.persist_session(cx) {
+            for path in &replaced {
+                restore::drafts::remove(path, cx);
             }
         }
         for terminal in self.terminals_of(id) {
@@ -575,10 +597,14 @@ impl Workspace {
 
     /// Quit (and window close): untitled query tabs with text are written
     /// to drafts, so they come back with their connection next launch
-    /// (14l). Drafts written by an earlier quit that was cancelled are
-    /// replaced. Returns how many couldn't be written.
+    /// (14l), and so is the text of a file tab whose file changed on disk.
+    /// Drafts written by an earlier quit that was cancelled are replaced,
+    /// and go only once the session file names the new ones: a crash between
+    /// leaves one or the other. Returns how many untitled ones couldn't be
+    /// written.
     pub fn keep_drafts_for_leaving(&mut self, cx: &App) -> usize {
         let mut failed = 0;
+        let mut replaced = Vec::new();
         let tabs: Vec<(Uuid, Entity<QueryTab>)> =
             self.conns.tabs().iter().flat_map(|c| c.all().map(move |q| (c.id, q.clone()))).collect();
         let mut old = std::mem::take(&mut self.leave_drafts);
@@ -586,35 +612,83 @@ impl Workspace {
             let before = old.remove(&q.entity_id());
             let tab = q.read(cx);
             let text = tab.sql(cx);
-            if tab.table_target().is_some() || scripts::tab_file(&q, cx).is_some() || text.trim().is_empty() {
-                if let Some(path) = before {
-                    restore::drafts::remove(&path, cx);
-                }
+            // Never written to its file: the draft is where it is kept.
+            let held = scripts::tab_file(&q, cx).filter(|_| tab.changed_on_disk());
+            if tab.table_target().is_some() || (held.is_none() && (scripts::tab_file(&q, cx).is_some() || text.trim().is_empty())) {
+                replaced.extend(before);
                 continue;
             }
-            // The older draft goes only once the new one is written.
             let name = tab.custom_title().map(|n| n.to_string());
-            match restore::drafts::write(connection, &text, name.as_deref(), cx) {
+            let written = restore::drafts::write(connection, &text, name.as_deref(), cx).and_then(|path| match &held {
+                Some(file) => restore::drafts::set_file(&path, file).map(|()| path.clone()).inspect_err(|_| restore::drafts::remove(&path, cx)),
+                None => Ok(path),
+            });
+            match written {
                 Ok(path) => {
                     self.leave_drafts.insert(q.entity_id(), path);
-                    if let Some(path) = before {
-                        restore::drafts::remove(&path, cx);
-                    }
+                    replaced.extend(before);
                 }
                 Err(e) => {
-                    log::warn!("couldn’t keep an untitled tab’s text: {e}");
-                    failed += 1;
+                    log::warn!("couldn’t keep a tab’s text: {e}");
+                    // A file tab's is said by name (`save_for_leaving`).
+                    failed += usize::from(held.is_none());
                     if let Some(path) = before {
                         self.leave_drafts.insert(q.entity_id(), path);
                     }
                 }
             }
         }
-        // Tabs closed since: their drafts go.
-        for path in old.into_values() {
-            restore::drafts::remove(&path, cx);
+        // Tabs closed since: their drafts too.
+        replaced.extend(old.into_values());
+        if !replaced.is_empty() && !self.restoring && !self.leaving && self.persist_session(cx) {
+            for path in &replaced {
+                restore::drafts::remove(path, cx);
+            }
         }
         failed
+    }
+
+    /// The draft that keeps file tab `q`'s text while its file stands
+    /// changed on disk.
+    pub(super) fn held_draft(&self, q: &Entity<QueryTab>, cx: &App) -> Option<std::path::PathBuf> {
+        let held = q.read(cx).changed_on_disk();
+        self.leave_drafts.get(&q.entity_id()).filter(|p| held && p.is_file() && restore::drafts::file(p).is_some()).cloned()
+    }
+
+    /// Lets go of the draft that kept `q`'s text, once the file holds what
+    /// the tab does: the session file stops naming it, then it goes, so a
+    /// crash between can't bring the older text back.
+    pub(super) fn drop_held_draft(&mut self, q: &Entity<QueryTab>, cx: &App) {
+        let key = q.entity_id();
+        let t = q.read(cx);
+        if t.file_path().is_none() || t.changed_on_disk() || t.is_unsaved(cx) {
+            return;
+        }
+        let Some(draft) = self.leave_drafts.get(&key).cloned() else { return };
+        if self.restoring || self.leaving || !self.persist_session(cx) {
+            return;
+        }
+        self.leave_drafts.remove(&key);
+        restore::drafts::remove(&draft, cx);
+    }
+
+    /// Whether connection `id` has text typed in it that no file holds, as it
+    /// stands now: in an open tab (a query not yet saved or drafted, a file
+    /// whose save waits, failed or can't be written, an unrun prompt, a
+    /// schema draft), or remembered from a closed one.
+    pub(super) fn holds_typed_text(&self, id: Uuid, cx: &App) -> bool {
+        let query = |q: &Entity<QueryTab>| {
+            let t = q.read(cx);
+            match t.file_path() {
+                _ if t.table_target().is_some() => false,
+                Some(_) => t.changed_on_disk() || t.is_unsaved(cx),
+                None => !t.sql(cx).trim().is_empty(),
+            }
+        };
+        self.conns.get(id).is_some_and(|c| c.all().any(query))
+            || self.terminals_of(id).iter().any(|t| !t.read(cx).input(cx).trim().is_empty())
+            || self.edits_of(id).iter().any(|t| t.read(cx).draft_to_save().is_some())
+            || self.remembered.iter().any(|r| r.saved.id == id && !typed_only(&r.saved, cx).tabs.is_empty())
     }
 
     /// Forgets `id`'s remembered tabs: their saved blocks and drafts go.
@@ -671,6 +745,8 @@ impl Workspace {
             let saved = if let Some(t) = q.read(cx).home_target() {
                 let state = q.read(cx).table_state(cx).filter(|s| !s.is_default());
                 Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string(), state })
+            } else if let Some(draft) = self.held_draft(q, cx) {
+                Some(SavedTab::Draft(draft))
             } else if let Some(path) = scripts::tab_file(q, cx) {
                 Some(SavedTab::File(path))
             } else if let Some(old) = self.waits_for(q, cx) {

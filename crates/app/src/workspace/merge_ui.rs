@@ -54,7 +54,9 @@ impl Workspace {
 
     /// No tab twice: a table or file open on both connections closes on one,
     /// where it was restored and not used since (nothing typed or run there
-    /// can be lost): the one not last in front where either would do.
+    /// can be lost): the one not last in front where either would do. Where
+    /// either holds text its file doesn't (one brought back from a draft),
+    /// both stay.
     fn close_open_twice(&mut self, dropped: Uuid, kept: Uuid, was_front: bool, cx: &gpui_kit::App) -> Vec<(Uuid, Entity<QueryTab>)> {
         let strip = |ws: &Self, id| ws.conns.get(id).map(|c| c.queries.clone()).unwrap_or_default();
         let same = |a: &Entity<QueryTab>, b: &Entity<QueryTab>| {
@@ -68,6 +70,13 @@ impl Workspace {
         let mut closed = Vec::new();
         for theirs in strip(self, dropped) {
             let Some(ours) = strip(self, kept).into_iter().find(|ours| same(ours, &theirs)) else { continue };
+            let holds_text = |tab: &Entity<QueryTab>| {
+                let t = tab.read(cx);
+                t.changed_on_disk() || t.is_unsaved(cx)
+            };
+            if holds_text(&theirs) || holds_text(&ours) {
+                continue;
+            }
             let (theirs, ours) = ((dropped, theirs), (kept, ours));
             let order = if was_front { [ours, theirs] } else { [theirs, ours] };
             if let Some((connection, tab)) = order.into_iter().find(|(_, tab)| tab.read(cx).is_held()) {

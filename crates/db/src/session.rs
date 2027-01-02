@@ -197,6 +197,9 @@ pub struct SessionCore {
     /// each was set (see [`SavepointMark`]). Entries of an ended
     /// transaction are ignored and dropped.
     savepoints: Vec<SavepointMark>,
+    /// Savepoints set while no transaction was counted (Oracle, before its
+    /// first write): marks of nothing in the one that opens next.
+    early_savepoints: Vec<String>,
     /// A `ROLLBACK TO SAVEPOINT` took the open transaction's counts back to
     /// none: the server keeps its transaction id, which then says nothing
     /// about uncounted writes (phase 14n).
@@ -215,6 +218,9 @@ pub struct SessionCore {
     ids: Arc<IdSource>,
     /// The transaction a COMMIT / ROLLBACK was asked for and not finished.
     ending: Option<TxnId>,
+    /// The last transaction that committed, for a run that expects one still
+    /// open ([`crate::RunRequest::needs_txn`]).
+    committed: Option<TxnId>,
     /// Transactions lost with their session (newest last, a few kept), so
     /// a late Commit says so.
     lost_txns: Vec<(TxnId, Epoch)>,
@@ -256,6 +262,7 @@ impl SessionCore {
             epoch: Epoch::FIRST,
             pending_ddl: Vec::new(),
             savepoints: Vec::new(),
+            early_savepoints: Vec::new(),
             rewound_empty: None,
             doubt: None,
             latency,
@@ -264,6 +271,7 @@ impl SessionCore {
             ending_as: None,
             ids,
             ending: None,
+            committed: None,
             lost_txns: Vec::new(),
             settings: Vec::new(),
             temp_objects: Vec::new(),
@@ -320,6 +328,11 @@ impl SessionCore {
     }
 
     /// The session as the gate sees it.
+    /// Whether `txn` was the last one to commit.
+    pub fn committed(&self, txn: TxnId) -> bool {
+        self.committed == Some(txn)
+    }
+
     pub fn gate_state(&self) -> GateState {
         GateState {
             epoch: self.epoch,
@@ -402,6 +415,14 @@ impl SessionCore {
                 // did to that session's transaction is not this one's.
                 if epoch == self.epoch {
                     let before = self.txn.as_ref().map(|t| t.id);
+                    // A savepoint statement writes nothing, so a server's
+                    // "wrote" after it is no write nobody counted: Oracle
+                    // gives a transaction its id at `SAVEPOINT`, before the
+                    // first write, and keeps it after `ROLLBACK TO`.
+                    let server = match server {
+                        Some(ServerTxn::Open { wrote: true }) if SavepointOp::of(&statement).is_some() => Some(ServerTxn::Open { wrote: false }),
+                        server => server,
+                    };
                     self.finished(statement, class, step, origin, purpose, ok, rows_changed, server_rolled_back, now, policy, &mut out);
                     if let Some(server) = server
                         && purpose == Purpose::Statement
@@ -703,12 +724,17 @@ impl SessionCore {
     ///   later savepoints do on the server;
     /// - `RELEASE SAVEPOINT x` drops the latest `x` and the marks after it,
     ///   keeping the counts;
-    /// - outside a transaction, nothing.
+    /// - outside a transaction, a `SAVEPOINT x` is kept as a mark of nothing
+    ///   for the one that opens next (Oracle's first write), so that
+    ///   `ROLLBACK TO x` there counts back to none.
     ///
     /// COMMIT, ROLLBACK and a lost session clear them all.
     fn savepoint_step(&mut self, statement: &str) {
         let Some(txn) = &mut self.txn else {
             self.savepoints.clear();
+            if let Some(SavepointOp::Set(name)) = SavepointOp::of(statement) {
+                self.early_savepoints.push(name);
+            }
             return;
         };
         let Some(op) = SavepointOp::of(statement) else { return };
@@ -828,6 +854,8 @@ impl SessionCore {
         self.savepoints.clear();
         self.rewound_empty = None;
         let id = self.ids.next_txn();
+        let early = std::mem::take(&mut self.early_savepoints);
+        self.savepoints.extend(early.into_iter().map(|name| SavepointMark { txn: id, name, writes: 0, rows_changed: 0, pending_ddl: 0 }));
         self.txn = Some(TxnInfo {
             id,
             epoch: self.epoch,
@@ -878,10 +906,14 @@ impl SessionCore {
 
     fn end_txn(&mut self, end: TxnEnd, out: &mut Vec<Output>) -> Option<TxnId> {
         self.savepoints.clear();
+        self.early_savepoints.clear();
         self.rewound_empty = None;
         let txn = self.txn.take()?;
         if self.ending == Some(txn.id) {
             self.ending = None;
+        }
+        if end == TxnEnd::Commit {
+            self.committed = Some(txn.id);
         }
         out.push(Output::Event(match end {
             TxnEnd::Commit => SessionEvent::TxnCommitted(txn.id),
@@ -1520,6 +1552,30 @@ mod tests {
         h.checked("SELECT f_that_writes_then_fails()", engine, false, 0, ServerTxn::Open { wrote: true });
         assert_eq!(h.txn().id, t.id);
         assert!(h.txn().uncounted());
+    }
+
+    /// Oracle's grid edit: `SAVEPOINT` before the first write answers with a
+    /// transaction id already. Nothing of it is a write nobody counted, and
+    /// rolling back to it counts none; the same where the mark was set before
+    /// any transaction was counted.
+    #[test]
+    fn a_savepoint_before_the_first_write_counts_nothing() {
+        let engine = Engine::Oracle;
+        let wrote = ServerTxn::Open { wrote: true };
+        let mut h = Harness::new();
+        for opened in [true, false] {
+            if opened {
+                h.apply(Input::BeginImplicit);
+            }
+            h.checked("SAVEPOINT a", engine, true, 0, wrote);
+            h.checked("UPDATE t SET a = 1", engine, true, 1, wrote);
+            let t = h.txn();
+            assert_eq!((t.writes.len(), t.uncounted()), (1, false), "{opened}");
+            h.checked("ROLLBACK TO SAVEPOINT a", engine, true, 0, wrote);
+            let t = h.txn();
+            assert_eq!((t.writes.len(), t.uncounted()), (0, false), "{opened}");
+            h.checked("ROLLBACK", engine, true, 0, ServerTxn::None);
+        }
     }
 
     #[test]

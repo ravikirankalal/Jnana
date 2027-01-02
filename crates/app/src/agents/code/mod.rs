@@ -18,6 +18,7 @@
 //!   answered later.
 //! - `status`: what a run says of itself to the status line and Agent
 //!   activity (heads, tallies, step lookups).
+//! - `signatures`: the argument lists `codemode`'s description gives.
 //! - `host` (the bridge to the dispatcher), `run` (live state), `export`
 //!   (code out to files).
 //!
@@ -35,6 +36,7 @@ pub(crate) use host::step_ref_of;
 pub(crate) use host::did_nothing;
 
 mod ending;
+mod signatures;
 mod status;
 mod step_ends;
 mod waiting;
@@ -44,7 +46,7 @@ pub(crate) use ending::told_on_resume;
 pub(in crate::agents) use ending::{client_left, connection_released};
 #[cfg(any(test, feature = "test-support"))]
 pub use ending::code_returned_while_running_for_test;
-pub use status::{RunHeadFacts, link_page_step, run_by_label, run_of_step, run_on, run_step_number};
+pub use status::{RunHeadFacts, link_page_step, past_head, run_by_label, run_of_step, run_on, run_step_number};
 #[cfg(any(test, feature = "test-support"))]
 pub use status::{add_run_for_test, begin_step_for_test};
 pub(crate) use step_ends::{request_answered, step_answered};
@@ -109,7 +111,7 @@ pub fn is_offered(name: &str) -> bool {
 fn schema() -> Value {
     json!({
         "name": "codemode",
-        "description": "Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; not `batch`, code does that. A call that did nothing throws JnanaError with code, message and hint: refused, declined, needs_user, not_connected, reconnecting, no_answer, not_run, incomplete. One under way answers status running, pending, reviewing or waiting_for_connection: check status before reading rows. The user's Esc or Cancel comes back as the answer) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Put the queries for one task in one call, even when one depends on another: your code can read a query's rows and pass values into the next. Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code. No network, files or timers. Answers completed (result, the value you return), completed_with_errors (the code ran to its end but some of its steps failed or were refused: failed counts them, message gives the first error, steps.not_done each one), failed (every step failed or was refused, same fields), completed_with_cancels (the code ran to its end, but the user cancelled some of its steps with Esc or Cancel: cancelled counts them, steps.not_done lists each with ended \"cancelled\"; that is the user's choice, not your error), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
+        "description": "One task = one codemode call: put all its queries in one function, read one result's rows and decide the next query from them, loop over ids or tables, handle an error with try/catch and go on; call again only when you must think about what came back or ask the user. Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; not `batch`, code does that. A call that did nothing throws JnanaError with code, message and hint: refused, declined, needs_user, not_connected, reconnecting, no_answer, not_run, incomplete. One under way answers status running, pending, reviewing or waiting_for_connection: check status before reading rows. The user's Esc or Cancel comes back as the answer) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Each block of your run and each statement of run_file has `columns`, `types` and `rows` (objects by column; values whole but for long binary and hidden ones; the last result's, for several statements in one block) besides its text; codemode.describe(\"code\") has examples. Every answer carries `now` and `since_last_call`: read them instead of asking again with list_tabs. Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code, however long the user takes (only a wait_ms your code passes ends it earlier). No network, files or timers. Answers completed (result, the value you return), completed_with_errors (the code ran to its end but some of its steps failed or were refused: failed counts them, message gives the first error, steps.not_done each one), failed (every step failed or was refused, same fields), completed_with_cancels (the code ran to its end, but the user cancelled some of its steps with Esc or Cancel: cancelled counts them, steps.not_done lists each with ended \"cancelled\"; that is the user's choice, not your error), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -123,9 +125,18 @@ fn schema() -> Value {
     })
 }
 
+/// `codemode` as offered: [`schema`], with the functions' arguments after
+/// its description.
+fn codemode_tool() -> Value {
+    let mut tool = schema();
+    let description = tool["description"].as_str().unwrap_or_default().to_string();
+    tool["description"] = json!(format!("{description} {}", signatures::text()));
+    tool
+}
+
 /// `tools/list` in code mode.
 pub fn offered_tools() -> Vec<Value> {
-    let mut out = vec![schema()];
+    let mut out = vec![codemode_tool()];
     for mut t in super::tools::tool_list() {
         let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         if name == "codemode" || !OFFERED.contains(&name.as_str()) {
@@ -366,7 +377,6 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             home: home.as_ref().map(|h| h.downgrade()),
             terminals: Vec::new(),
             files: Vec::new(),
-            limits_whole_run: limits.whole_run,
             handle: Some(handle),
             saved: Vec::new(),
             told: false,
@@ -1021,6 +1031,26 @@ mod tests {
         assert!(api().describe("jnana.run").is_some(), "run is in code");
         for f in ["search", "describe", "save", "run", "list", "get", "remove"] {
             assert!(api().describe(&format!("codemode.{f}")).is_some(), "codemode.{f} is described");
+        }
+    }
+
+    /// A client cuts a description at about 4,090 characters.
+    #[test]
+    fn the_codemode_description_gives_the_arguments_and_fits() {
+        let offered = offered_tools();
+        let description = offered[0]["description"].as_str().expect("its description");
+        assert!(description.chars().count() < 4000, "{}", description.chars().count());
+        assert!(description.contains("No need to describe first: jnana.run({"), "{description}");
+    }
+
+    #[test]
+    fn a_run_and_its_blocks_are_typed_down_to_the_rows() {
+        let run = api().describe("jnana.run").expect("run");
+        let blocks = run.split("blocks?: ").nth(1).expect("blocks");
+        assert!(blocks.starts_with('{'), "{run}");
+        assert!(run.contains("rows?: Record<string, string | number | boolean | null>[];"), "{run}");
+        for field in ["status: string;", "error?: {", "columns?: string[];"] {
+            assert!(run.contains(field), "{field} in {run}");
         }
     }
 

@@ -545,6 +545,7 @@ impl QueryTab {
     /// under way (the user already chose).
     pub fn cancel_delete_ask(&mut self, cx: &mut Context<Self>) {
         if self.delete_ask.as_ref().is_some_and(|a| !a.deleting) {
+            jnana_connections::acts::unanswered(cx.entity_id(), cx);
             self.finish_delete(DeleteAnswer::NoAnswer, cx);
         }
     }
@@ -553,6 +554,8 @@ impl QueryTab {
     /// Trash, then answers; Don't delete answers at once.
     pub fn answer_delete(&mut self, delete: bool, cx: &mut Context<Self>) {
         let Some(asked) = self.delete_ask.as_ref().filter(|a| !a.deleting).map(|a| a.path.clone()) else { return };
+        let answered = if delete { jnana_connections::acts::Did::Allowed } else { jnana_connections::acts::Did::Denied };
+        jnana_connections::acts::by_user(cx.entity_id(), answered, cx);
         if !delete {
             self.finish_delete(DeleteAnswer::Declined, cx);
             return;
@@ -611,6 +614,8 @@ impl QueryTab {
             div().id(id).test_support().text_size(rems(0.8)).text_color(theme.foreground).child(SharedString::from(text))
         };
         let deleting = ask.deleting;
+        // Changed on disk since it asked: Delete would choose for the user.
+        let held = self.changed_on_disk();
         let reason = (!ask.reason.trim().is_empty()).then(|| text_line("query-delete-why", format!("Why: {}", ask.reason.trim())));
         Some(
             ask.card
@@ -640,6 +645,7 @@ impl QueryTab {
                     "query-delete-trash",
                     if deleting { "Moving it to the Trash…".to_string() } else { "It moves to the Trash; you can put it back from there".to_string() },
                 ))
+                .children(held.then(|| text_line("query-delete-held", "It changed on disk and this tab has edits that aren’t saved: choose Reload or Keep mine before deleting it.".to_string())))
                 .children(reason)
                 .child(
                     h_flex()
@@ -660,7 +666,7 @@ impl QueryTab {
                                 .danger()
                                 .small()
                                 .label("Delete")
-                                .disabled(deleting)
+                                .disabled(deleting || held)
                                 .on_click(cx.listener(|this, _, _, cx| this.answer_delete(true, cx))),
                         ),
                 )

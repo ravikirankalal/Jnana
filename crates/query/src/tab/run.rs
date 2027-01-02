@@ -195,10 +195,13 @@ impl QueryTab {
             return;
         }
         // An agent never asks to commit: its allowed writes cover its own
-        // COMMIT (or END). Under Confirm commits it is held only when the
-        // transaction also holds writes that aren't the agent's: then it
-        // isn't sent, nor anything after it; the statements before it run
-        // and the transaction waits for the user's Commit. Messages says so.
+        // COMMIT (or END). While the open transaction isn't the agent's own
+        // it isn't sent, nor anything after it; the statements before it
+        // run and the transaction waits for the user's Commit. Messages says
+        // so. (`run_file` sends nothing else into such a transaction,
+        // [`Self::agent_kept_out`].)
+        // Whose the transaction is: noted as each run starts.
+        self.note_run_for_txn(cx);
         if self.held_commit.is_none()
             && let Some(agent) = self.run_by.clone()
             && let Some((first, last)) = match kind {
@@ -215,7 +218,7 @@ impl QueryTab {
                 jnana_db::AllowKind::is_commit(sql, engine).then(|| (ix, sql.trim().to_string()))
             });
             if let Some((at, sql)) = commit {
-                match self.agent_commit_held(&agent, id, cx) {
+                match self.agent_commit_held(id, cx) {
                     Some(true) => {
                         self.held_commit = Some(HeldCommit { statement: at, sql, rest: last - at, told: false });
                         if at == first {
@@ -304,7 +307,7 @@ impl QueryTab {
             self.set_table_query_sql(sql.clone(), cx);
             self.ran_range.clear(cx);
             let agent = self.take_table_run_agent();
-            let req = RunRequest { agent, ..self.run_request(cx) };
+            let req = RunRequest { agent, needs_txn: self.needs_txn.take(), ..self.run_request(cx) };
             self.launch(sql, 1, kind, None, connection, Some(lease), row_limit, req, window, cx);
             return;
         }
@@ -359,7 +362,9 @@ impl QueryTab {
             cx.notify();
             return;
         }
-        let req = RunRequest { names, ..self.run_request(cx) };
+        // Only an agent's first part carries what it builds on: a later part
+        // may follow the file's own commits (DDL), which are no loss.
+        let req = RunRequest { names, needs_txn: self.needs_txn.take(), ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
     }
 

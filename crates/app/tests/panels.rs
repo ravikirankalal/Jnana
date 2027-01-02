@@ -334,22 +334,62 @@ fn a_panel_the_user_hid_stays_until_the_tab_changes(cx: &mut TestAppContext) {
     assert_eq!(panels(&ui, cx), (SidebarView::Database, true, true));
 }
 
-/// Phase 38: an agent's step never moves Table details off the table the
-/// user chose, nor ends the choice.
+/// Phase 38: an agent's background tab leaves the chosen table; a tab it
+/// brings to the front is another tab, and the panel is about that one.
 #[gpui_kit::test]
-fn an_agents_step_leaves_the_chosen_table(cx: &mut TestAppContext) {
+fn an_agents_background_tab_leaves_the_chosen_table(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.open_table(cx, "public", "orders");
+    ui.press(cx, "secondary-t");
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| {
         let chosen = jnana_ui::intent::Intent::ShowDetails { connection: profile().id, schema: "public".into(), name: "customers".into() };
         ws.update(cx, |ws, cx| ws.handle_intent(&chosen, window, cx));
     });
     agent(&ui, cx);
-    pause(cx);
+    let mine = ui.front(cx);
+    ui.type_text(cx, "select 2");
     open_file(&ui, cx, "details-agent.sql");
+    assert_eq!(ui.front(cx), mine, "typing: the agent's tab stays behind");
     let about = |cx: &mut TestAppContext| (ui.inspected(cx).map(|(_, name)| name), ui.workspace.read_with(cx, |ws, _| ws.details_kept()));
     assert_eq!(about(cx), (Some("customers".to_string()), true));
+    pause(cx);
+    answer(&ui, cx, "read_file", json!({ "file": "details-agent.sql" }));
+    assert_ne!(ui.front(cx), mine);
+    assert_eq!(about(cx), (Some("orders".to_string()), false), "another tab in front");
+}
+
+/// A file changed on disk under the tab's text: whatever would write, run,
+/// edit, move or delete it is refused with the reason; the file and the
+/// tab's text stay as they are, and reading still works.
+#[gpui_kit::test]
+fn an_agent_leaves_a_file_changed_on_disk_to_the_user(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    open_file(&ui, cx, "disk-agent.sql");
+    let tab = ui.front(cx);
+    cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("select 2;", cx)));
+    cx.run_until_parked();
+    let path = tab.read_with(cx, |t, _| t.file_path().expect("a file").to_path_buf());
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    let file = "disk-agent.sql";
+    let calls = [
+        ("save_file", json!({ "file": file, "reason": "Keep it" })),
+        ("run_file", json!({ "file": file, "reason": "Keep it" })),
+        ("edit_file", json!({ "file": file, "reason": "Keep it", "start_line": 1, "text": "select 3;" })),
+        ("rename_file", json!({ "file": file, "reason": "Keep it", "new_name": "other" })),
+        ("move_file", json!({ "file": file, "reason": "Keep it", "folder": "sub" })),
+        ("delete_file", json!({ "file": file, "reason": "Keep it" })),
+    ];
+    for (tool, args) in calls {
+        let out = answer(&ui, cx, tool, args);
+        assert_eq!(out["code"], "unsaved_changes", "{tool}: {out}");
+        assert!(out.to_string().contains("changed on disk") && out.to_string().contains("read_file"), "{tool}: {out}");
+        assert_eq!(std::fs::read_to_string(&path).expect("the file"), "select 2;", "{tool}");
+        assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), text, "{tool}");
+    }
+    let read = answer(&ui, cx, "read_file", json!({ "file": "disk-agent.sql" }));
+    assert!(read.to_string().contains("select 1;") && !read.to_string().contains("select 2;"), "the tab's text: {read}");
 }
 
 #[gpui_kit::test]

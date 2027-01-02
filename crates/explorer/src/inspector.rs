@@ -2,7 +2,8 @@
 //! which one it shows, what has been read of it, and the panel's frame.
 //!
 //! The shell tells it what the tabs stand on ([`Inspector::sync`]); a chosen
-//! table stays until the shell drops the choice. It emits [`Intent`]s for
+//! table is shown until the shell drops the choice (another tab in front, or
+//! a key followed in it). It emits [`Intent`]s for
 //! what only the shell can do. Details load on the connection's metadata side
 //! ([`jnana_db::Connection::table_details_part`]), so they arrive while a
 //! statement runs, and only what the place on show needs is read. What is
@@ -11,7 +12,7 @@
 //! connection's schema is reloaded.
 //!
 //! Children:
-//! - `head`: the head, the line that says why this table, and the foot
+//! - `head`: the head and the foot
 //! - `chooser`: the list of tables under the head
 //! - `columns`: the columns, Frequently used, and the chosen one at the foot
 //! - `keys`: where keys lead, what points here, indexes and checks
@@ -60,13 +61,11 @@ pub struct TableName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetailsContext {
     pub connection: Uuid,
-    /// The table the user chose here; it is shown whatever tab is in front.
+    /// The table the user chose here, shown in place of the followed one.
     pub chosen: Option<TableName>,
     /// The table of the tab in front, else of the last table tab used, else
     /// the tree's selection.
     pub followed: Option<TableName>,
-    /// The table of the tab in front.
-    pub front_table: Option<TableName>,
     /// The tables open in tabs.
     pub open: Vec<TableName>,
 }
@@ -227,7 +226,6 @@ pub struct Inspector {
     stale: bool,
     /// Another table took the panel: its filter and chosen column go.
     moved: bool,
-    front_table: Option<TableName>,
     open_tables: Vec<TableName>,
     /// The tab in front has an editor to insert a column name into.
     can_insert: bool,
@@ -317,7 +315,6 @@ impl Inspector {
             ddl_in_editor: None,
             stale: false,
             moved: false,
-            front_table: None,
             open_tables: Vec::new(),
             can_insert: true,
             columns: columns::Columns::new(find, filter),
@@ -356,7 +353,7 @@ impl Inspector {
     /// one. `None`: no connection is in front.
     pub fn sync(&mut self, context: Option<DetailsContext>, cx: &mut Context<Self>) {
         let Some(context) = context else {
-            (self.connection, self.front_table, self.chosen) = (None, None, false);
+            (self.connection, self.chosen) = (None, false);
             self.open_tables.clear();
             self.blocked = None;
             self.take(None, cx);
@@ -368,13 +365,11 @@ impl Inspector {
         let same = self.connection == Some(id)
             && self.object == object
             && self.chosen == chosen
-            && self.front_table == context.front_table
             && self.open_tables == context.open;
         if same {
             return;
         }
         (self.connection, self.chosen) = (Some(id), chosen);
-        self.front_table = context.front_table;
         self.open_tables = context.open;
         self.take(object, cx);
         self.relist_choices(cx);
@@ -406,7 +401,7 @@ impl Inspector {
         self.object.as_ref()
     }
 
-    /// Whether what is shown was chosen here and stays.
+    /// Whether what is shown was chosen here, not followed from the tabs.
     pub fn kept(&self) -> bool {
         self.chosen
     }
@@ -679,11 +674,11 @@ impl Inspector {
             });
         };
         if self.gone(cx) {
-            let follow = cx.listener(move |_, _, _, cx| cx.emit(Intent::FollowTabs { connection: id }));
+            let choose = cx.listener(|this, _, window, cx| this.open_chooser(window, cx));
             return Some(
                 EmptyState::new("inspector-gone", AppIcon::Table, format!("{name} is no longer there"))
                     .description("It was dropped or renamed.")
-                    .action("inspector-gone-follow", "Follow tabs", follow)
+                    .action("inspector-gone-choose", "Choose a table", choose)
                     .into_any_element(),
             );
         }
@@ -778,7 +773,6 @@ impl Render for Inspector {
             (None, _) => None,
         };
         let head = self.render_head(cx);
-        let why = self.render_why(cx);
         let tabs = (self.object.is_some() && !self.gone(cx)).then(|| self.render_places(cx));
         let has_content = content.is_some();
         // The tabs (the filter's field is in their row) over what is on show.
@@ -805,7 +799,6 @@ impl Render for Inspector {
                 false => cx.propagate(),
             }))
             .child(head)
-            .children(why)
             .child(body)
             .children(foot);
         // Found by tests as `inspector`, in every state it is drawn in.

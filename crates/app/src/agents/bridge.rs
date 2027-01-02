@@ -25,10 +25,19 @@ pub fn not_running() -> AgentError {
     err(Code::JnanaGone, "Jnana isn't running, or agents are off.").hint("Open Jnana and turn on Preferences › Agents › Let agents connect.")
 }
 const INSTRUCTIONS: &str = "Jnana is a SQL client for PostgreSQL, MySQL, MariaDB and Oracle. \
+One task = one codemode call: put all its queries in one async function, read one result's rows and decide the next query from them, loop over ids or tables, handle an error with try/catch and go on. Call again only when you must think about what came back or ask the user.\n\
 First call register { name }: one word ending in Bot (letters and digits, up to 20), e.g. RaviBot; other tools answer needs_name until you do, and the user sees you by that name. \
 Ask the user your questions in your own chat, not in Jnana.\n\
 You work through codemode: an async arrow function in plain JavaScript; every tool named here is jnana.<name> (jnana.run, jnana.open_table…), and a call that did nothing throws JnanaError (code, message, hint). \
-codemode.search(words) and codemode.describe(\"jnana.run\") give functions and their types. Return only what you need.\n\
+codemode.search(words) and codemode.describe(\"jnana.run\") give functions and their types; codemode.describe(\"code\") has examples. Return only what you need.\n\
+Each block of a run has typed `rows` (objects by column) besides its text:\n\
+async () => {\n\
+  const found = await jnana.run({ connection: \"Shop\", sql: \"select id from orders where status = 'stuck';\", reason: \"Find stuck orders\" });\n\
+  const ids = found.blocks[0].rows.map(r => r.id);\n\
+  if (ids.length === 0) return \"no stuck orders\";\n\
+  const lines = await jnana.run({ sql: `select order_id, count(*) as line_count from order_lines where order_id in (${ids.join(\",\")}) group by order_id;`, reason: \"Count their lines\" });\n\
+  return { stuck: ids.length, lines: lines.blocks[0].rows };\n\
+}\n\
 Pick the tab that fits; the user watches it. \
 Table tab (open_table): one table's data, to look at and edit. \
 Query tab (open_file): queries kept in a file, to explore, change data or write a migration, saved and run again. \
@@ -41,8 +50,9 @@ PL/SQL blocks, DO blocks and procedure calls are writes too. \
 There is no autocommit: every write waits for COMMIT, in your own transaction, until you send COMMIT or ROLLBACK (table tab: table_commit, table_rollback). You never ask to commit: the Allow covers it (DDL on MySQL and Oracle saves at once). \
 Only when you want the user to run a statement themselves, use ask_to_run.\n\
 Always give reason: the user reads it. Name your queries (name): short, sentence case; Jnana writes it above the query, and names those you leave out (named_by: jnana).\n\
-While the user is deciding (a card, a dialog, Preferences) your calls are held; past wait_ms they answer needs_user and nothing ran. not_connected or reconnecting: nothing was sent. stop is never held. Read connection_state and transaction on each answer.\n\
-More on demand: codemode.describe(\"writes\"), (\"waiting\"), (\"files\"), (\"sessions\").";
+While the user is deciding (a card, a dialog, Preferences) your calls are held; in code a step waits as long as the user takes (codemode answers paused), else past wait_ms they answer needs_user and nothing ran. not_connected or reconnecting: nothing was sent. stop is never held.\n\
+Every answer carries `now` (your connections, open transactions and whose, what waits for the user) and `since_last_call` (what the user, you or Jnana did meanwhile, with `by`): read them; don't ask again with list_tabs.\n\
+More on demand: codemode.describe(\"writes\"), (\"waiting\"), (\"files\"), (\"sessions\"), (\"code\").";
 
 /// The connection to Jnana, opened at the first call.
 struct Link {
@@ -360,7 +370,8 @@ mod tests {
     fn the_instructions_fit_and_name_guides_that_exist() {
         assert!(INSTRUCTIONS.chars().count() < 4000, "{}", INSTRUCTIONS.chars().count());
         let guides = super::super::guides::all();
-        for name in ["table tab", "query tab", "terminal tab", "writes", "waiting", "files", "sessions"] {
+        assert!(INSTRUCTIONS.find("One task = one codemode call").is_some_and(|at| at < 100), "the rule comes first");
+        for name in ["table tab", "query tab", "terminal tab", "writes", "waiting", "files", "sessions", "code"] {
             assert!(INSTRUCTIONS.contains(&format!("(\"{name}\")")), "{name} is named");
             assert!(guides.iter().any(|g| g.name == name), "{name} is written");
         }
@@ -368,6 +379,82 @@ mod tests {
         for kept in ["wait_transaction", "connection_busy", "names_extra", "resume { session }", "VACUUM", "user_deciding", "app_state"] {
             assert!(said.contains(kept), "{kept} is in a guide");
         }
+    }
+
+    /// Answers each `run` with one block of typed rows, as the app's does,
+    /// and keeps the SQL sent.
+    #[derive(Default)]
+    struct Rows {
+        sent: std::sync::Mutex<Vec<String>>,
+        /// Columns in capitals, as Oracle names them.
+        upper: bool,
+        /// The check's count doesn't come back.
+        no_count: bool,
+    }
+
+    impl jnana_codemode::Host for Rows {
+        fn call(&self, _: u32, tool: &str, args: Value) -> futures::future::LocalBoxFuture<'_, Result<Value, jnana_codemode::HostError>> {
+            use futures::FutureExt as _;
+            if tool == "run" {
+                self.sent.lock().unwrap().push(args["sql"].as_str().unwrap_or_default().to_string());
+            }
+            let named = |n: &str| if self.upper { n.to_uppercase() } else { n.to_string() };
+            let columns = [jnana_db::Column::new(named("id"), "int4"), jnana_db::Column::new(named("customer_id"), "int4"), jnana_db::Column::new(named("no_date"), "int8")];
+            let row: Vec<Option<Box<str>>> = vec![Some("7".into()), Some("9".into()), (!self.no_count).then(|| "0".into())];
+            let mut block = json!({ "block": 1, "status": "ok", "rows_changed": 1 });
+            super::super::tools::add_rows(&mut block, &columns, std::iter::once(row.as_slice()), 1, false, super::super::tools::MAX_BYTES);
+            let answer = json!({ "blocks": [block], "statements": [], "handle": "t1", "objects": [{ "schema": "public", "name": "invoices", "columns": [{ "name": "id", "type": "int4" }] }] });
+            async move { Ok(answer) }.boxed_local()
+        }
+    }
+
+    fn ran(code: &str) -> (Value, Vec<String>) {
+        ran_on(code, Rows::default())
+    }
+
+    fn ran_on(code: &str, host: Rows) -> (Value, Vec<String>) {
+        let tools = ["run", "search_objects", "describe", "open_terminal"].map(|n| jnana_codemode::ToolSpec::new(n, "A tool.", json!({ "type": "object" })));
+        let engine = jnana_codemode::Engine::new(jnana_codemode::Api::new(tools.into()), jnana_codemode::Limits::default());
+        let finished = engine.run_blocking(code, &host, &jnana_codemode::Interrupt::new());
+        let jnana_codemode::RunOutcome::Completed { result, .. } = finished.outcome else { panic!("{code}\n{:?}", finished.outcome) };
+        (result, host.sent.into_inner().unwrap())
+    }
+
+    /// The instructions' example runs as written: its second query takes the
+    /// ids the first one's rows gave.
+    #[test]
+    fn the_instructions_example_runs_and_chooses_its_second_query_from_the_first() {
+        let from = INSTRUCTIONS.find("async () => {").expect("an example");
+        let to = from + INSTRUCTIONS[from..].find("\n}\n").expect("its end") + 2;
+        let (result, sent) = ran(&INSTRUCTIONS[from..to]);
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("order_id in (7)"), "{}", sent[1]);
+        assert_eq!(result["stuck"], 1);
+    }
+
+    #[test]
+    fn the_examples_of_the_code_guide_run() {
+        let guide = super::super::guides::all().into_iter().find(|g| g.name == "code").expect("the code guide");
+        let examples: Vec<&str> = guide.text.split("```js\n").skip(1).filter_map(|p| p.split_once("\n```").map(|(code, _)| code)).collect();
+        assert_eq!(examples.len(), 4);
+        for example in examples {
+            ran(example);
+        }
+    }
+
+    /// Oracle's capitals don't break the examples, and the check never says
+    /// all is fine without its count.
+    #[test]
+    fn the_examples_hold_with_oracle_names_and_a_missing_count() {
+        let guide = super::super::guides::all().into_iter().find(|g| g.name == "code").expect("the code guide");
+        let examples: Vec<&str> = guide.text.split("```js\n").skip(1).filter_map(|p| p.split_once("\n```").map(|(code, _)| code)).collect();
+        let upper = || Rows { upper: true, ..Rows::default() };
+        let (_, sent) = ran_on(examples[1], upper());
+        assert!(sent[1].contains("in (9)"), "{}", sent[1]);
+        let (result, _) = ran_on(examples[2], upper());
+        assert_eq!(result, "every table is fine");
+        let (result, _) = ran_on(examples[2], Rows { no_count: true, ..upper() });
+        assert_eq!(result[0]["error"], "the count didn't come back", "{result}");
     }
 
     #[test]

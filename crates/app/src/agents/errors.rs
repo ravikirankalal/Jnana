@@ -66,11 +66,14 @@ pub enum Code {
     NeedsName,
     /// The name asked for is another live or held session's (17g).
     NameTaken,
+    /// The agent's uncommitted writes were rolled back behind it; its next
+    /// write or COMMIT is not sent, once.
+    TransactionLost,
 }
 
 impl Code {
     /// Every code, in the order the plan lists them.
-    pub const ALL: [Code; 25] = [
+    pub const ALL: [Code; 26] = [
         Code::NoAccess,
         Code::ReadOnly,
         Code::NeedsUser,
@@ -96,6 +99,7 @@ impl Code {
         Code::UserPromptOpen,
         Code::NeedsName,
         Code::NameTaken,
+        Code::TransactionLost,
     ];
 
     /// The word an agent reads (snake_case).
@@ -126,6 +130,7 @@ impl Code {
             Code::UserPromptOpen => "user_prompt_open",
             Code::NeedsName => "needs_name",
             Code::NameTaken => "name_taken",
+            Code::TransactionLost => "transaction_lost",
         }
     }
 
@@ -341,6 +346,7 @@ mod tests {
                 "user_prompt_open",
                 "needs_name",
                 "name_taken",
+                "transaction_lost",
             ]
         );
         for code in Code::ALL {

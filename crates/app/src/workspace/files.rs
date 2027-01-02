@@ -23,7 +23,7 @@ use gpui_kit::{
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems, transparent_black,
 };
 use jnana_connections::ConnectionRegistry;
-use jnana_query::QueryTab;
+use jnana_query::{NotWritten, QueryTab};
 use jnana_ui::system::{ActionCard, Answers, DialogWords, Question as _};
 use uuid::Uuid;
 
@@ -230,6 +230,18 @@ impl Workspace {
     /// where. ⌘⇧S (`as_new`) always asks where.
     pub(super) fn save_front(&mut self, as_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab().cloned() else { return };
+        // A file changed on disk: ⌘S is Keep mine only with that question on
+        // screen. Out of sight, the tab comes forward with it instead.
+        if !as_new && tab.read(cx).changed_on_disk() {
+            if !tab.read(cx).file_bar_in_sight() {
+                self.conns.show_query(&tab);
+                tab.update(cx, |t, cx| t.bring_file_bar_into_sight(cx));
+                self.focus_front(window, cx);
+                let name = tab.read(cx).file_path().map(file_name).unwrap_or_default();
+                self.show_note(&super::changed_not_saved(&[name]), window, cx);
+                return;
+            }
+        }
         if !as_new && !scripts::needs_close_prompt(&tab, cx) {
             if let Err(e) = scripts::save_now(&tab, cx) {
                 self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), e.to_string()), window, cx);
@@ -292,6 +304,13 @@ impl Workspace {
                             // Other tabs showing the same file follow it.
                             if let Some((from, to)) = moved {
                                 let tabs = this.all_query_tabs();
+                                // The user's rename, for the tab named and
+                                // any other showing the file.
+                                let mut renamed: Vec<_> = tabs.iter().filter(|t| t.read(cx).file_path() == Some(from.as_path())).map(|t| t.entity_id()).collect();
+                                renamed.push(tab.entity_id());
+                                for id in renamed {
+                                    super::record_users(jnana_connections::acts::Did::Renamed, id, cx);
+                                }
                                 scripts::follow_rename(&tabs, &from, &to, cx);
                             }
                             this.sync_scripts(cx);
@@ -541,14 +560,14 @@ impl Workspace {
     pub(super) fn ask_over_failed_save(
         &mut self,
         tab: &Entity<QueryTab>,
-        reason: &str,
+        reason: &NotWritten,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let name = tab.read(cx).title();
         let title: SharedString = format!("Close {name}?").into();
-        let what = format!("{name} couldn\u{2019}t be saved: {reason}");
+        let what = reason.words(&name);
         let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>>>> =
             Rc::new(RefCell::new(Some(Box::new(then))));
         let this = cx.entity().downgrade();
@@ -690,17 +709,31 @@ impl Workspace {
 fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
     let mut status = SaveStatus::default();
     for tab in tabs {
+        // Never written over unasked: the message leads to the tab, where
+        // Reload and Keep mine are.
+        if tab.read(cx).changed_on_disk() {
+            let name = tab.read(cx).file_path().map(file_name).unwrap_or_default();
+            status.failed += 1;
+            status.changed.push(name);
+            status.failed_tab.get_or_insert(tab.entity_id());
+            continue;
+        }
         match scripts::save_now(tab, cx) {
             Ok(true) => status.saved += 1,
             Ok(false) => {}
             Err(e) => {
                 status.failed += 1;
-                if status.failed_tab.is_none() {
-                    status.failed_tab = Some(tab.entity_id());
+                status.failed_tab.get_or_insert(tab.entity_id());
+                if status.error.is_empty() {
                     status.error = e.to_string();
                 }
             }
         }
+    }
+    // The tooltip names every file left alone.
+    if !status.changed.is_empty() {
+        let left = format!("{} changed on disk: not saved", status.changed.join(", "));
+        status.error = if status.error.is_empty() { left } else { format!("{}; {left}", status.error) };
     }
     status
 }
@@ -717,7 +750,7 @@ fn file_name(path: &Path) -> String {
 /// the one the tab holds, pinned by that transaction (the pool closes it
 /// when the tab lets it go); else one whose pending writes are the tab's
 /// own, as the transaction book recorded them.
-fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
+pub(super) fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     leaving_ends_transaction(tab, cx).or_else(|| {
         let id = tab.read(cx).connection(cx)?;
         let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
@@ -728,6 +761,7 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
             .find(|key| {
                 // Its writes, Confirm commits on or off (uncommitted()).
                 !jnana_query::txn::is_let_go(*key, cx)
+                    && !jnana_query::txn::has_ended(*key, cx)
                     && (jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id()))
                         || super::connection::uncommitted_tab(*key, cx) == Some(tab.entity_id()))
             })
@@ -739,7 +773,9 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
 pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     let key = tab.read(cx).session_key(cx)?;
     let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-    let open = (jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some()) && !jnana_query::txn::is_let_go(key, cx);
+    let open = (jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some())
+        && !jnana_query::txn::is_let_go(key, cx)
+        && !jnana_query::txn::has_ended(key, cx);
     open.then_some(key)
 }
 

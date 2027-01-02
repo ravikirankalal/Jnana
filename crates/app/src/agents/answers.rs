@@ -10,7 +10,11 @@
 use serde_json::{Map, Value, json};
 
 /// Fields any answer may carry about its tab and how it got here.
-const EVERY: [&str; 14] = [
+const EVERY: [&str; 18] = [
+    "terminator_added",
+    "now",
+    "since_last_call",
+    "earlier_not_listed",
     "opened_terminal",
     "reopened",
     "connection_state",
@@ -52,6 +56,96 @@ fn list(items: Value) -> Value {
 
 fn words(values: &[&str]) -> Value {
     json!({ "type": "string", "enum": values })
+}
+
+/// `what` said of a field.
+fn said(mut schema: Value, what: &str) -> Value {
+    schema["description"] = json!(what);
+    schema
+}
+
+/// A result's rows typed (`tools::rows_json`), on a block and on a
+/// `run_file` statement.
+fn typed_rows() -> [(&'static str, Value); 7] {
+    let cell = json!({ "type": ["string", "number", "integer", "boolean", "null"] });
+    [
+        ("columns", said(list(json!({ "type": "string" })), "The keys of each row; a repeated name has _2.")),
+        ("types", list(json!({ "type": "string" }))),
+        ("rows", said(list(json!({ "type": "object", "additionalProperties": cell })), "By column. A number or boolean only where every value of the column is exact as one (decimals, big integers, dates are strings).")),
+        ("row_count", json!({ "type": ["integer", "null"] })),
+        ("rows_truncated", json!({ "type": "boolean" })),
+        ("rows_note", said(json!({ "type": "string" }), "How to get the rows that aren't here.")),
+        ("values_not_shown", json!({ "type": "string" })),
+    ]
+}
+
+/// A terminal block (`tools::block_json`).
+fn block() -> Value {
+    let string = json!({ "type": "string" });
+    let text = json!({ "type": ["string", "null"] });
+    let int = json!({ "type": "integer" });
+    let maybe_int = json!({ "type": ["integer", "null"] });
+    let boolean = json!({ "type": "boolean" });
+    let error = object(
+        &[("code", said(string.clone(), "db_error, refused, cancelled, declined or incomplete.")), ("message", text.clone())],
+        &[
+            ("sqlstate", string.clone()),
+            ("db_code", string.clone()),
+            ("detail", string.clone()),
+            ("db_hint", string.clone()),
+            ("hint", string.clone()),
+            ("position", object(&[("line", int.clone()), ("column", int.clone())], &[])),
+            ("cancelled_by", string.clone()),
+        ],
+    );
+    let mut error_or_none = error;
+    error_or_none["type"] = json!(["object", "null"]);
+    let mut optional = vec![
+        ("name", text.clone()),
+        ("named_by", text.clone()),
+        ("by", string.clone()),
+        ("reason", text.clone()),
+        ("step", maybe_int.clone()),
+        ("truncated", boolean.clone()),
+        ("lines", int.clone()),
+        ("output_note", text.clone()),
+        ("error", error_or_none),
+        ("statements", list(string.clone())),
+        ("elapsed_ms", int.clone()),
+        ("server_ms", maybe_int.clone()),
+        ("rows_changed", said(maybe_int, "Rows a write changed, whether or not committed.")),
+        ("next", string.clone()),
+    ];
+    optional.extend(typed_rows());
+    object(
+        &[("block", int), ("input", string.clone()), ("status", said(string.clone(), "ok, error, refused, cancelled, running, declined or incomplete.")), ("output", said(string, "The terminal's text, long values cut; read `rows` for values."))],
+        &optional,
+    )
+}
+
+/// One statement of a `run_file` answer.
+fn file_statement() -> Value {
+    let string = json!({ "type": "string" });
+    let text = json!({ "type": ["string", "null"] });
+    let maybe_int = json!({ "type": ["integer", "null"] });
+    let error = object(
+        &[],
+        &[("code", string.clone()), ("message", string.clone()), ("position", json!({ "type": "object", "additionalProperties": { "type": ["integer", "boolean", "string", "null"] } }))],
+    );
+    let mut optional = vec![
+        ("statement", maybe_int.clone()),
+        ("name", text.clone()),
+        ("rows_changed", maybe_int.clone()),
+        ("message", text),
+        ("elapsed_ms", json!({ "type": "integer" })),
+        ("error", error),
+    ];
+    // A CALL's later result sets, each typed as the first is.
+    let mut result = object(&[], &[("more_results", list(object(&[], &typed_rows())))]);
+    result["type"] = json!(["object", "null"]);
+    optional.push(("result", result));
+    optional.extend(typed_rows());
+    object(&[("sql", string.clone()), ("status", said(string, "done, failed, running, queued, waiting_for_connection, cancelled or unknown."))], &optional)
 }
 
 /// The declared answer of `tool`, when it has one.
@@ -103,7 +197,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     );
     let transaction = exact(
         &[("open", boolean.clone())],
-        &[("status", words(&["open"])), ("changes", any.clone()), ("waits_for_user", boolean.clone()), ("next", words(&["table_commit", "wait_transaction"])), ("rollback_in_s", int.clone()), ("since", string.clone())],
+        &[("status", words(&["open"])), ("changes", any.clone()), ("waits_for_user", boolean.clone()), ("next", words(&["table_commit", "wait_transaction"])), ("rollback_in_s", int.clone()), ("since", string.clone()), ("note", string.clone())],
     );
     // A row's update holds `before` and `after`, a delete `before`, an insert
     // `after` and its "new3"; its key and row are null when not known.
@@ -167,8 +261,17 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         "table_mark" => exact(&[step, ("marked", int.clone())], &[("tab_state", tab_state.clone()), ("transaction", transaction.clone())]),
         // Not connected answers as any call does, so only the status is
         // always there.
+        // Catalog reads: always the connection they were of, and the step
+        // the user sees them as.
+        "describe" => object(
+            &[("connection", string.clone()), ("step", int.clone())],
+            &[("schema", string.clone()), ("name", string.clone()), ("kind", string.clone()), ("row_estimate", any.clone()), ("size_bytes", any.clone()), ("columns", any.clone()), ("indexes", any.clone()), ("constraints", any.clone()), ("objects", list(any.clone()))],
+        ),
+        "search_objects" => object(&[("connection", string.clone()), ("step", int.clone()), ("found", int.clone()), ("objects", list(any.clone())), ("truncated", boolean.clone())], &[]),
+        "search_columns" => object(&[("connection", string.clone()), ("step", int.clone()), ("found", int.clone()), ("schema", string.clone()), ("columns", list(any.clone())), ("partial", boolean.clone())], &[]),
+        "relations" => object(&[("connection", string.clone()), ("step", int.clone()), ("object", string.clone()), ("depth", int.clone()), ("references", list(any.clone())), ("referenced_by", list(any.clone()))], &[]),
         "table_edit" => object(
-            &[("status", words(&["ran", "declined", "no_answer", "failed", "not_run", "not_connected", "reconnecting", "pending"]))],
+            &[("status", words(&["ran", "declined", "cancelled", "no_answer", "failed", "not_run", "not_connected", "reconnecting", "pending"]))],
             // With async: true, first the request's id.
             &[step, message, ("request", string.clone()), ("hint", string.clone()), ("by", words(&["always_allow"])), ("transaction", transaction.clone()), ("tab_state", tab_state.clone()), ("changes", changed), ("failed", any.clone()), ("rolled_back", boolean.clone()), ("undone", pending), ("undid", strings.clone()), ("not_run", list(any.clone()))],
         ),
@@ -184,18 +287,24 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         "read_file" => object(&[("text", string.clone()), ("version", any.clone())], &[("path", text.clone()), ("queries", list(any.clone())), ("yours", boolean.clone()), ("changed_since", any.clone()), ("user_typing", boolean.clone()), ("unsaved", boolean.clone())]),
         "edit_file" => object(&[step, ("version", any.clone())], &[("written", string.clone()), ("removed", any.clone()), ("added", int.clone()), ("names", any.clone()), ("naming", any.clone())]),
         "save_file" => object(&[], &[step, status, message, ("path", text.clone()), ("note", string.clone())]),
-        "run_file" => object(&[], &[status, step, message, ("statements", list(any.clone())), ("not_run", list(any.clone())), ("failed", int.clone()), ("error", any.clone()), ("names", list(any.clone()))]),
+        "run_file" => object(&[], &[status, step, message, ("statements", list(file_statement())), ("not_run", list(any.clone())), ("failed", int.clone()), ("error", any.clone()), ("names", list(text.clone()))]),
         "release_file" => object(&[], &[step, status, message]),
         "delete_file" => object(&[status], &[step, ("path", text.clone()), ("error", any.clone())]),
         "move_file" | "rename_file" => object(&[step, status, ("from", string.clone()), ("to", string.clone())], &[("path", text.clone()), ("handle", text.clone()), ("file", int.clone()), ("created_folder", boolean.clone())]),
         "list_connections" => object(&[("connections", list(any.clone()))], &[]),
         "list_tabs" => object(&[("terminals", list(any.clone())), ("files", list(any.clone()))], &[("session", any.clone())]),
         "recent_runs" => object(&[("runs", list(any.clone()))], &[("note", string.clone())]),
-        "open_terminal" => object(&[], &[status, message, step, ("handle", text.clone()), ("terminal", any.clone()), ("connected", boolean.clone()), ("blocks", list(any.clone())), ("waited_ms", int.clone())]),
-        "read_terminal" => object(&[("terminal", any.clone()), ("blocks", list(any.clone()))], &[("connected", boolean.clone()), ("running", boolean.clone()), ("prompt", string.clone()), ("handle", text.clone())]),
-        "run" => object(
+        "open_terminal" => object(&[], &[status, message, step, ("handle", text.clone()), ("terminal", any.clone()), ("connected", boolean.clone()), ("blocks", list(block())), ("waited_ms", int.clone())]),
+        "read_terminal" => object(&[("terminal", any.clone()), ("blocks", list(block()))], &[("connected", boolean.clone()), ("running", boolean.clone()), ("prompt", string.clone()), ("handle", text.clone())]),
+        // A file written, not rows: they are in the file.
+        "export" => object(
             &[],
-            &[status, message, step, ("blocks", list(any.clone())), ("failed", int.clone()), ("timed_out", boolean.clone()), ("names", list(any.clone())), ("next", string.clone()), ("request", string.clone()), ("not_run", list(any.clone()))],
+            &[status, step, message, ("running", boolean.clone()), ("path", text.clone()), ("written", boolean.clone()), ("exported_rows", maybe_int.clone()), ("bytes", maybe_int.clone()), ("block", maybe_int.clone()), ("error", json!({ "type": "object" })), ("warning", string.clone()), ("file_transaction", any.clone())],
+        ),
+        // explain answers as run does: its plan is a block.
+        "run" | "explain" => object(
+            &[],
+            &[status, message, step, ("blocks", list(block())), ("failed", int.clone()), ("timed_out", boolean.clone()), ("names", list(text.clone())), ("next", string.clone()), ("request", string.clone()), ("not_run", list(any.clone()))],
         ),
         "ask_to_run" => object(&[], &[status, step, message, ("sql", string.clone()), ("edited", boolean.clone()), ("block", any.clone()), ("request", string.clone()), ("not_run", list(any.clone()))]),
         "stop" => object(&[], &[("stopped", boolean.clone()), ("block", any.clone()), ("status", any.clone()), ("rows_changed", maybe_int.clone()), ("elapsed_ms", maybe_int.clone()), ("server_ms", maybe_int), message, ("next", string.clone()), ("cancelled_requests", strings), ("withdrawn_from_prompt", boolean)]),

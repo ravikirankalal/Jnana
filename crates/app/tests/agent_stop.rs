@@ -183,6 +183,21 @@ fn person_runs_then_agent_force_closes(ui: &Ui, cx: &mut TestAppContext, tab: &E
     answer
 }
 
+/// Cancelling the person's statement would abort their transaction on
+/// PostgreSQL: an agent's `stop` leaves it running.
+#[gpui_kit::test]
+fn an_agents_stop_leaves_the_persons_statement_running(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select 1;", window, cx)));
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    let stop = call(&ui, cx, "stop", json!({}));
+    let stop = answer(&ui, cx, stop);
+    assert_eq!(stop["stopped"], json!(false), "{stop}");
+    assert_eq!(stop["message"], json!("The statement running there is the user's: not stopped."), "{stop}");
+    assert!(tab.read_with(cx, |t, _| t.is_running() && t.persons_run_under_way()), "and it runs on");
+}
+
 #[gpui_kit::test]
 fn an_agent_cannot_force_close_over_the_persons_running_statement(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -304,6 +319,366 @@ fn always_allow_on_the_card_is_kept_for_the_program(cx: &mut TestAppContext) {
     pump(&ui, cx, |cx| allowed(AGENT, cx));
     assert!(!allowed("RaviBot", cx), "not under the name it chose for itself");
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// Starts `code` and answers paused once `wait_ms` passed, with the run.
+fn paused_code(ui: &Ui, cx: &mut TestAppContext, code: &str) -> Value {
+    let task = call(ui, cx, "codemode", json!({ "code": code, "reason": "Freeze the account", "wait_ms": 300 }));
+    let paused = answer(ui, cx, task);
+    assert_eq!(paused["status"], "paused", "{paused}");
+    paused
+}
+
+fn stop_run(ui: &Ui, cx: &mut TestAppContext, run: &Value) {
+    let stop = call(ui, cx, "stop", json!({ "run": run }));
+    answer(ui, cx, stop);
+}
+
+/// Lets the waits see what happened, well past any poll.
+fn settle(ui: &Ui, cx: &mut TestAppContext) {
+    for _ in 0..40 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        ui.look(cx, |_, _| ());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A write held while the user decides never goes out for a run stopped
+/// meanwhile, and no card follows once they are done.
+#[gpui_kit::test]
+fn a_call_held_when_its_run_stops_is_never_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    ui.press(cx, if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," });
+    let code = format!("async () => await jnana.run({{ sql: \"{WRITE}\", reason: \"Freeze\", preview_ms: 0 }})");
+    let paused = paused_code(&ui, cx, &code);
+    stop_run(&ui, cx, &paused["run"]);
+    ui.press(cx, "escape");
+    settle(&ui, cx);
+    assert!(!tab.read_with(cx, |t, _| t.awaits_approval()), "no card for a run that stopped");
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+}
+
+/// A statement handed to the user leaves their prompt when the run stops.
+#[gpui_kit::test]
+fn a_handed_over_statement_leaves_with_its_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    let code = "async () => await jnana.ask_to_run({ sql: \"select 1;\", name: \"Look\", reason: \"Look\" })";
+    let paused = paused_code(&ui, cx, code);
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.ask().is_some()));
+    stop_run(&ui, cx, &paused["run"]);
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.ask().is_none()));
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+}
+
+/// Code that returns with a write still asked for takes its card with it.
+#[gpui_kit::test]
+fn a_card_left_by_code_that_returned_closes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = setup(&ui, cx);
+    let code = format!("async () => {{ await jnana.run({{ sql: \"{WRITE}\", reason: \"Freeze\", preview_ms: 0, async: true }}); return 1; }}");
+    let task = call(&ui, cx, "codemode", json!({ "code": code, "reason": "Freeze" }));
+    let done = answer(&ui, cx, task);
+    assert_eq!(done["result"], 1, "{done}");
+    settle(&ui, cx);
+    assert!(!tab.read_with(cx, |t, _| t.awaits_approval()), "its run is over");
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+}
+
+/// The agent's terminal with a session whose events the test pushes, runs
+/// that finish, and writes always allowed.
+fn always_allowed(ui: &Ui, cx: &mut TestAppContext) -> (Entity<TerminalTab>, Sent) {
+    let (tab, sent) = setup(ui, cx);
+    // As the service does: what ends a transaction is followed, before any
+    // event is pushed.
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::follow_registry_for_test(window, workspace, cx));
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.force_session_key_for_test(jnana_connections::SessionKey::first(profile().id));
+            t.simulate(Rc::new(move |sql: &str| {
+                seen.borrow_mut().push(sql.to_string());
+                Some(Gated::Ran(StatementResult {
+                    sql: sql.to_string(),
+                    outcome: Outcome::Affected(1),
+                    elapsed: Duration::from_millis(3),
+                    error_kind: None,
+                    note: None,
+                    kind: StatementKind::Write,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }));
+        })
+    });
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    (tab, sent)
+}
+
+fn published(rev: u64, txn: Option<jnana_db::TxnId>) -> jnana_db::SessionEvent {
+    holding(rev, txn, jnana_db::Writes::for_test(vec![WRITE.into()]))
+}
+
+fn holding(rev: u64, txn: Option<jnana_db::TxnId>, writes: jnana_db::Writes) -> jnana_db::SessionEvent {
+    let now = std::time::Instant::now();
+    let txn = txn.map(|id| jnana_db::TxnInfo {
+        id,
+        epoch: jnana_db::Epoch::FIRST,
+        opened_by: jnana_db::TxnOrigin::Confirming,
+        opened_at: now,
+        last_activity: now,
+        deadline: None,
+        writes,
+        rows_changed: 1,
+    });
+    let snapshot = jnana_db::SessionSnapshot { rev, link: jnana_db::Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+    jnana_db::SessionEvent::State(snapshot)
+}
+
+fn push(cx: &mut TestAppContext, events: Vec<jnana_db::SessionEvent>) {
+    let id = profile().id;
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+}
+
+/// Runs `sql` for the agent and, as the server does before it answers, has
+/// the session publish transaction 9 holding `writes`.
+fn ran_opening(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent, sql: &str, writes: jnana_db::Writes) {
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.hold_answer_for_stop_for_test()));
+    let task = call(ui, cx, "run", json!({ "sql": sql, "reason": "Freeze", "preview_ms": 0 }));
+    pump(ui, cx, |_| !sent.borrow().is_empty());
+    let txn = jnana_db::TxnId::for_test(9);
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), holding(1, Some(txn), writes)]);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.release_answer_for_test()));
+    answer(ui, cx, task);
+}
+
+/// The agent's write, and the transaction it left open.
+fn wrote(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>, sent: &Sent) {
+    ran_opening(ui, cx, tab, sent, WRITE, jnana_db::Writes::for_test(vec![WRITE.into()]));
+}
+
+fn write_again(ui: &Ui, cx: &mut TestAppContext) -> Value {
+    let task = call(ui, cx, "run", json!({ "sql": WRITE, "reason": "Go on", "preview_ms": 0 }));
+    answer(ui, cx, task)
+}
+
+fn forget_always(cx: &mut TestAppContext) {
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// The idle limit rolls it back.
+fn idle_rollback(cx: &mut TestAppContext) {
+    let txn = jnana_db::TxnId::for_test(9);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 1, rows_changed: 1 };
+    push(cx, vec![ended, published(2, None)]);
+}
+
+fn refused_for_the_loss(out: &Value) {
+    assert_eq!((out["code"].as_str(), out["status"].as_str()), (Some("transaction_lost"), Some("not_run")), "{out}");
+    let message = out["message"].as_str().unwrap_or_default();
+    assert!(message.contains("your earlier changes (1) were rolled back at") && message.contains("nothing of them is saved"), "{out}");
+}
+
+/// A rollback behind the agent during a read: its COMMIT is not sent, once,
+/// and then things go on as usual.
+#[gpui_kit::test]
+fn a_commit_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    wrote(&ui, cx, &tab, &sent);
+    let read = call(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Look", "preview_ms": 0 }));
+    let read = answer(&ui, cx, read);
+    assert_eq!(sent.borrow().len(), 2, "{read}");
+    idle_rollback(cx);
+    let commit = call(&ui, cx, "run", json!({ "sql": "commit;", "reason": "Save", "preview_ms": 0 }));
+    let commit = answer(&ui, cx, commit);
+    refused_for_the_loss(&commit);
+    assert_eq!(sent.borrow().len(), 2, "{:?}", sent.borrow());
+    let again = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Start again", "preview_ms": 0 }));
+    let again = answer(&ui, cx, again);
+    assert_eq!(sent.borrow().len(), 3, "told once: {again}");
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// A reading call goes through after the rollback; the next write still
+/// isn't sent.
+#[gpui_kit::test]
+fn a_read_goes_through_and_the_next_write_does_not(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    wrote(&ui, cx, &tab, &sent);
+    idle_rollback(cx);
+    let read = call(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Look", "preview_ms": 0 }));
+    let read = answer(&ui, cx, read);
+    assert_eq!(sent.borrow().len(), 2, "{read}");
+    let write = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Go on", "preview_ms": 0 }));
+    let write = answer(&ui, cx, write);
+    refused_for_the_loss(&write);
+    assert_eq!(sent.borrow().len(), 2, "{:?}", sent.borrow());
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// Held while the user decides, allowed by Always allow with no card: the
+/// rollback that came meanwhile keeps it back.
+#[gpui_kit::test]
+fn a_held_write_is_not_sent_over_a_rollback(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    wrote(&ui, cx, &tab, &sent);
+    ui.press(cx, if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," });
+    let held = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Go on", "preview_ms": 0 }));
+    settle(&ui, cx);
+    idle_rollback(cx);
+    ui.press(cx, "escape");
+    let out = answer(&ui, cx, held);
+    refused_for_the_loss(&out);
+    assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// Once the agent's transaction committed, one the user opens and rolls back
+/// there is theirs.
+#[gpui_kit::test]
+fn a_users_rollback_after_the_agents_commit_is_not_its_loss(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    wrote(&ui, cx, &tab, &sent);
+    let mine = jnana_db::TxnId::for_test(9);
+    push(cx, vec![jnana_db::SessionEvent::TxnCommitted(mine), published(2, None)]);
+    let theirs = jnana_db::TxnId::for_test(10);
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(theirs), published(3, Some(theirs))]);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn: theirs, cause: jnana_db::RollbackCause::User, statements: 1, rows_changed: 1 };
+    push(cx, vec![ended, published(4, None)]);
+    let next = write_again(&ui, cx);
+    assert_eq!(sent.borrow().len(), 2, "{next}");
+    forget_always(cx);
+}
+
+/// The agent's run committed its own: a later read of the agent's inside a
+/// transaction the user opened there does not make that one the agent's.
+#[gpui_kit::test]
+fn a_read_in_the_users_transaction_does_not_take_it_for_the_agents(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    let mine = jnana_db::TxnId::for_test(9);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.hold_answer_for_stop_for_test()));
+    let task = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Freeze", "preview_ms": 0 }));
+    pump(&ui, cx, |_| !sent.borrow().is_empty());
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(mine), published(1, Some(mine))]);
+    push(cx, vec![jnana_db::SessionEvent::TxnCommitted(mine), published(2, None)]);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.release_answer_for_test()));
+    answer(&ui, cx, task);
+    let theirs = jnana_db::TxnId::for_test(10);
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(theirs), published(3, Some(theirs))]);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.hold_answer_for_stop_for_test()));
+    let read = call(&ui, cx, "run", json!({ "sql": "select 1;", "reason": "Look", "preview_ms": 0 }));
+    pump(&ui, cx, |_| sent.borrow().len() > 1);
+    push(cx, vec![published(4, Some(theirs))]);
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.release_answer_for_test()));
+    answer(&ui, cx, read);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn: theirs, cause: jnana_db::RollbackCause::User, statements: 1, rows_changed: 1 };
+    push(cx, vec![ended, published(5, None)]);
+    let next = write_again(&ui, cx);
+    assert_eq!(sent.borrow().len(), 3, "{next}");
+    forget_always(cx);
+}
+
+/// `ROLLBACK; UPDATE …` leaves a transaction of the agent's: the user
+/// rolling that one back is a loss, not the agent's own ROLLBACK.
+#[gpui_kit::test]
+fn a_rollback_before_the_writes_does_not_claim_the_users_later_one(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    ran_opening(&ui, cx, &tab, &sent, &format!("rollback; {WRITE}"), jnana_db::Writes::for_test(vec![WRITE.into()]));
+    let before = sent.borrow().len();
+    let txn = jnana_db::TxnId::for_test(9);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::User, statements: 1, rows_changed: 1 };
+    push(cx, vec![ended, published(2, None)]);
+    let next = write_again(&ui, cx);
+    assert_eq!(next["code"], "transaction_lost", "{next}");
+    assert_eq!(sent.borrow().len(), before, "{:?}", sent.borrow());
+    forget_always(cx);
+}
+
+/// Writes the server holds that none were counted of (a CALL, a DO block)
+/// are lost all the same.
+#[gpui_kit::test]
+fn uncounted_writes_rolled_back_are_a_loss(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    ran_opening(&ui, cx, &tab, &sent, WRITE, jnana_db::Writes::uncounted_for_test());
+    let txn = jnana_db::TxnId::for_test(9);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 0, rows_changed: 0 };
+    push(cx, vec![ended, published(2, None)]);
+    let next = write_again(&ui, cx);
+    assert_eq!(next["code"], "transaction_lost", "{next}");
+    assert!(next["message"].as_str().is_some_and(|m| m.contains("your earlier changes were rolled back")), "{next}");
+    forget_always(cx);
+}
+
+/// The tab that lost them is closed: the next write on the connection is
+/// refused, once.
+#[gpui_kit::test]
+fn a_loss_in_a_closed_terminal_stops_the_next_write_on_the_connection(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, sent) = always_allowed(&ui, cx);
+    wrote(&ui, cx, &tab, &sent);
+    idle_rollback(cx);
+    let title = tab.read_with(cx, |t, _| t.title().to_string());
+    let close = call(&ui, cx, "close_terminal", json!({ "terminal": title, "force": true }));
+    answer(&ui, cx, close);
+    ui.press(cx, "ctrl-`");
+    let next = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    assert_ne!(next, tab);
+    let more: Sent = Rc::default();
+    let seen = more.clone();
+    ui.act(cx, |_, cx| {
+        next.update(cx, |t, _| {
+            t.simulate(Rc::new(move |sql: &str| {
+                seen.borrow_mut().push(sql.to_string());
+                None
+            }))
+        })
+    });
+    cx.update(|cx| jnana::agents::give_terminal_for_test(&next, cx));
+    cx.run_until_parked();
+    let out = write_again(&ui, cx);
+    assert_eq!(out["code"], "transaction_lost", "{out}");
+    assert!(more.borrow().is_empty(), "{:?}", more.borrow());
+    let task = call(&ui, cx, "run", json!({ "sql": WRITE, "reason": "Start again", "preview_ms": 0 }));
+    pump(&ui, cx, |_| !more.borrow().is_empty());
+    drop(task);
+    forget_always(cx);
+}
+
+/// An agent's statement that only lacks its `;` is sent with it, and said;
+/// one that ends inside a string is not sent.
+#[gpui_kit::test]
+fn a_missing_terminator_is_added_and_said(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (_tab, sent) = always_allowed(&ui, cx);
+    let task = call(&ui, cx, "run", json!({ "sql": "update accounts set status = 'x' where id = 1", "reason": "Freeze", "preview_ms": 0 }));
+    let ran = answer(&ui, cx, task);
+    assert_eq!(ran["terminator_added"], true, "{ran}");
+    assert_eq!(*sent.borrow(), ["update accounts set status = 'x' where id = 1"], "{ran}");
+    assert_eq!(ran["blocks"][0]["input"], "update accounts set status = 'x' where id = 1;", "the user sees it as sent");
+    // With no WHERE it may be one cut off: the agent ends it itself.
+    let task = call(&ui, cx, "run", json!({ "sql": "delete from accounts", "reason": "Empty", "preview_ms": 0 }));
+    let cut = answer(&ui, cx, task);
+    assert_eq!(cut["status"], "incomplete", "{cut}");
+    assert!(cut["message"].as_str().is_some_and(|m| m.contains("end it with ; yourself: it has no WHERE")), "{cut}");
+    assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+    let task = call(&ui, cx, "run", json!({ "sql": "select 'abc", "reason": "Look", "preview_ms": 0 }));
+    let open = answer(&ui, cx, task);
+    assert_eq!(open["status"], "incomplete", "{open}");
+    assert!(open["message"].as_str().is_some_and(|m| m.contains("a quoted string")), "{open}");
+    assert!(open.get("terminator_added").is_none(), "{open}");
+    assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+    forget_always(cx);
 }
 
 /// The stop is never held by the card it cancels.

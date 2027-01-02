@@ -100,6 +100,9 @@ impl QueryTab {
             editor.replace(new, window, cx);
             editor.set_selected_range(after, cx);
         });
+        // Jnana's own writing, not the user's typing.
+        self.written_text = Some(self.sql(cx));
+        jnana_connections::acts::record(jnana_connections::acts::Subject::Tab(cx.entity_id().as_u64()), jnana_connections::acts::Did::Edited, Some(jnana_connections::acts::Who::Jnana), cx);
         // Recorded before the run: a name Jnana wrote is Jnana's even when
         // the run then fails or is cancelled.
         if let (Some(history), Some(connection)) = (self.history(cx), self.connection(cx)) {
@@ -223,6 +226,13 @@ impl QueryTab {
                 editor.replace(edit.1, window, cx);
                 editor.set_selected_range(after, cx);
             });
+            // The change the replace sends is not the user's typing.
+            if by != NamedBy::User {
+                self.written_text = Some(self.sql(cx));
+            }
+            if by == NamedBy::Jnana {
+                jnana_connections::acts::record(jnana_connections::acts::Subject::Tab(cx.entity_id().as_u64()), jnana_connections::acts::Did::Edited, Some(jnana_connections::acts::Who::Jnana), cx);
+            }
             self.on_text_edited(window, cx);
         }
         if let (Some(history), Some(connection)) = (self.history(cx), self.connection(cx)) {

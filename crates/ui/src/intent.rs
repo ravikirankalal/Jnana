@@ -31,11 +31,9 @@ pub enum Intent {
     OpenConnection(Uuid),
     /// Show a table's details in the inspector.
     ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
-    /// A table was chosen in Table details itself: it stays shown whatever
-    /// tab comes to the front.
+    /// A table was chosen in Table details itself: it is shown while the tab
+    /// in front stays there.
     ChooseDetails { connection: Uuid, schema: SharedString, name: SharedString },
-    /// Table details follows the tabs of `connection` again.
-    FollowTabs { connection: Uuid },
     /// Frequently used in Table details was folded or opened: remembered.
     FoldFrequentlyUsed(bool),
     /// Likewise its "All columns".

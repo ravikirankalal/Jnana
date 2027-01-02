@@ -605,7 +605,13 @@ impl Workspace {
             every_connection = all;
             Some(("No agent here".to_string(), line))
         } else if st.tone == Some(AgentTone::Left) && hold.is_none() {
-            let steps = AgentSteps::try_global(cx).map(|s| s.read(cx).entries(connection).iter().filter(|e| e.step.is_some()).count()).unwrap_or(0);
+            // This session's only: rows kept from before count for nothing.
+            let steps = AgentSteps::try_global(cx)
+                .map(|s| {
+                    let s = s.read(cx);
+                    s.entries(connection).iter().skip(s.restored(connection)).filter(|e| e.step.is_some()).count()
+                })
+                .unwrap_or(0);
             let n = if steps == 1 { "1 step".to_string() } else { format!("{steps} steps") };
             Some((format!("{agent} left"), format!("{} · {n}", st.detail)))
         } else {

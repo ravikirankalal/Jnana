@@ -98,6 +98,7 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     cx.observe(&hub, |_, cx| cx.refresh_windows()).detach();
 
     let target = Target { window, startup };
+    session_state::news::start(&target, cx);
     // 14a: how each transaction ended, for wait_transaction.
     {
         let t = target.clone();
@@ -152,22 +153,7 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                         // refusals included.
                         let tell = known && !unnamed && cx.update(|cx| Hub::try_global(cx).is_some_and(|h| h.update(cx, |h, _| h.first_answer(client))));
                         if tell {
-                            let state = cx.update(|cx| {
-                                let ws = target.startup.read(cx).workspace();
-                                let prompt = prompts::open_prompt(&target, cx);
-                                session_state::app_state(client, was_resumed, ws, prompt, cx)
-                            });
-                            match &mut result {
-                                Ok(Value::Object(out)) => {
-                                    out.insert("app_state".into(), state);
-                                }
-                                Ok(_) => {}
-                                Err(e) => {
-                                    let mut extra = e.extra.take().unwrap_or_else(|| serde_json::json!({}));
-                                    extra["app_state"] = state;
-                                    e.extra = Some(extra);
-                                }
-                            }
+                            cx.update(|cx| session_state::put_app_state(client, was_resumed, &mut result, &target, cx));
                         }
                         // 17g: a rename by the user is told once, on this
                         // answer or refusal.
@@ -202,7 +188,9 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                         if let Ok(Value::Object(out)) = &mut result {
                             let lost = cx.update(|cx| {
                                 let token = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client));
-                                token.map(|tk| wait_tools::take_lost(&tk, cx)).unwrap_or_default()
+                                // Said once more by later answers while the
+                                // next write is still to be refused for it.
+                                token.map(|tk| Some(wait_tools::take_lost(&tk, cx)).filter(|l| !l.is_empty()).unwrap_or_else(|| super::unsaved::carried(&tk, cx))).unwrap_or_default()
                             });
                             if !lost.is_empty() {
                                 out.insert("transaction_lost".into(), Value::Array(lost));
@@ -245,6 +233,12 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                                     e.extra = Some(extra);
                                 }
                             }
+                        }
+                        // Where things stand now, and what happened since
+                        // this session's previous answer: on every answer
+                        // and refusal, read as it leaves.
+                        if known && !catalog_tools::RESOURCE_CALLS.contains(&tool.as_str()) {
+                            cx.update(|cx| session_state::news::stamp(client, &mut result, &target, cx));
                         }
                         let _ = reply.send(reply_line(&id, result));
                     })

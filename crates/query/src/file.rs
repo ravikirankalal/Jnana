@@ -22,6 +22,29 @@ pub enum SaveOutcome {
     Failed(String),
 }
 
+/// Why closing a file tab would lose its edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotWritten {
+    /// The file changed on disk under them: never written over unasked.
+    ChangedOnDisk,
+    /// Whether it changed is not known yet: the file is being read.
+    BeingChecked,
+    /// The write failed, and why.
+    Failed(String),
+}
+
+impl NotWritten {
+    /// The sentence a question says about the tab named `name`, without its
+    /// full stop.
+    pub fn words(&self, name: &str) -> String {
+        match self {
+            Self::ChangedOnDisk => format!("{name} changed on disk; your edits aren\u{2019}t saved"),
+            Self::BeingChecked => format!("{name} is being checked for changes on disk; your edits aren\u{2019}t saved yet"),
+            Self::Failed(reason) => format!("{name} couldn\u{2019}t be saved: {reason}"),
+        }
+    }
+}
+
 /// The script file behind a tab.
 pub(crate) struct ScriptFile {
     pub(crate) path: PathBuf,

@@ -29,6 +29,8 @@ pub struct MovedHistory {
     names_dropped: Vec<NameRow>,
     /// Keep results log rows moved.
     keep_log: Vec<i64>,
+    /// Agent panel rows moved (their uids).
+    activity: Vec<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +94,7 @@ impl MovedHistory {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.queries() == 0 && self.names_moved.is_empty() && self.names_dropped.is_empty() && self.keep_log.is_empty()
+        self.activity.is_empty() && self.queries() == 0 && self.names_moved.is_empty() && self.names_dropped.is_empty() && self.keep_log.is_empty()
     }
 }
 
@@ -128,6 +130,7 @@ pub(super) fn move_connection(tx: &Connection, from: uuid::Uuid, to: uuid::Uuid,
         names_moved: Vec::new(),
         names_dropped: Vec::new(),
         keep_log: Vec::new(),
+        activity: Vec::new(),
     };
     if from == to {
         return Ok(moved);
@@ -225,6 +228,13 @@ pub(super) fn move_connection(tx: &Connection, from: uuid::Uuid, to: uuid::Uuid,
         .query_map([f], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     tx.execute("UPDATE keep_results_log SET connection = ?1 WHERE connection = ?2", params![t, f])?;
+
+    // The Agent panel's rows: they point at runs, which keep their ids.
+    moved.activity = tx
+        .prepare("SELECT uid FROM activity WHERE connection = ?1 ORDER BY uid")?
+        .query_map([f], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    tx.execute("UPDATE OR REPLACE activity SET connection = ?1 WHERE connection = ?2", params![t, f])?;
     Ok(moved)
 }
 
@@ -318,6 +328,9 @@ pub(super) fn undo_move(tx: &Connection, moved: &MovedHistory) -> Result<()> {
     }
     for id in &moved.keep_log {
         tx.execute("UPDATE keep_results_log SET connection = ?1 WHERE id = ?2", params![f, id])?;
+    }
+    for uid in &moved.activity {
+        tx.execute("UPDATE OR REPLACE activity SET connection = ?1 WHERE connection = ?2 AND uid = ?3", params![f, t, uid])?;
     }
     Ok(())
 }

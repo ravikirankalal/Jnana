@@ -21,7 +21,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, EntityId, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, rems, transparent_black,
+    StatefulInteractiveElement as _, Styled as _, Window, prelude::FluentBuilder as _, rems, transparent_black,
 };
 use jnana_connections::{ConnectionRegistry, ForeignKeys, SchemaCatalog};
 use jnana_query::{QueryTab, TableTarget};
@@ -30,6 +30,8 @@ use jnana_ui::AppIcon;
 use jnana_ui::system::ActionCard;
 use uuid::Uuid;
 
+use super::bar_order::BarTab;
+use super::tab_chrome::page_tab_menu;
 use super::{Workspace, tab_close};
 
 /// How long leaving waits for a stopped schema change to say what is left.
@@ -253,7 +255,19 @@ impl Workspace {
     }
 
     /// Closes `tabs` in turn; "Keep editing" stops at that one.
-    pub(super) fn close_edit_tabs(&mut self, mut tabs: Vec<Entity<EditSchemaTab>>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_edit_tabs(&mut self, tabs: Vec<Entity<EditSchemaTab>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_edit_tabs_back_to(tabs, None, window, cx);
+    }
+
+    /// [`Self::close_edit_tabs`], then `back` in front once all are through
+    /// (a question brings its own tab forward).
+    pub(super) fn close_edit_tabs_back_to(
+        &mut self,
+        mut tabs: Vec<Entity<EditSchemaTab>>,
+        back: Option<BarTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         while !tabs.is_empty() {
             let tab = tabs.remove(0);
             if !self.edits.iter().any(|(_, t)| *t == tab) {
@@ -273,22 +287,25 @@ impl Workspace {
             let this = cx.entity().downgrade();
             let width = rems(28.).to_pixels(window.rem_size());
             window.open_dialog(cx, move |dialog, _, _| {
-                let (this, tab, rest) = (this.clone(), tab.clone(), tabs.clone());
+                let (this, tab, rest, back) = (this.clone(), tab.clone(), tabs.clone(), back.clone());
                 let card = ActionCard::dialog("edit-discard", question.clone())
                     .quiet("Keep editing")
                     .on_quiet(|_, window, cx| window.close_dialog(cx))
                     .primary("Discard")
                     .on_primary(move |_, window, cx| {
                         window.close_dialog(cx);
-                        let (tab, rest) = (tab.clone(), rest.clone());
+                        let (tab, rest, back) = (tab.clone(), rest.clone(), back.clone());
                         _ = this.update(cx, |this, cx| {
                             this.close_edit(&tab, window, cx);
-                            this.close_edit_tabs(rest, window, cx);
+                            this.close_edit_tabs_back_to(rest, back, window, cx);
                         });
                     });
                 dialog.w(width).p_0().close_button(false).bg(transparent_black()).border_0().shadow_none().child(card)
             });
             return;
+        }
+        if let Some(back) = back {
+            self.bring_tab_forward(&back, window, cx);
         }
     }
 
@@ -551,6 +568,7 @@ impl Workspace {
                 let group: SharedString = format!("edit-tab-{}", tab.entity_id()).into();
                 let is_front = front == Some(tab.entity_id().as_u64());
                 let close = tab.clone();
+                let (id, workspace) = (tab.entity_id(), cx.entity().downgrade());
                 Tab::new()
                     .group(group.clone())
                     .child(jnana_ui::tab_label(label))
@@ -559,7 +577,7 @@ impl Workspace {
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .prefix(jnana_ui::tab_prefix(jnana_ui::tab_kind_icon(AppIcon::Write, jnana_ui::TabKind::Schema, is_front, cx)))
                     .suffix(jnana_ui::tab_suffix(
-                        h_flex().items_center().child(tab_close(
+                        h_flex().items_center().when(is_front, |row| row.child(page_tab_menu(id, workspace))).child(tab_close(
                             group,
                             is_front,
                             false,

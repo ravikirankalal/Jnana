@@ -91,6 +91,11 @@ impl TerminalTab {
     /// run, and the block says how it was answered.
     pub fn dismiss_confirm_by(&mut self, by: ConfirmBy, cx: &mut Context<Self>) {
         if let Some(c) = self.confirm.take() {
+            match by {
+                ConfirmBy::Click | ConfirmBy::Key | ConfirmBy::Esc => jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Denied, cx),
+                ConfirmBy::Agent => {}
+                _ => jnana_connections::acts::unanswered(cx.entity_id(), cx),
+            }
             self.last_confirm = Some((c.block, ConfirmAnswer::Esc, by));
             if let Some(b) = self.block_mut(c.block) {
                 b.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
@@ -173,6 +178,7 @@ impl TerminalTab {
             return;
         }
         let Some(c) = self.confirm.take() else { return };
+        jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Allowed, cx);
         self.last_confirm = Some((c.block, ConfirmAnswer::RunAnyway, by));
         let Some(block) = self.block_mut(c.block) else { return };
         block.mark = Mark::Running;
@@ -190,5 +196,11 @@ impl TerminalTab {
 
     pub fn confirming(&self) -> bool {
         self.confirm.is_some()
+    }
+
+    /// Whether the question waiting is about an agent's own statement: the
+    /// only one its `stop` may leave.
+    pub fn confirming_agents(&self) -> bool {
+        self.confirm.as_ref().is_some_and(|c| self.blocks.iter().any(|b| b.id == c.block && b.run_by == block::RunBy::Agent))
     }
 }

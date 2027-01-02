@@ -1,9 +1,13 @@
 //! The state an agent is told with its answers: each run answer's connection
 //! and transaction, the answer for a connection nothing can run on, and the
-//! `app_state` of a session's first answer.
+//! `app_state` of a session's first answer. Its child `news` tells where
+//! things stand (`now`) and what happened since the previous answer
+//! (`since_last_call`).
 //!
 //! Not here: the words of an open transaction (`tools/transaction.rs`), the
 //! answer for a lost or connecting session (`tools.rs`), or running anything.
+
+pub(super) mod news;
 
 use gpui_kit::{App, AsyncApp, Entity};
 use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
@@ -197,7 +201,7 @@ fn file_transaction(tab: &Entity<QueryTab>, connection: Uuid, cx: &App) -> Value
     let f = tab.read(cx);
     // A run that waits for a connection has sent nothing a loss could undo.
     let lost = file_lost(f, connection, cx) && !f.is_waiting_for_connection();
-    let open = if lost { None } else { super::tools::transaction_of(f.session_key(cx), connection, cx) };
+    let open = if lost { None } else { super::tools::transaction_of_file(f, cx) };
     open.unwrap_or_else(|| none_open(f.is_running(), lost))
 }
 
@@ -276,6 +280,24 @@ pub(super) fn tab_not_connected(tab: &Entity<QueryTab>, not_run: Value, cx: &App
         out["needs"] = json!(needs);
     }
     Some(out)
+}
+
+/// Puts [`app_state`] on the answer or refusal of a session's first call.
+pub(super) fn put_app_state(client: ClientId, resumed: bool, result: &mut Res, t: &Target, cx: &mut App) {
+    let ws = t.startup.read(cx).workspace();
+    let prompt = super::prompts::open_prompt(t, cx);
+    let state = app_state(client, resumed, ws, prompt, cx);
+    match result {
+        Ok(Value::Object(out)) => {
+            out.insert("app_state".into(), state);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let mut extra = e.extra.take().unwrap_or_else(|| json!({}));
+            extra["app_state"] = state;
+            e.extra = Some(extra);
+        }
+    }
 }
 
 /// What a session hears on its first answer (again after a reconnect or a

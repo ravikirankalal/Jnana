@@ -81,7 +81,7 @@ fn tab_connection(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<(
 
 mod open;
 pub(crate) use open::default_schema;
-pub(super) use open::{note_agent_opened, opened_by_user};
+pub(super) use open::{note_agent_opened, opened_by_an_agent, opened_by_user};
 use open::{open_file, open_table};
 #[cfg(test)]
 use open::pick_table;
@@ -374,7 +374,7 @@ pub(super) fn file_statement(client: ClientId, args: &Value, t: &Target, cx: &mu
     let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
     let (text, txn) = cx.update(|cx| {
         let f = file.read(cx);
-        let txn = f.connection(cx).and_then(|c| super::tools::transaction_of(f.session_key(cx), c, cx));
+        let txn = super::tools::transaction_of_file(f, cx);
         (f.sql(cx), txn)
     });
     let settings = cx.update(|cx| file.read(cx).server_settings(cx));
@@ -483,6 +483,11 @@ fn edit_args(args: &Value) -> Result<(usize, usize, String), AgentError> {
 async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     let (start, end, text) = edit_args(args)?;
+    // An edit now would mix a third text into the user's choice.
+    if cx.update(|cx| file.read(cx).changed_on_disk()) {
+        show(&file, t, cx)?;
+        return Err(changed_on_disk(&file, "nothing was edited", cx));
+    }
     // expect_version: the version the agent's line numbers come from.
     if let Some(expected) = str_arg(args, "expect_version") {
         let now = cx.update(|cx| text_version(&file.read(cx).sql(cx)));
@@ -542,6 +547,11 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // The lines come into view, selected, before they change.
     cx.update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.reveal_lines(start, end.max(start), window, cx))).map_err(window_gone)?;
     sleep(cx, LOOK).await;
+    if cx.update(|cx| file.read(cx).changed_on_disk()) {
+        finish(&file, ix, Some("not edited".into()), cx);
+        return Err(changed_on_disk(&file, "nothing was edited", cx));
+    }
+    cx.update(|cx| super::session_state::news::agent_did(client, jnana_connections::acts::Did::Edited, file.entity_id(), cx));
     let edit = cx
         .update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.replace_lines(start, end, &text, window, cx)))
         .map_err(window_gone)?;
@@ -649,6 +659,10 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
 fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     show(&file, t, cx)?;
+    // Being checked counts: writing now would answer the question unasked.
+    if cx.update(|cx| file.read(cx).changed_on_disk()) {
+        return Err(changed_on_disk(&file, "nothing was saved", cx));
+    }
     let name = cx.update(|cx| name_of(&file, cx));
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let (step, ix) = begin_step(client, &file, &format!("Saved {name}"), &reason, IN_FILE, AgentState::Idle, cx)?;
@@ -663,6 +677,16 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     Ok(save_answer(step, saved, error, path))
 }
 
+
+/// The refusal over a file changed on disk under unsaved edits: only the
+/// user says which text stays. Their tab's question is brought into sight.
+fn changed_on_disk(file: &Entity<QueryTab>, what: &str, cx: &mut AsyncApp) -> AgentError {
+    cx.update(|cx| {
+        file.update(cx, |f, cx| f.bring_file_bar_into_sight(cx));
+        let name = name_of(file, cx);
+        err(Code::UnsavedChanges, format!("{name} changed on disk under unsaved edits, so {what}. The user chooses Reload or Keep mine in its tab; call again after that. read_file still works: it gives the tab's text, not the disk's."))
+    })
+}
 
 /// Where MySQL's / MariaDB's "near '…' at line N" points in `sql` (bytes
 /// before it): the quoted text found in the statement (live MariaDB
@@ -707,6 +731,7 @@ fn release_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     let shown = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_default();
     let at = chrono::Local::now().format("%H:%M").to_string();
     cx.update(|cx| {
+        super::session_state::news::gave_back(client, file.entity_id(), cx);
         Hub::global(cx).update(cx, |h, cx| h.release_file(client, &file, cx));
         file.update(cx, |f, cx| f.set_released(Some((&shown, &at)), cx));
     });

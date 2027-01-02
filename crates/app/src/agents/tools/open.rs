@@ -19,6 +19,7 @@ use super::{
     OPEN_TERMINAL_WAIT, Pick, Res, TERMINAL_CONNECT, adoptable, connection_status, engine_word, linked, mark_taken, pick_terminal, prompt_shown,
     reopens_message, resolve_connection, show_tab, sleep, str_arg, tab_block_json, too_many_terminals, with_keychain_wait, with_open_wait, workspace,
 };
+use super::block_rows::attach_rows;
 use crate::agents::access::AgentAccess;
 use crate::agents::errors::{Code,bad_args, client_gone, err, window_gone};
 use crate::agents::{ClientId, Hub, Target};
@@ -115,7 +116,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         let waited = wait_open(&tab, open_wait, cx).await;
         say_open_failed(&tab, entry, cx);
         crate::agents::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
-        return Ok(cx.update(|cx| {
+        let mut out = cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             mark_taken(&mut out, false, true);
             said_wait(&mut out, waited, &tab, cx);
@@ -125,7 +126,11 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
             let blocks = tab.read(cx).blocks();
             out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>());
             out
-        }));
+        });
+        // An adopted terminal's blocks may be another session's: rows only
+        // on those this one ran.
+        attach_rows(&mut out, client, &tab, false, cx).await;
+        return Ok(out);
     }
     let tab = cx
         .update_window(t.window, |_, window, cx| {

@@ -78,6 +78,9 @@ pub struct Ended {
 /// commit, whose event carries none).
 #[derive(Clone, Copy, Debug)]
 struct Seen {
+    /// The tab that held the session while it was open: the pool may have
+    /// taken it back by the time the end is told.
+    holder: Option<gpui_kit::EntityId>,
     txn: jnana_db::TxnId,
     writes: Option<usize>,
     rows_changed: u64,
@@ -87,7 +90,11 @@ struct Seen {
 struct Txns {
     open: HashMap<SessionKey, Seen>,
     ended: HashMap<SessionKey, Ended>,
+    /// How the latest ones to end did, newest last: [`STATUSES_KEPT`] of them.
+    statuses: std::collections::VecDeque<((SessionKey, jnana_db::TxnId), &'static str)>,
 }
+/// Far more than end while one card or held write waits on its transaction.
+const STATUSES_KEPT: usize = 512;
 impl Global for Txns {}
 
 /// Who ended a transaction. A rollback Jnana or the server did (timeout,
@@ -102,6 +109,7 @@ pub fn ended_by(cause: Option<RollbackCause>, agent_running: bool) -> &'static s
                 "user"
             }
         }
+        Some(RollbackCause::Agent) => "agent",
         Some(_) => "jnana",
     }
 }
@@ -116,13 +124,22 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
     WATCHING_SINCE.get_or_init(chrono::Local::now);
     match event {
         RegistryEvent::TxnChanged(key) => {
+            let holder = ConnectionRegistry::global(cx).read(cx).holder_of(*key);
             let seen = ConnectionRegistry::global(cx).read(cx).txn(*key).map(|txn| Seen {
+                holder,
                 txn: txn.id,
                 writes: (!txn.uncounted()).then(|| txn.writes.len()),
                 rows_changed: txn.rows_changed,
             });
-            if let Some(seen) = seen {
-                cx.default_global::<Txns>().open.insert(*key, seen);
+            if let Some(mut seen) = seen {
+                let open = &mut cx.default_global::<Txns>().open;
+                if let Some(before) = open.get(key).filter(|b| b.txn == seen.txn) {
+                    seen.holder = seen.holder.or(before.holder);
+                }
+                open.insert(*key, seen);
+                // What an agent's run has open holds its writes (`unsaved`).
+                let running = agent_running_on(*key, holder, t, cx);
+                super::unsaved::opened(*key, seen.txn, running, cx);
             }
         }
         RegistryEvent::TxnEnded(key, ending) => {
@@ -167,7 +184,9 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                         status: "rolled_back",
                         ended_by: by,
                         by: None,
-                        writes: Some(statements),
+                        // Unsaid where the server held writes that none were
+                        // counted of (a CALL, a DO or PL/SQL block).
+                        writes: seen.map_or(Some(statements), |s| s.writes.map(|_| statements)),
                         rows_changed,
                         at,
                         why: (by == "jnana").then(|| rollback_why_with(cause, limit)),
@@ -196,7 +215,28 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
             {
                 note_lost(*key, cause, &ended, t, cx);
             }
-            cx.default_global::<Txns>().ended.insert(*key, ended);
+            let holder = seen.and_then(|s| s.holder).or_else(|| ConnectionRegistry::global(cx).read(cx).holder_of(*key));
+            super::session_state::news::transaction_ended(*key, holder, &ended, t, cx);
+            let running = agent_running || agent_running_on(*key, holder, t, cx);
+            let cause = match *ending {
+                TxnEnding::RolledBack { cause, .. } => Some(cause),
+                _ => None,
+            };
+            // The agent's COMMIT is what ran as it ended.
+            let committing = agent_running
+                && terminal_of(*key, t, cx).is_some_and(|tab| {
+                    let tab = tab.read(cx);
+                    let engine = tab.engine();
+                    tab.blocks().last().is_some_and(|b| jnana_db::AllowKind::is_commit(&b.input, engine))
+                });
+            let undone = super::unsaved::undone_by_user(*key, ended.txn, t, cx);
+            super::unsaved::ended(*key, &ended, cause, ended.writes, undone, running, committing, cx);
+            let txns = cx.default_global::<Txns>();
+            txns.statuses.push_back(((*key, ended.txn), ended.status));
+            if txns.statuses.len() > STATUSES_KEPT {
+                txns.statuses.pop_front();
+            }
+            txns.ended.insert(*key, ended);
         }
         _ => {}
     }
@@ -217,6 +257,7 @@ pub(super) fn rollback_why(cause: RollbackCause) -> &'static str {
         RollbackCause::Server => "the server rolled it back",
         RollbackCause::Failed => "a statement in it failed",
         RollbackCause::User => "you rolled it back",
+        RollbackCause::Agent => "the agent rolled it back",
     }
 }
 
@@ -239,22 +280,26 @@ fn undone_words(writes: Option<usize>, rows: u64) -> Option<String> {
 pub(super) fn rollback_why_with(cause: RollbackCause, limit: Option<std::time::Duration>) -> String {
     match (cause, limit) {
         (RollbackCause::Timeout, Some(limit)) => {
-            let secs = limit.as_secs();
-            let span = if secs % 60 == 0 {
-                let m = secs / 60;
-                format!("{m} minute{}", if m == 1 { "" } else { "s" })
-            } else {
-                format!("{secs} seconds")
-            };
-            format!("it was left open longer than {span}, the connection's automatic rollback limit")
+            format!("it was left open longer than {}, the connection's automatic rollback limit", span_words(limit))
         }
         _ => rollback_why(cause).to_string(),
     }
 }
 
+/// "5 minutes", "90 seconds".
+pub(super) fn span_words(span: std::time::Duration) -> String {
+    let secs = span.as_secs();
+    if secs % 60 == 0 {
+        let m = secs / 60;
+        format!("{m} minute{}", if m == 1 { "" } else { "s" })
+    } else {
+        format!("{secs} seconds")
+    }
+}
+
 /// Where the server did the rollback (the session ended, or it chose to),
 /// the words that say so: `why` is [`rollback_why`]'s.
-fn done_by_server(why: &str) -> Option<&'static str> {
+pub(super) fn done_by_server(why: &str) -> Option<&'static str> {
     if why == rollback_why(RollbackCause::SessionLost) {
         Some("The session ended, so the server rolled back the open transaction")
     } else {
@@ -366,6 +411,24 @@ fn last_ended(key: SessionKey, cx: &App) -> Option<Ended> {
     cx.try_global::<Txns>().and_then(|t| t.ended.get(&key).cloned())
 }
 
+/// How transaction `txn` of `key` ended, if Jnana saw it end: asked of one
+/// that others may have followed.
+pub(super) fn status_of(key: SessionKey, txn: jnana_db::TxnId, cx: &App) -> Option<&'static str> {
+    cx.try_global::<Txns>().and_then(|t| t.statuses.iter().rev().find(|(of, _)| *of == (key, txn)).map(|(_, status)| *status))
+}
+
+/// Whether an agent's run goes on session `key` now: its terminal's, or the
+/// run of the file tab that holds it (`holder`, who may have handed it back).
+fn agent_running_on(key: SessionKey, holder: Option<gpui_kit::EntityId>, t: &Target, cx: &App) -> bool {
+    if let Some(tab) = terminal_of(key, t, cx) {
+        let tab = tab.read(cx);
+        return tab.is_running() && tab.blocks().last().is_some_and(|b| b.run_by == RunBy::Agent);
+    }
+    let held_by = holder.and_then(|id| t.startup.read(cx).workspace()?.read(cx).all_query_tabs().into_iter().find(|q| q.entity_id() == id));
+    // Never the user's own run in that tab.
+    held_by.or_else(|| file_of(key, t, cx)).is_some_and(|f| f.read(cx).is_agent_run())
+}
+
 /// The last transaction on `key` Jnana saw end, and how.
 pub(super) fn last_ended_of(key: SessionKey, cx: &App) -> Option<(jnana_db::TxnId, &'static str)> {
     last_ended(key, cx).map(|e| (e.txn, e.status))
@@ -435,7 +498,7 @@ pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
     // Lost only when it held writes (None: uncounted ones).
     v["writes_lost"] = json!(writes.is_none_or(|n| n > 0));
     v["message"] = json!(super::tools::ABORTED);
-    v["hint"] = json!("Only the user's Roll back (or a ROLLBACK) ends it; Commit would roll it back too. Call wait_transaction again to keep waiting.");
+    v["hint"] = json!("Only a Roll back ends it; Commit would roll it back too. Call wait_transaction again to keep waiting.");
     v
 }
 
@@ -445,7 +508,7 @@ pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
 
 /// Waits up to `wait` for transaction `txn` of session `key` to end: how
 /// it ended, or that it is still open (aborted or not).
-async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::TxnId, wait: Duration, cx: &mut AsyncApp) -> Value {
+async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::TxnId, wait: Duration, args: &Value, cx: &mut AsyncApp) -> Value {
     let begun = Instant::now();
     loop {
         let now = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed, t.aborted())));
@@ -466,7 +529,9 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
                 }
                 // Timed out, or the agent went: the line goes.
                 let gone = cx.update(|cx| Hub::global(cx).read(cx).session_token(client).is_none());
-                if begun.elapsed() > wait || gone {
+                // Its code run stopped or ended: nothing waits on for it.
+                let over = cx.update(|cx| super::halt::run_over(args, cx)).is_some();
+                if begun.elapsed() > wait || gone || over {
                     return if aborted { still_open_aborted(writes, rows) } else { still_open(writes, rows) };
                 }
             }
@@ -486,6 +551,9 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
 
 /// `wait_transaction { file }`: the same wait on a file tab's session
 /// (its own transaction, as run_file left it). One step on the file.
+/// `rollback: true` on a transaction that isn't the agent's own.
+const USERS_ROLLBACK: &str = "the open transaction isn't only yours: the user commits or rolls it back, also when it is aborted or holds nothing. Call wait_transaction without rollback to learn how it ended";
+
 /// Why the open transaction on `key` holds nothing the user could save:
 /// it has no writes, or (PostgreSQL) an error aborted it. None while it
 /// holds writes (or ones Jnana couldn't count) that only the user ends.
@@ -506,7 +574,7 @@ fn holds_nothing(key: SessionKey, cx: &App) -> Option<&'static str> {
 /// on the user. With `rollback: true` Jnana rolls it back now, without a
 /// card, on a step of its own; otherwise the answer says the agent may.
 /// The answer, and the step's outcome.
-async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: bool, client: ClientId, cx: &mut AsyncApp) -> (Value, &'static str) {
+async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: bool, client: ClientId, cx: &mut AsyncApp) -> (Value, &'static str) {
     if !rollback {
         let mut v = still_open(Some(0), 0);
         v["holds_nothing"] = json!(true);
@@ -519,9 +587,19 @@ async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: b
     }
     cx.update(|cx| {
         let txns = jnana_query::txn::Transactions::ensure(cx);
-        txns.update(cx, |t, cx| t.rollback(key, txn, cx));
+        let sent = txns.update(cx, |t, cx| {
+            let free = !t.is_busy(key);
+            t.rollback(key, txn, cx);
+            free && t.is_busy(key)
+        });
+        // Written down as the agent's only when it went: a session busy
+        // with another end takes nothing, and its end isn't the agent's.
+        if sent {
+            super::session_state::news::agent_did(client, jnana_connections::acts::Did::Ended, tab, cx);
+        }
     });
-    let mut out = watch_transaction(client, key, txn, Duration::from_secs(5), cx).await;
+    // A ROLLBACK already sent: its end is waited for whatever the run does.
+    let mut out = watch_transaction(client, key, txn, Duration::from_secs(5), &Value::Null, cx).await;
     let done = out["status"] != "still_open";
     if done {
         out["ended_by"] = json!("agent");
@@ -569,11 +647,16 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
     };
     let title = cx.update(|cx| super::file_tools::name_of(&file, cx));
     let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
-    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
+    // Only the agent's own is ever ended at its request.
+    let theirs = cx.update(|cx| file.read(cx).users_txn_open(cx));
+    if rollback && theirs {
+        return Err(bad_args("rollback", USERS_ROLLBACK));
+    }
+    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::file_tools::begin_step(client, &file, what, reason, "is working in this file with you.", AgentState::Idle, cx)?;
         super::record::claim_file(args, &file, ix, cx);
-        let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
+        let (mut out, outcome) = end_empty(file.entity_id(), key, txn, why, rollback, client, cx).await;
         super::file_tools::finish(&file, ix, Some(outcome.into()), cx);
         out["step"] = json!(step);
         out["file"] = json!(id.as_u64());
@@ -595,7 +678,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         cx,
     )?;
     super::record::claim_file(args, &file, ix, cx);
-    let mut out = watch_transaction(client, key, txn, wait, cx).await;
+    let mut out = watch_transaction(client, key, txn, wait, args, cx).await;
     let outcome = match out["status"].as_str() {
         Some("still_open") => "still open",
         Some("committed") => "committed",
@@ -649,11 +732,15 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     let connection = cx.update(|cx| tab.read(cx).connection());
     let title = cx.update(|cx| tab.read(cx).title().to_string());
     let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
-    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
+    let theirs = cx.update(|cx| super::tools::users_txn_open(&tab, cx));
+    if rollback && theirs {
+        return Err(bad_args("rollback", USERS_ROLLBACK));
+    }
+    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, what, &reason, AgentState::Idle, cx);
         super::record::claim_tab(args, &tab, ix, cx);
-        let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
+        let (mut out, outcome) = end_empty(tab.entity_id(), key, txn, why, rollback, client, cx).await;
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(outcome.into()), cx)));
         out["step"] = json!(step);
         return Ok(out);
@@ -676,7 +763,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     if !auto {
         set_waiter(&tab, Some(agent), cx);
     }
-    let mut answer = watch_transaction(client, key, txn, wait, cx).await;
+    let mut answer = watch_transaction(client, key, txn, wait, args, cx).await;
     set_waiter(&tab, None, cx);
     // Said only when Jnana's COMMIT did end it (ended_by jnana): a failed
     // automatic COMMIT leaves the transaction open, and the answer says so.

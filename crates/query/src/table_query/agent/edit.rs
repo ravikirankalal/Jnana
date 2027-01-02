@@ -99,15 +99,20 @@ pub struct AgentEditRefusal {
     pub message: String,
     /// The user's own values stand in the way.
     pub users: bool,
+    /// The agent's own kept changes stand in the way.
+    pub own_kept: bool,
 }
 
 fn refused(message: impl Into<String>) -> AgentEditRefusal {
-    AgentEditRefusal { message: message.into(), users: false }
+    AgentEditRefusal { message: message.into(), users: false, own_kept: false }
 }
 
 fn theirs_stand(message: impl Into<String>) -> AgentEditRefusal {
-    AgentEditRefusal { message: message.into(), users: true }
+    AgentEditRefusal { message: message.into(), users: true, own_kept: false }
 }
+
+/// What the tab keeps not run is the agent's own.
+const OWN_KEPT: &str = "your own changes are kept in this tab, not run: table_rollback forgets them, then edit again";
 
 /// Whether data row `row` of `g` is the one with `key`: how a row is found
 /// again once the table query has moved it.
@@ -124,8 +129,13 @@ impl ResultsControls {
     /// Checks a call by the agent `session`: all of it can be made, or none
     /// of it is.
     pub fn agent_plan_edit(&self, edit: &AgentEdit, session: &str, cx: &App) -> Result<PlannedEdit, AgentEditRefusal> {
-        if self.edit_availability(cx) != EditAvailability::Enabled {
-            return Err(refused("this table's rows can't be edited (it needs a primary key, and a table rather than a view)"));
+        // Said as the toggle says it: "no primary key" only when that is the
+        // check's answer.
+        match self.edit_availability(cx) {
+            EditAvailability::Enabled => {}
+            EditAvailability::Disabled(why) => return Err(refused(format!("this table's rows can't be edited now. {why}"))),
+            EditAvailability::FromQuery(_) => return Err(refused("the tab shows the results of the user's own statement, not the table's rows")),
+            EditAvailability::Hidden => return Err(refused("this tab is not a table tab")),
         }
         let grid = self.grid().ok_or_else(|| refused("the tab shows no rows yet"))?;
         // While the rows are read again the open changes are on the old grid:
@@ -142,6 +152,9 @@ impl ResultsControls {
             if cell || edit.delete.iter().any(|&row| on(row)) {
                 return Err(theirs_stand("the user is typing there now: tell them, rather than trying again"));
             }
+        }
+        if self.agent_own_kept(session) {
+            return Err(AgentEditRefusal { message: OWN_KEPT.into(), users: false, own_kept: true });
         }
         if self.edits.journal.stop().is_some() {
             return Err(theirs_stand("changes are kept and not run in this tab; the user runs or forgets them first"));
@@ -451,6 +464,9 @@ impl ResultsControls {
         if self.agent_user_typing(cx) {
             return Err("the user is typing in this table".into());
         }
+        if self.agent_own_kept(session) {
+            return Err(OWN_KEPT.into());
+        }
         if self.edits.journal.stop().is_some() {
             return Err("changes are kept and not run in this tab; the user runs or forgets them first".into());
         }
@@ -487,6 +503,12 @@ impl ResultsControls {
         }
         cx.notify();
         Ok(before)
+    }
+
+    /// How many of agent `session`'s changes the user's Undo took out of
+    /// transaction `txn`, where that emptied and closed it.
+    pub fn agent_changes_the_user_undid(&self, txn: jnana_db::TxnId, session: &str) -> usize {
+        self.edits.emptied.as_ref().filter(|(id, _)| *id == txn).map_or(0, |(_, taken)| taken.iter().filter(|s| *s == session).count())
     }
 
     /// Where the undo of `ids` stands; `before` as [`Self::agent_undo`] gave.

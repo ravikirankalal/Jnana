@@ -85,6 +85,36 @@ fn a_merge_announced_after_the_list_changed_keeps_the_tabs(cx: &mut TestAppConte
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(kept, cx)));
 }
 
+/// A file open on both copies, restored and unused, stays open twice where
+/// one of the two holds text the file doesn't.
+#[gpui_kit::test]
+fn a_merge_closes_no_tab_that_holds_text_its_file_does_not(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (kept, dropped) = own_pair(cx, "Shop held text", |_| {});
+    let path = config_dir().join(format!("merge-held-{}.sql", Uuid::new_v4()));
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let open = |ui: &Ui, cx: &mut TestAppContext, id: Uuid| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+        let tab = ui.front(cx);
+        // As restored at launch, and not used since.
+        cx.update(|cx| tab.update(cx, |t, cx| t.set_held(true, cx)));
+        tab
+    };
+    let ours = open(&ui, cx, kept);
+    let theirs = open(&ui, cx, dropped);
+    cx.update(|cx| theirs.update(cx, |t, cx| t.simulate_changed_on_disk("SELECT 2;", cx)));
+    cx.run_until_parked();
+
+    ui.act(cx, move |_, cx| {
+        let plan = MergePlan::Ask { keep: kept, drop: dropped, differences: Vec::new(), password: PasswordPick::Kept };
+        ProfileStore::global(cx).update(cx, |s, cx| s.merge(&plan, MergeChoice::Stricter { password: PasswordPick::Kept }, true, cx));
+    });
+    let tabs = ui.workspace.read_with(cx, |ws, _| ws.all_query_tabs());
+    assert!(tabs.contains(&ours) && tabs.contains(&theirs), "both stay");
+
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.delete(kept, cx)));
+}
+
 /// A second saved copy of the fixture's connection, changed by `edit`.
 fn save_twin(cx: &mut TestAppContext, name: &str, edit: impl FnOnce(&mut jnana_db::ConnectionProfile)) -> Uuid {
     let mut twin = profile().clone();

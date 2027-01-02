@@ -1,12 +1,12 @@
 //! Phase 24, the tab strip's overflow indicator: three options for showing,
 //! at the strip's edge, that tabs lie out of view. Today nothing does: when
 //! the strip scrolls, the only sign is a tab cut by the edge. The board is
-//! the strip in one fixed state: nine numbered tabs of which four and a half fit, then the "+" and the tab list
-//! beside it; once with the strip at its start (everything hidden lies on the
+//! the strip in one fixed state: nine numbered tabs of which four and a half fit, the tab list before it and the "+"
+//! after it; once with the strip at its start (everything hidden lies on the
 //! right) and once scrolled to the middle (tabs hidden on both sides).
 //!
 //! Not here: the live strip (it does not change until one option is approved),
-//! the tab list menu itself (the bar end's "Tab list" opens it today), and the
+//! the tab list menu itself ("Tab list" before the tabs opens it), and the
 //! tab widths (`tab_widths`, the one policy). The tabs drawn are stand-ins at a
 //! fixed width: their look is the real tab's (`tab_prefix`, `tab_label`).
 //!
@@ -49,7 +49,7 @@ use crate::{Board, EntryPoint};
 /// the others exist today and are what the user falls back on.
 const OPENS: &[EntryPoint] = &[
     EntryPoint { place: "the indicator at the strip's end edge (options B and C)", opens: "scrolls the strip one page toward it, so the hidden tabs come into view", new: true },
-    EntryPoint { place: "the bar end's Tab list button", opens: "the list of every tab, hidden ones included (unchanged)", new: false },
+    EntryPoint { place: "the Tab list button before the tabs", opens: "the list of every tab, hidden ones included (unchanged)", new: false },
     EntryPoint { place: "the trackpad or wheel over the strip", opens: "scrolls the strip (unchanged)", new: false },
     EntryPoint { place: "⌘⇧[ and ⌘⇧] (previous and next tab)", opens: "the neighbouring tab, scrolled into view (unchanged; no new shortcut, none clashes)", new: false },
 ];
@@ -132,7 +132,7 @@ enum Indicator {
     Arrows,
 }
 
-/// The strip at `offset` tab widths from its start: the scrolling part (with its indicator for `option`), then "+" and the list.
+/// The strip at `offset` tab widths from its start: the tab list, the scrolling part (with its indicator for `option`), then "+".
 fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
     let id = SharedString::from(id.to_string());
     let theme = cx.theme();
@@ -177,6 +177,7 @@ fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
         .gap_1()
         .px_2()
         .bg(theme.title_bar)
+        .child(div().flex_none().mr(rems(0.45)).child(IconButton::in_bar(SharedString::from(format!("{id}-list")), AppIcon::TabList, "Tab list")))
         .children(match option {
             Indicator::Arrows => Some(arrow(left, "left")),
             Indicator::Count => left_edge,
@@ -189,7 +190,6 @@ fn strip(id: &str, offset: f32, option: Indicator, cx: &App) -> AnyElement {
             Indicator::Fade => None,
         })
         .child(IconButton::in_bar(SharedString::from(format!("{id}-new")), AppIcon::Add, "New query tab"))
-        .child(IconButton::in_bar(SharedString::from(format!("{id}-list")), AppIcon::TabList, "Tab list"))
         .into_any_element()
 }
 

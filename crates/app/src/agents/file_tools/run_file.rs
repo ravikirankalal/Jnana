@@ -17,7 +17,7 @@ use super::answer::{file_transaction, run_file_answer};
 use super::left::{closed_before_the_run, say_left, tab_closed};
 use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
 use super::naming::{name_statements, names_json, names_landed};
-use super::segments::{CARD_CHANGED, plan_segments, run_segments};
+use super::segments::{CARD_CHANGED, KEPT_OUT, plan_segments, run_segments};
 use super::settle::settle_when_ended;
 use super::unsent::{WAITING_OUTCOME, connecting_answer, list_unsent_in_tab, still_to_run, unsent_cause, unsent_json};
 use jnana_query::CardSql;
@@ -47,6 +47,12 @@ fn say_card_changed(out: &mut Value, shown: &str, now: &str, ran_some: bool, alw
 pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads in Activity"))?.to_string();
+    // The tab's text is not the file's, and running would write names into
+    // it: refused until the user has chosen between them.
+    if cx.update(|cx| file.read(cx).asks_about_disk()) {
+        show(&file, t, cx)?;
+        return Err(super::changed_on_disk(&file, "nothing ran", cx));
+    }
     // The connection waits for the macOS keychain: nothing can run, so no
     // card is shown and the answer says so at once, as run does (live
     // MariaDB retest: a card waited 10 minutes and never said why).
@@ -93,6 +99,21 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         terminals.retain(|tab| open.contains(tab));
         crate::agents::halt::ticket(client, args, &terminals, Some(&file), cx)
     });
+    // The tab's earlier writes of this agent were rolled back behind it:
+    // its next write or COMMIT there is not sent (`unsaved`).
+    let (writes, rolls_back, what) = cx.update(|cx| {
+        let Some((_, engine)) = access else { return (false, false, String::new()) };
+        let f = file.read(cx);
+        let text = f.sql(cx);
+        let chosen = match statement {
+            Some(n) => jnana_db::sql::split_statements_in(&text, engine, f.server_settings(cx)).into_iter().nth(n.saturating_sub(1)).unwrap_or_default(),
+            None => text,
+        };
+        (crate::agents::unsaved::changes_or_commits(&chosen, engine), crate::agents::unsaved::rolls_back(&chosen, engine), chosen)
+    });
+    if writes && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, file.entity_id(), file.read(cx).connection(cx), &what, t, cx)) {
+        return Err(e);
+    }
     match access {
         // Reads run as they are. A write never runs unchecked: like
         // procedural code it waits for the user's Run it on the approval
@@ -198,6 +219,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     {
         return Err(bad_args("statement", format!("the file has {count} statements; \"statement\" is 1-based")));
     }
+    // An agent sends nothing into your transaction, reads too.
+    let (first, last) = statement.map_or((1, count), |n| (n, n));
+    if cx.update(|cx| file.read(cx).agent_kept_out(first, last, cx)) {
+        return Err(err(Code::NeedsUser, format!("{KEPT_OUT}: nothing was run. Run it in a terminal of your own (run with connection), or call wait_transaction.")));
+    }
     // Closed while the card waited: nothing is written into it or sent.
     if cx.update(|cx| tab_closed(&file, t, cx)) {
         let chosen = cx.update(|cx| {
@@ -246,6 +272,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         let now = cx.update(|cx| file.read(cx).sql(cx));
         say_card_changed(&mut out, shown, &now, false, on_card.as_ref().is_some_and(|c| c.1.is_some()));
         return Ok(out);
+    }
+    // Changed on disk while the card waited: as above.
+    if cx.update(|cx| file.read(cx).asks_about_disk()) {
+        show(&file, t, cx)?;
+        return Err(super::changed_on_disk(&file, "nothing ran", cx));
     }
     // The user's edits since the agent saw the file: this run is of them.
     let users = cx.update(|cx| changed_by_user(&file, cx));
@@ -334,9 +365,42 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // Where Activity's log stood before this run: its step's last word is
     // read from what the run logged after it (settle_when_ended).
     let log_mark = cx.update(|cx| jnana_connections::StatementLog::try_global(cx).map_or(0, |l| l.read(cx).activity().last_seq()));
-    let halted = |cx: &gpui_kit::App| ticket.stopped(t, cx);
+    // Asked before each part is sent: a rollback that came since the call
+    // began keeps the rest back.
+    let halted = |cx: &gpui_kit::App| {
+        ticket.stopped(t, cx).or_else(|| {
+            let f = file.read(cx);
+            (writes && (f.txn_gone() || crate::agents::unsaved::pending(client, file.entity_id(), f.connection(cx), t, cx))).then_some(crate::agents::unsaved::REST_NOT_SENT)
+        })
+    };
+    cx.update(|cx| {
+        if !writes && !rolls_back {
+            return;
+        }
+        let key = file.read(cx).own_session_key(cx);
+        // The session holds it to what it builds on, as it takes each part;
+        // not a run that ends that one itself.
+        let builds = crate::agents::unsaved::builds_on(client, key, cx).filter(|_| writes && !rolls_back);
+        file.update(cx, |f, _| f.set_needs_txn(builds));
+        crate::agents::unsaved::sending(client, file.entity_id(), key, &what, engine, cx);
+    });
     let card = carded.as_ref().map(|(_, card)| card);
-    let all = run_segments(&file, segments, &statements, request, &name, &reason, card, wait, &halted, t.window, cx).await?;
+    let all = run_segments(&file, segments, &statements, request, &name, &reason, card, wait, &halted, t.window, cx).await;
+    // The session refused a part: what it builds on was rolled back as it
+    // was sent.
+    let refused = cx.update(|cx| {
+        let refused = file.read(cx).txn_gone();
+        file.update(cx, |f, _| f.set_needs_txn(None));
+        refused
+    });
+    cx.update(|cx| {
+        // A tab takes its session as it first runs: noted on it then.
+        if writes {
+            let going = all.as_ref().is_ok_and(|all| all.timed_out);
+            crate::agents::unsaved::ran(client, file.entity_id(), file.read(cx).own_session_key(cx), going, cx);
+        }
+    });
+    let all = all?;
     let timed_out = all.timed_out;
     // The row says how many statements failed ("1 failed").
     // (Not the statement a closed tab cancelled.)
@@ -513,7 +577,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     } else if always_allowed.is_none() && !covered.is_empty() {
         out["approved_on_card"] = json!(false);
     }
-    let outcome = if all.halted == Some(CARD_CHANGED) {
+    let outcome = if all.halted == Some(crate::agents::unsaved::REST_NOT_SENT) {
+        "not run: its earlier changes were rolled back".to_string()
+    } else if all.halted == Some(CARD_CHANGED) {
         if all.ran.is_empty() { "not run: the file changed".to_string() } else { "stopped: the file changed".to_string() }
     } else if all.halted.is_some_and(|why| why.starts_with("the tab ")) {
         if all.ran.is_empty() { "not run: session lost".to_string() } else { "stopped: session lost".to_string() }
@@ -544,8 +610,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             if let Some(key) = key {
                 crate::agents::wait_tools::note_file_session(file.entity_id(), key, cx);
             }
-            let f = file.read(cx);
-            crate::agents::tools::transaction_of(key, f.connection(cx)?, cx)
+            crate::agents::tools::transaction_of_file(file.read(cx), cx)
         });
         let id = file.entity_id().as_u64();
         out["transaction"] = file_transaction(txn, id);
@@ -616,5 +681,28 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         settle_when_ended(&file, ix, log_mark, slow, cx);
     }
     calm_strip(client, &file, step, cx);
+    // Rolled back behind the run as it came to a part: thrown, as a call
+    // that began after it would be, with what did and didn't go.
+    if refused {
+        // The end's own event may still be on its way here.
+        for _ in 0..20 {
+            if cx.update(|cx| crate::agents::unsaved::pending(client, file.entity_id(), file.read(cx).connection(cx), t, cx)) {
+                break;
+            }
+            sleep(cx, Duration::from_millis(50)).await;
+        }
+    }
+    if (refused || all.halted == Some(crate::agents::unsaved::REST_NOT_SENT))
+        && let Some(mut e) = cx.update(|cx| crate::agents::unsaved::refuse(client, file.entity_id(), file.read(cx).connection(cx), &what, t, cx))
+    {
+        if let (Some(extra), Value::Object(mut told)) = (e.extra.take(), out) {
+            told.remove("message");
+            if let Value::Object(extra) = extra {
+                told.extend(extra.into_iter().filter(|(k, _)| k != "not_run"));
+            }
+            e.extra = Some(Value::Object(told));
+        }
+        return Err(e);
+    }
     Ok(out)
 }

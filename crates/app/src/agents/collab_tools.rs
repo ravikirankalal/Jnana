@@ -189,6 +189,12 @@ pub(super) fn front(t: &Target, needed: bool, cx: &mut AsyncApp) -> bool {
 /// Starts a step on the tab's connection: its number, its Activity entry,
 /// and the agent's state. Shared by `run` and the tools here.
 pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reason: &str, state: AgentState, cx: &mut AsyncApp) -> (u32, usize) {
+    begin_step_of(tab, by, title, None, reason, state, cx)
+}
+
+/// [`begin_step`] for a statement: its SQL is the step's from the start, so
+/// what is kept of the row never holds it as words.
+pub(super) fn begin_step_of(tab: &Entity<TerminalTab>, by: RunBy, title: &str, sql: Option<&str>, reason: &str, state: AgentState, cx: &mut AsyncApp) -> (u32, usize) {
     cx.update(|cx| {
         let (connection, agent) = {
             let t = tab.read(cx);
@@ -202,7 +208,7 @@ pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reas
             s.set_agent(connection, &agent, cx);
             s.arrive(connection, cx);
             let step = s.next_step(connection);
-            let entry = Entry { step: Some(step), by, actor: Some(agent.clone()), title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), ..Entry::default() };
+            let entry = Entry { step: Some(step), by, actor: Some(agent.clone()), title: title.to_string(), sql: sql.map(str::to_string), reason: reason.to_string(), tab: Some(tab.downgrade()), ..Entry::default() };
             let ix = s.push(connection, entry, cx);
             s.set_state(connection, state, cx);
             (step, ix)
@@ -400,10 +406,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                         "running": q.is_running(),
                         // Its own session's open transaction, as run_file
                         // answers it ({open: false} when none).
-                        "transaction": q
-                            .connection(cx)
-                            .and_then(|c| super::tools::transaction_of(q.session_key(cx), c, cx))
-                            .unwrap_or_else(|| json!({ "open": false })),
+                        "transaction": super::tools::transaction_of_file(q, cx).unwrap_or_else(|| json!({ "open": false })),
                     })
                 })
                 .collect()
@@ -505,6 +508,7 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let cancelled = cx.update(|cx| super::approval::cancel_approvals(&tab, "its terminal was closed", cx));
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(super::errors::still_opening)?;
     log::info!("tab close asked: an agent's close_terminal tool");
+    cx.update(|cx| super::session_state::news::agent_did(client, jnana_connections::acts::Did::Closed, tab.entity_id(), cx));
     cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.holding_panels(|w| w.close_terminal(&tab, window, cx)))).map_err(window_gone)?;
     Ok(close_answer(&title, writes.is_some(), cancelled))
 }
@@ -559,6 +563,7 @@ fn rename_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     }
     let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Renamed the terminal “{old}” to “{name}”"), &reason, AgentState::Idle, cx);
     let by = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "Agent".into());
+    cx.update(|cx| super::session_state::news::agent_did(client, jnana_connections::acts::Did::Renamed, tab.entity_id(), cx));
     cx.update(|cx| tab.update(cx, |tab, cx| tab.set_given_name(&name, Some(by), cx)));
     cx.update(|cx| {
         let connection = tab.read(cx).connection();
@@ -672,6 +677,15 @@ pub(super) fn ask_target(client: ClientId, args: &Value, t: &Target, cx: &mut As
 /// end of the wait: the box goes and the agent hears not_run, no_answer
 /// (AN9), never "waiting".
 async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // What is put in the prompt is whole (`whole_input`).
+    let tab = ask_target(client, args, t, cx).ok().map(|(tab, _)| tab);
+    let Some(whole) = super::tools::whole_input(args, tab.as_ref(), cx) else { return ask_whole(client, args, t, cx).await };
+    let mut result = ask_whole(client, &whole, t, cx).await;
+    super::tools::say_terminator_added(&mut result);
+    result
+}
+
+async fn ask_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
     let reason = reason_arg(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
@@ -684,6 +698,13 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         });
     }
     let engine = cx.update(|cx| tab.read(cx).engine());
+    // A write or COMMIT over changes rolled back behind it is not even
+    // handed over, once (`unsaved`).
+    if super::unsaved::changes_or_commits(&sql, engine)
+        && let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab.entity_id(), Some(tab.read(cx).connection()), &sql, t, cx))
+    {
+        return Err(e);
+    }
     let names = super::names::require(args, &sql, engine)?;
     let name = names.first().cloned().unwrap_or_default();
     // Stuck fix: on a lost or connecting terminal nothing is handed over;
@@ -714,7 +735,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             if cx.update(|cx| tab.read(cx).ask().is_none() && !tab.read(cx).input(cx).trim().is_empty()) {
                 return Err(busy("the user has unfinished input in that prompt, so nothing was put there: call again once it is empty, or ask them in your own chat"));
             }
-            let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, waiting, cx);
+            let (step, ix) = begin_step_of(&tab, RunBy::Assisted, &sql, Some(&sql), &reason, waiting, cx);
             super::record::claim_tab(args, &tab, ix, cx);
             name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);
             cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &name, &reason, Some(step), guest.as_deref(), window, cx)))
@@ -723,6 +744,8 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             (step, ix)
         }
     };
+    // A request's: a code run that ends now asks the terminal about it.
+    cx.update(|cx| super::approval::note_asked(args, &tab, &sql, cx));
     front(t, true, cx);
     let started = Instant::now();
     let outcome = loop {
@@ -737,8 +760,22 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 "not_run": [sql],
             }));
         }
-        if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome())) {
+        // Only this ask's outcome: a later one in the tab is another step's.
+        if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome_of(step))) {
             break Some(o);
+        }
+        // Its code run stopped or ended: the statement leaves the prompt.
+        if let Some(why) = cx.update(|cx| super::halt::run_over(args, cx)) {
+            let _ = cx.update_window(t.window, |_, window, cx| tab.update(cx, |t, cx| t.end_request_unanswered(&sql, window, cx)));
+            end_step(connection, step, &format!("not run: {why}"), cx);
+            set_state(&tab, AgentState::Idle, cx);
+            return Ok(json!({
+                "step": step,
+                "status": "not_run",
+                "why": "run_over",
+                "message": format!("Your statement was taken out of the user's prompt: {why}. It didn't run and won't."),
+                "not_run": [sql],
+            }));
         }
         // The user released the connection: the statement left the prompt.
         if let Some(released) = cx.update(|cx| super::release::during(client, connection, started, cx)) {
@@ -758,7 +795,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             // says "Not run · no answer". The user's run may have started
             // just now: that outcome wins.
             let ended = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.end_request_unanswered(&sql, window, cx))).unwrap_or(false);
-            let late = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome()));
+            let late = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome_of(step)));
             break late.or(ended.then_some(AskOutcome::NoAnswer));
         }
         sleep(cx, POLL).await;
@@ -809,6 +846,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         }
         Some(AskOutcome::Ran { block, sql, edited }) => {
             cx.update(|cx| {
+                super::approval::note_sent(args, cx);
                 AgentSteps::global(cx).update(cx, |s, cx| {
                     s.update(
                         connection,

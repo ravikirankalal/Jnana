@@ -6,8 +6,11 @@
 //! Close tabs to the right and session.txt all read this order.
 //!
 //! The tabs themselves stay where they are kept (`ConnTabs` for query tabs,
-//! `terminals`); this keeps only their order, by entity id. A
-//! tab it hasn't seen (none should be) goes last, in the old order.
+//! `terminals`); this keeps only their order, by entity id. A tab it hasn't
+//! seen (none should be) goes last, in the old order.
+//!
+//! Not here: closing several at once (close_others.rs), how a tab of each
+//! kind closes (files.rs, terminal_ui.rs, schema_ui.rs, edit_ui.rs).
 
 use gpui_kit::{Entity, EntityId};
 use jnana_query::QueryTab;
@@ -178,6 +181,15 @@ impl Workspace {
     /// The current connection's bar, by entity id (what the bar draws, its clicks and ⌘⇧[ ⌘⇧] follow).
     pub fn bar_order_ids(&self) -> Vec<EntityId> {
         self.conns.active_id().map(|c| self.bar_tabs(c).iter().map(BarTab::entity_id).collect()).unwrap_or_default()
+    }
+
+    /// The tabs right of tab `id` in `connection`'s bar, of every kind.
+    pub(super) fn tabs_right_of(&self, connection: Uuid, id: EntityId) -> Vec<BarTab> {
+        let mut bar = self.bar_tabs(connection);
+        match bar.iter().position(|t| t.entity_id() == id) {
+            Some(ix) => bar.split_off(ix + 1),
+            None => Vec::new(),
+        }
     }
 
     /// The tab in front of `connection` among [`Self::bar_tabs`]; `None`

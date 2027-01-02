@@ -92,6 +92,7 @@ pub(crate) fn auto_rollback_why(cause: jnana_db::RollbackCause, limit: Option<st
         C::Server => "the server rolled it back".to_string(),
         C::Failed => "a statement in it failed".to_string(),
         C::User => "you rolled it back".to_string(),
+        C::Agent => "the agent rolled it back".to_string(),
     }
 }
 

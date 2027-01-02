@@ -81,6 +81,13 @@ pub(super) struct Driver {
     snapshots: BTreeMap<ActionId, Vec<RowValues>>,
     /// The agent whose undo is asked for; `None`: the user's.
     pub(super) undo_by: Option<jnana_db::AgentNote>,
+    /// The same for the undo sent last: it says who emptied a transaction.
+    undone_by: Option<jnana_db::AgentNote>,
+    /// The sessions of the agents' changes the user's Undo took out of this
+    /// transaction, one for each change.
+    taken: Vec<String>,
+    /// The transaction the user's Undo emptied, and the [`Self::taken`] of it.
+    pub(super) emptied: Option<(TxnId, Vec<String>)>,
     /// The table query is on its way: nothing is sent meanwhile.
     pub(super) reading: bool,
     /// It waits for the statement in flight.
@@ -363,6 +370,9 @@ impl ResultsControls {
     }
 
     fn began(&mut self, id: TxnId, key: Option<SessionKey>, db: Arc<dyn EditDb>, cx: &mut Context<Self>) {
+        if self.edits.txn.is_none_or(|open| open.id != id) {
+            self.edits.taken.clear();
+        }
         self.edits.txn = Some(OpenEdits { id, key });
         self.edits.db = Some(db);
         self.ran_on_server(cx);
@@ -384,6 +394,9 @@ impl ResultsControls {
         };
         self.edits.agent.end_actor = self.edits.agent.ending_for();
         let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.agent.ender.take(), ..Default::default() };
+        if by.agent.is_none() {
+            jnana_connections::acts::by_user(self.tab.entity_id(), jnana_connections::acts::Did::Ended, cx);
+        }
         self.tab_changed(cx);
         self.end_sent(db.clone(), cx);
         cx.spawn(async move |this, cx| {
@@ -411,7 +424,8 @@ impl ResultsControls {
             return;
         };
         let what = super::edit_undo::undo_words(self.edits.journal.undoing_changes());
-        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.undo_by.take(), ..Default::default() };
+        self.edits.undone_by = self.edits.undo_by.take();
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.undone_by.clone(), ..Default::default() };
         self.tab_changed(cx);
         cx.spawn(async move |this, cx| {
             let answer = Answer::Undone(savepoint, call(&db, db.undo(open.id, savepoint, what, by), cx).await);
@@ -432,7 +446,15 @@ impl ResultsControls {
         self.end_sent(db.clone(), cx);
         self.gone(cx);
         self.note_end("rolled_back", super::agent::EndedBy::Jnana, Some("undone"), 0);
-        let by = EditBy::from(Some(self.tab.entity_id().as_u64()));
+        // Whose undo emptied it says whose the end is: an agent's own undo
+        // is never its loss; the user's is one where it took an agent's
+        // change.
+        let agent = self.edits.undone_by.take();
+        let taken = std::mem::take(&mut self.edits.taken);
+        if agent.is_none() && !taken.is_empty() {
+            self.edits.emptied = Some((open.id, taken));
+        }
+        let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, ..Default::default() };
         cx.spawn(async move |this, cx| {
             _ = call(&db, db.roll_back(open.id, by), cx).await;
             _ = this.update(cx, |this, cx| this.answered(Answer::Closed, cx));
@@ -543,7 +565,13 @@ impl ResultsControls {
             Answer::Ran(_, Err(failure)) | Answer::Committed(Err(failure)) => self.failed(failure, cx),
             Answer::Undone(savepoint, Ok(())) => {
                 self.put_back_from(savepoint, cx);
+                let agents: Vec<(ActionId, String)> =
+                    self.edits.journal.actions().iter().filter_map(|a| a.by.as_ref().map(|by| (a.id, by.session.clone()))).collect();
                 let rows = self.edits.journal.undone(savepoint);
+                if self.edits.undone_by.is_none() {
+                    let left = self.edits.journal.actions();
+                    self.edits.taken.extend(agents.into_iter().filter(|(id, _)| !left.iter().any(|a| a.id == *id)).map(|(_, session)| session));
+                }
                 self.drop_rows(&rows, cx);
                 self.close_empty(cx);
             }
@@ -957,12 +985,18 @@ impl ResultsControls {
 
     /// Roll everything back. A statement still running is stopped.
     pub fn roll_back_edits(&mut self, cx: &mut Context<Self>) {
+        self.roll_back_as(None, cx);
+    }
+
+    /// [`Self::roll_back_edits`], asked for by `agent` (its own stop), so the
+    /// session records whose rollback it is.
+    pub(super) fn roll_back_as(&mut self, agent: Option<jnana_db::AgentNote>, cx: &mut Context<Self>) {
         // What is being typed goes with the rest, on the user's word.
         if let Some(grid) = self.grid() {
             grid.update(cx, |t, _| t.delegate_mut().cancel_edit());
         }
         self.take_typed(cx);
-        self.edits.agent.ender = None;
+        self.edits.agent.ender = agent;
         self.edits.journal.ask_rollback();
         if self.edits.busy && !self.edits.journal.is_committing() {
             self.edits.stopped_by_agent = false;

@@ -44,6 +44,20 @@ fn file_error(text: &str) -> Value {
     e
 }
 
+/// Takes `result`'s own typed rows out of it (returned), and puts each of
+/// its `more_results`' on that entry, under the names used everywhere.
+fn typed_in_place(result: &mut Value) -> Option<Value> {
+    let fields = result.as_object_mut()?;
+    for more in fields.get_mut("more_results").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(entry) = more.as_object_mut()
+            && let Some(Value::Object(typed)) = entry.remove("typed")
+        {
+            entry.extend(typed);
+        }
+    }
+    fields.remove("typed")
+}
+
 /// `run_file`'s answer: one entry per statement that ran (its name from
 /// the file, status, rows or rows changed, message, time; the result
 /// shown, cut as in run, on its own entry), `status` (`failed` with the
@@ -86,7 +100,7 @@ pub(super) fn run_file_answer(
                 "name": name,
                 "sql": r.sql,
                 "status": status,
-                "rows": r.rows,
+                "row_count": r.rows,
                 "rows_changed": r.affected,
                 "message": message,
                 "elapsed_ms": r.elapsed_ms,
@@ -134,6 +148,13 @@ pub(super) fn run_file_answer(
             } else if i == shown && r.body == "rows" {
                 v["result"] = result.clone().unwrap_or(Value::Null);
             }
+            // The first result's typed rows are the statement's own; a later
+            // one's (a CALL's) are on its entry of `more_results`.
+            if let Some(Value::Object(typed)) = v.get_mut("result").and_then(typed_in_place)
+                && let Some(fields) = v.as_object_mut()
+            {
+                fields.extend(typed);
+            }
             v
         })
         .collect();
@@ -156,6 +177,9 @@ pub(super) fn run_file_answer(
         format!("{failed} of {total} {noun} failed{why}")
     });
     let names: Vec<Value> = statements.iter().map(|s| s["name"].clone()).collect();
+    // The statements hold their typed rows: not twice.
+    let mut result = result;
+    result.as_mut().and_then(typed_in_place);
     let mut out = json!({
         "step": step,
         "status": status,

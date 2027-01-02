@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
-use jnana_query::{CardSql, QueryTab, TextFormat, Tone};
+use jnana_query::{CardSql, QueryTab, ResultRows, TextFormat, Tone};
 use serde_json::{Value, json};
 
 use super::RESULT_ROWS;
@@ -18,7 +18,11 @@ use super::confirm::{CONFIRM_WAIT, possible_reasons};
 use super::file_run::{Asked, FileRun, Ran, Which};
 use crate::agents::errors::{AgentError, window_gone};
 use crate::agents::prompts::Registered;
-use crate::agents::tools::sleep;
+use crate::agents::tools::{MAX_BYTES, add_rows, sleep};
+
+/// Why an agent's run sends nothing into a file tab whose open transaction
+/// isn't its own.
+pub(super) const KEPT_OUT: &str = "the user has a transaction open in this file tab";
 
 /// Why a part of a run the user allowed on a card was not sent.
 pub(super) const CARD_CHANGED: &str = "the file changed while the approval card waited, so it no longer holds what was allowed";
@@ -51,6 +55,15 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             // The tab lost its session while the card waited: nothing is sent.
             if let Some(why) = file.update(cx, |f, cx| f.hold_send(cx)) {
                 return Some(why);
+            }
+            // Nor into a transaction of the user's, opened since or not.
+            let (first, last) = match &which {
+                Which::Script => (1, file.read(cx).statement_count()),
+                Which::One(n) | Which::Answered(n, _) => (*n, *n),
+                Which::Range(a, b) => (*a, *b),
+            };
+            if file.read(cx).agent_kept_out(first, last, cx) {
+                return Some(KEPT_OUT);
             }
             file.update(cx, |f, cx| {
                 // History keeps the agent's reason with the run's name ("Why").
@@ -182,7 +195,9 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
     let sqlplus = cx.update(|cx| file.read(cx).sqlplus_stop().cloned());
     // The user closed the tab (or disconnected) while this part went on.
     let left = cx.update(|cx| file.read(cx).left());
-    Ok(cx.update(|cx| {
+    // Each result's rows, shared with its grid, to type off the UI thread.
+    let to_type = std::cell::RefCell::new(Vec::new());
+    let mut run = cx.update(|cx| {
         let f = file.read(cx);
         let messages: Vec<Value> = f
             .messages()
@@ -201,6 +216,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             let g = grid.read(cx).delegate();
             let rows = g.export_rows();
             let n = rows.len().min(RESULT_ROWS);
+            // The same rows typed, for code (`answer.rs` puts them on the
+            // statement): their place in `to_type` until they are.
+            let typed = to_type.borrow().len();
+            to_type.borrow_mut().push((rows.clone(), g.truncated()));
             let shown = rows.only(&(0..n).collect::<Vec<_>>()).for_an_agent();
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
             let mut out = json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() });
@@ -210,6 +229,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             if shown.unshown() > 0 {
                 out["values_not_shown"] = json!(jnana_query::not_shown_note(shown.unshown()));
             }
+            out["typed"] = json!(typed);
             out
         };
         let result = f.shown_results().map(|grid| grid_json(&grid));
@@ -273,7 +293,43 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             part_end: None,
             connecting: None,
         }
-    }))
+    });
+    type_rows(&mut run, to_type.into_inner(), cx).await;
+    Ok(run)
+}
+
+/// Types each result's rows away from the UI thread and puts them where
+/// `run`'s results marked their place.
+async fn type_rows(run: &mut FileRun, rows: Vec<(ResultRows, bool)>, cx: &mut AsyncApp) {
+    if rows.is_empty() {
+        return;
+    }
+    let made = cx
+        .background_spawn(async move {
+            rows.into_iter()
+                .map(|(rows, cut)| {
+                    let mut typed = json!({});
+                    add_rows(&mut typed, rows.columns(), rows.rows(), rows.len(), cut, MAX_BYTES);
+                    typed
+                })
+                .collect::<Vec<Value>>()
+        })
+        .await;
+    for result in run.ran.iter_mut().filter_map(|r| r.result.as_mut()).chain(run.result.as_mut()) {
+        put_typed(result, &made);
+        for more in result.get_mut("more_results").and_then(Value::as_array_mut).into_iter().flatten() {
+            put_typed(more, &made);
+        }
+    }
+}
+
+/// The typed rows at the place `result` marked for them.
+fn put_typed(result: &mut Value, made: &[Value]) {
+    if let Some(mark) = result.get_mut("typed")
+        && let Some(typed) = mark.as_u64().and_then(|i| made.get(i as usize))
+    {
+        *mark = typed.clone();
+    }
 }
 
 /// What run_file starts, given `statement` (one, 1-based) or the whole

@@ -5,15 +5,21 @@
 //!
 //! "Close Shop?" has one line for each stake, from what can't be got back to
 //! what merely stops: changes in an open transaction roll back, grid changes
-//! that haven't run are discarded, edits that can't reach their file are
-//! lost, a running query stops, an agent loses the connection. The first line
+//! that haven't run are discarded, edits whose save fails are lost (a file
+//! changed on disk keeps them in a draft, so it is no stake), a running
+//! query stops, an agent loses the connection. The first line
 //! carries the most weight; "Show" brings its tab forward. Cancel, Close
 //! connection. With nothing at stake it closes at once, and the status bar
 //! offers Reopen.
 //!
+//! The same dialog, with only what would stop, asks before several tabs close
+//! together ("Close 3 tabs to the right?"; `close_others.rs`).
+//!
 //! Not here: what is written and remembered (`restore_ui.rs`), the close
 //! itself (`workspace.rs`), ending a session with the tabs kept
 //! (`connection.rs`), the status bar's note (`status_bar.rs`).
+
+use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -23,16 +29,36 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    AnyElement, Context, Entity, EntityId, FontWeight,InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_connections::ConnectionRegistry;
-use jnana_query::QueryTab;
+use jnana_query::{NotWritten, QueryTab};
 use jnana_ui::system::{AgentMark, Answers, DialogWords, MarkColumn, MarkKind, Question as _, StateMark};
 use uuid::Uuid;
 
+use super::bar_order::BarTab;
 use super::{Workspace, connection};
 use crate::agents::closing::Gone;
+
+/// Something a tab's close costs, by what it is: its run, an agent's card,
+/// or edits that can't reach their file.
+pub(super) type Stop = (EntityId, MarkKind);
+
+fn stop_of(stake: &Stake) -> Option<Stop> {
+    let id = match stake.show.as_ref()? {
+        Review::Query(q) => q.entity_id(),
+        Review::Terminal(t) => t.entity_id(),
+        Review::Edit(t) => t.entity_id(),
+    };
+    match &stake.mark {
+        Mark::State(kind) => Some((id, *kind)),
+        Mark::Agent(_) => None,
+    }
+}
+
+/// What the question's go button runs.
+type Then = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 /// One thing closing would cost.
 struct Stake {
@@ -115,15 +141,31 @@ impl Workspace {
         // Edits that can't reach their file.
         for tab in &queries {
             // Tried once more first: a save that works now loses nothing.
-            let failed = tab.update(cx, |t, cx| t.save_for_close(cx));
-            let title = self.query_tab_title(id, tab, cx);
-            let words = match failed {
-                Some(reason) => format!("{title} couldn\u{2019}t be saved: {reason}. Its latest edits are lost"),
-                None if tab.read(cx).edits_unsavable(cx) => format!("Your edits to {title} are lost"),
-                None => continue,
-            };
+            // A file changed on disk loses nothing: its text is kept, and
+            // comes back with the tab (`keep_typed`).
+            let Some(why @ NotWritten::Failed(_)) = tab.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
+            let words = format!("{}. Its latest edits are lost", why.words(&self.query_tab_title(id, tab, cx)));
             stakes.push(Stake { mark: Mark::State(MarkKind::Failed), words: words.into(), show: Some(Review::Query(tab.clone())) });
         }
+        stakes.extend(self.stop_stakes(id, &queries, &terminals, cx));
+        // One that has left is not connected: closing takes nothing from it.
+        if let Some(hold) = crate::agents::hold_of(id, cx).filter(|h| h.left.is_none()) {
+            let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
+            stakes.push(Stake { words: format!("{agent} loses the connection").into(), mark: Mark::Agent(agent), show: None });
+        }
+        stakes
+    }
+
+    /// What closing these tabs of `id` would stop: statements running, and
+    /// what an agent waits for the user to answer.
+    fn stop_stakes(
+        &self,
+        id: Uuid,
+        queries: &[Entity<QueryTab>],
+        terminals: &[Entity<jnana_terminal::TerminalTab>],
+        cx: &mut Context<Self>,
+    ) -> Vec<Stake> {
+        let mut stakes = Vec::new();
         // What runs stops.
         let mut running: Vec<(SharedString, Review)> =
             queries.iter().filter(|q| q.read(cx).is_running()).map(|q| (self.query_tab_title(id, q, cx), Review::Query(q.clone()))).collect();
@@ -141,14 +183,14 @@ impl Workspace {
             program.or_else(|| holder.clone()).map_or_else(|| "The agent".to_string(), |p| crate::agents::shown_name(Some(id), &p, cx))
         };
         let mut waiting: Vec<(String, &str, Review)> = Vec::new();
-        for t in &terminals {
+        for t in terminals {
             let tab = t.read(cx);
             if tab.awaits_approval() || tab.ask().is_some() {
                 let program = tab.agent_name().map(str::to_string);
                 waiting.push((named(program, cx), "statement", Review::Terminal(t.clone())));
             }
         }
-        for q in &queries {
+        for q in queries {
             let tab = q.read(cx);
             if let Some(agent) = tab.delete_asking() {
                 waiting.push((named(Some(agent.to_string()), cx), "deletion", Review::Query(q.clone())));
@@ -160,12 +202,54 @@ impl Workspace {
             let words = format!("{agent}\u{2019}s {what} waiting for your answer won\u{2019}t run");
             stakes.push(Stake { mark: Mark::State(MarkKind::Waiting), words: words.into(), show: Some(review) });
         }
-        // One that has left is not connected: closing takes nothing from it.
-        if let Some(hold) = crate::agents::hold_of(id, cx).filter(|h| h.left.is_none()) {
-            let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
-            stakes.push(Stake { words: format!("{agent} loses the connection").into(), mark: Mark::Agent(agent), show: None });
+        stakes
+    }
+
+    /// Edits of these file tabs that can't reach their files: closing keeps
+    /// them only for ⌘⇧T.
+    fn unsaved_stakes(&self, queries: &[Entity<QueryTab>], cx: &mut Context<Self>) -> Vec<Stake> {
+        let mut stakes = Vec::new();
+        for tab in queries {
+            // Tried once more first: a save that works now loses nothing.
+            let Some(why) = tab.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
+            let file = tab.read(cx).file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let words = match why {
+                NotWritten::ChangedOnDisk => format!("Edits not saved: {file} changed on disk"),
+                NotWritten::BeingChecked => format!("Edits not saved: {file} is being checked for changes on disk"),
+                NotWritten::Failed(reason) => format!("Edits not saved: {file} couldn\u{2019}t be saved: {reason}"),
+            };
+            stakes.push(Stake { mark: Mark::State(MarkKind::Failed), words: words.into(), show: Some(Review::Query(tab.clone())) });
         }
         stakes
+    }
+
+    /// Before several tabs of `id` close together: where something would be
+    /// stopped, or kept only for ⌘⇧T, and isn't yet in `agreed`, one
+    /// question naming it all, then `then` with what was agreed to. Whether
+    /// it asked. What needs a choice (open changes, unsaved text with no
+    /// file) is asked about tab by tab.
+    pub(super) fn ask_before_stopping(
+        &mut self,
+        id: Uuid,
+        closing: &[BarTab],
+        agreed: &[Stop],
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Self, Vec<Stop>, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let queries: Vec<Entity<QueryTab>> = closing.iter().filter_map(|t| if let BarTab::Query(q) = t { Some(q.clone()) } else { None }).collect();
+        let terminals: Vec<_> = closing.iter().filter_map(|t| if let BarTab::Terminal(t) = t { Some(t.clone()) } else { None }).collect();
+        let mut stakes = self.unsaved_stakes(&queries, cx);
+        stakes.extend(self.stop_stakes(id, &queries, &terminals, cx));
+        let stops: Vec<Stop> = stakes.iter().filter_map(stop_of).collect();
+        if stops.iter().all(|stop| agreed.contains(stop)) {
+            return false;
+        }
+        let go = if closing.len() == 1 { "Close tab" } else { "Close tabs" };
+        let then = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| then(ws, stops.clone(), window, cx);
+        self.ask_over_stakes(id, title.to_string().into(), stakes, go, Rc::new(then), window, cx);
+        true
     }
 
     /// Close connection, from anywhere: at once with nothing at stake, else
@@ -181,8 +265,29 @@ impl Workspace {
         }
         let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
         let title: SharedString = format!("Close {name}?").into();
+        let close = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            // Said above: not asked about, and not rolled back.
+            ws.let_go_of_commits(Some(id), cx);
+            let applying = ws.applying_edits(Some(id), cx);
+            ws.stop_applying_then(applying, window, cx, move |ws, window, cx| ws.close_rolling_back(id, window, cx));
+        };
+        self.ask_over_stakes(id, title, stakes, "Close connection", Rc::new(close), window, cx);
+    }
+
+    /// The dialog of `stakes` on `id`: a line each with its Show, then Cancel
+    /// and `go_label`, which runs `then`.
+    fn ask_over_stakes(
+        &mut self,
+        id: Uuid,
+        title: SharedString,
+        stakes: Vec<Stake>,
+        go_label: &'static str,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let said: SharedString = stakes.iter().map(|s| format!("{}.", s.words)).collect::<Vec<_>>().join(" ").into();
-        let stakes = std::rc::Rc::new(stakes);
+        let stakes = Rc::new(stakes);
         let this = cx.entity().downgrade();
         // 440px as drawn (at Jnana's 15px rem), as the transaction guard.
         let width = rems(29.3333).to_pixels(window.rem_size());
@@ -227,15 +332,10 @@ impl Workspace {
                 })
                 .collect();
             let go = {
-                let this = this.clone();
+                let (this, then) = (this.clone(), then.clone());
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
                     window.close_dialog(cx);
-                    _ = this.update(cx, |ws, cx| {
-                        // Said above: not asked about, and not rolled back.
-                        ws.let_go_of_commits(Some(id), cx);
-                        let applying = ws.applying_edits(Some(id), cx);
-                        ws.stop_applying_then(applying, window, cx, move |ws, window, cx| ws.close_rolling_back(id, window, cx));
-                    });
+                    _ = this.update(cx, |ws, cx| then(ws, window, cx));
                 }
             };
             dialog
@@ -259,7 +359,7 @@ impl Workspace {
                         .w_full()
                         .child(div().flex_1())
                         .child(Button::new("close-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("close-go").danger().label("Close connection").on_click(go)),
+                        .child(Button::new("close-go").danger().label(go_label).on_click(go)),
                 )
         });
     }

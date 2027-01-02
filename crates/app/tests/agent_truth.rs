@@ -27,6 +27,150 @@ fn hold(ui: &Ui, cx: &mut TestAppContext) {
     ui.look(cx, |_, _| ());
 }
 
+/// The agent runs a file of `text` in a transaction that then ends by
+/// `cause`, and runs it again; `lost`: whether that second run is refused.
+fn file_run_after_a_rollback(cx: &mut TestAppContext, text: &str, cause: jnana_db::RollbackCause, lost: bool) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::follow_registry_for_test(window, workspace, cx));
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    cx.update(|cx| jnana::agents::give_terminal_for_test(&terminal, cx));
+    let open = json!({ "path": "agent-lost.sql", "text": text, "connection": PROFILE_NAME, "reason": "Freeze" });
+    let opened = answer(&ui, cx, "open_file", open);
+    let holds = |cx: &mut TestAppContext| ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, cx| t.sql(cx).contains("status = 'x'")));
+    pump(&ui, cx, |cx| holds(cx).is_some());
+    let file = holds(cx).expect("the file's tab");
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        file.update(cx, |t, _| {
+            t.simulate(Rc::new(move |script: &str, _, _| {
+                seen.borrow_mut().push(script.to_string());
+                None
+            }))
+        })
+    });
+    let run = json!({ "file": opened["handle"], "reason": "Freeze the accounts" });
+    let id = profile().id;
+    let txn = jnana_db::TxnId::for_test(9);
+    let published = |rev: u64, open: bool| {
+        let now = std::time::Instant::now();
+        let txn = open.then(|| jnana_db::TxnInfo {
+            id: txn,
+            epoch: jnana_db::Epoch::FIRST,
+            opened_by: jnana_db::TxnOrigin::Confirming,
+            opened_at: now,
+            last_activity: now,
+            deadline: None,
+            writes: jnana_db::Writes::for_test(vec!["update accounts set status = 'x'".into()]),
+            rows_changed: 1,
+        });
+        let snapshot = jnana_db::SessionSnapshot { rev, link: jnana_db::Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+        jnana_db::SessionEvent::State(snapshot)
+    };
+    let push = |cx: &mut TestAppContext, events: Vec<jnana_db::SessionEvent>| {
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+        cx.run_until_parked();
+    };
+    // The agent's own run comes first: a transaction open before it had run
+    // anything here would be the user's.
+    let mine = answer(&ui, cx, "run_file", run.clone());
+    assert_eq!(sent.borrow().len(), 1, "{mine}");
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, true)]);
+    let first = answer(&ui, cx, "run_file", run.clone());
+    assert_eq!(sent.borrow().len(), 2, "{first}");
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause, statements: 1, rows_changed: 1 };
+    push(cx, vec![ended, published(2, false)]);
+    let out = answer(&ui, cx, "run_file", run.clone());
+    if !lost {
+        assert_eq!(sent.borrow().len(), 3, "its own answer said it: {out}");
+    } else {
+        assert_eq!((out["code"].as_str(), out["status"].as_str()), (Some("transaction_lost"), Some("not_run")), "{out}");
+        assert_eq!(sent.borrow().len(), 2, "{:?}", sent.borrow());
+        let again = answer(&ui, cx, "run_file", run);
+        assert_eq!(sent.borrow().len(), 3, "told once: {again}");
+    }
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// A file's run after the agent's writes there were rolled back behind it
+/// is not sent, once.
+#[gpui_kit::test]
+fn a_file_run_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppContext) {
+    file_run_after_a_rollback(cx, "update accounts set status = 'x';", jnana_db::RollbackCause::Timeout, true);
+}
+
+/// A COMMIT the server turned into a rollback says so itself: the next run
+/// is not refused for it again.
+#[gpui_kit::test]
+fn a_commit_the_server_rolled_back_is_not_refused_again(cx: &mut TestAppContext) {
+    file_run_after_a_rollback(cx, "update accounts set status = 'x';\ncommit;", jnana_db::RollbackCause::Server, false);
+}
+
+/// Reading the schema of a connection another agent holds leaves the panel
+/// that agent's; the read's row is the reader's own.
+#[gpui_kit::test]
+fn a_catalog_read_on_anothers_connection_leaves_it_theirs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let fake = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    fake.set_objects(vec![jnana_db::DbObject { schema: "public".into(), name: "orders".into(), kind: jnana_db::ObjectKind::Table, row_estimate: None, size_bytes: None }]);
+    fake.ungate_objects();
+    hold(&ui, cx);
+    cx.update(|cx| {
+        jnana::agents::hold_by_another_for_test("OtherBot", id, cx);
+        jnana::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "OtherBot", cx));
+    });
+    let out = answer(&ui, cx, "search_objects", json!({ "query": "ord", "connection": PROFILE_NAME, "reason": "Find the orders table" }));
+    assert!(out["step"].is_u64(), "{out}");
+    cx.update(|cx| {
+        let steps = jnana::agent_steps::AgentSteps::global(cx);
+        let steps = steps.read(cx);
+        assert_eq!(steps.agent(id), Some("OtherBot"));
+        let row = steps.entries(id).iter().rev().find(|e| e.step.is_some()).expect("the read's row");
+        assert!(row.agent_name.as_deref().is_some_and(|n| n != "OtherBot"), "{:?}", row.agent_name);
+    });
+}
+
+/// A catalog read with no terminal open stands in Agent activity all the
+/// same, and its answer names the connection it read.
+#[gpui_kit::test]
+fn a_catalog_read_with_no_terminal_is_seen_and_names_its_connection(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let fake = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    fake.set_objects(vec![jnana_db::DbObject { schema: "public".into(), name: "orders".into(), kind: jnana_db::ObjectKind::Table, row_estimate: None, size_bytes: None }]);
+    fake.ungate_objects();
+    hold(&ui, cx);
+    let out = answer(&ui, cx, "search_objects", json!({ "query": "ord", "reason": "Find the orders table" }));
+    assert_eq!((out["connection"].as_str(), out["found"].as_u64()), (Some(PROFILE_NAME), Some(1)), "{out}");
+    assert!(out["step"].is_u64(), "{out}");
+    let seen = cx.update(|cx| {
+        let steps = jnana::agent_steps::AgentSteps::global(cx);
+        steps.read(cx).entries(id).iter().any(|e| e.title == "Searched for “ord”" && e.reason == "Find the orders table" && e.outcome.as_deref() == Some("1 found") && e.step.is_some())
+    });
+    assert!(seen, "its line is in Agent activity");
+    // One that fails has its line too, in the words the agent got, and no
+    // second one.
+    let lines = |cx: &mut TestAppContext| cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).read(cx).entries(id).len());
+    let before = lines(cx);
+    let out = answer(&ui, cx, "describe", json!({ "object": "ordes", "reason": "Read its columns" }));
+    let message = out["message"].as_str().unwrap_or_default().to_string();
+    assert!(message.contains("no table or view ordes"), "{out}");
+    assert_eq!(lines(cx), before + 1, "one line for the call");
+    let failed = cx.update(|cx| {
+        let steps = jnana::agent_steps::AgentSteps::global(cx);
+        let steps = steps.read(cx);
+        let ix = steps.entries(id).len() - 1;
+        let e = &steps.entries(id)[ix];
+        e.title == "Describe ordes" && e.outcome.as_deref() == Some("failed") && e.reason == "Read its columns" && steps.told(id, ix).is_some_and(|t| t.failed && t.sub == message)
+    });
+    assert!(failed, "the failed read's line");
+}
+
 fn call(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Task<Result<Value, Value>> {
     let (window, workspace) = (ui.window, ui.workspace.clone());
     cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, tool, args, cx))
@@ -63,6 +207,151 @@ fn wait_for(ui: &Ui, cx: &mut TestAppContext, task: Task<Result<Value, Value>>) 
     });
     pump(ui, cx, |_| done.borrow().is_some());
     done.borrow_mut().take().expect("answered")
+}
+
+/// While the transaction open in a terminal is the user's, the agent runs
+/// nothing there, whatever the text, and asks Jnana to roll back nothing of
+/// it. With nothing open, and for its own BEGIN; …; ROLLBACK, everything runs
+/// as before.
+#[gpui_kit::test]
+fn an_agent_ends_nothing_of_the_users_transaction(cx: &mut TestAppContext) {
+    use jnana_db::Engine;
+    let ui = boot(cx);
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    let cases: [(Engine, &[&str], &str); 3] = [
+        (Engine::Postgres, &["SELECT nope;", "SELECT 1;", "ROLLBACK;", "ROLLBACK TO SAVEPOINT a;"], "BEGIN; UPDATE t SET a = 1; ROLLBACK;"),
+        (Engine::MySql, &["SELECT 1;", "BEGIN;", "/*! ROLLBACK */;", "/*! COMMIT */;"], "BEGIN; UPDATE t SET a = 1; ROLLBACK;"),
+        (Engine::Oracle, &["SELECT 1 FROM dual;", "ROLLBACK;", "BEGIN p; END;\n/"], "UPDATE t SET a = 1; ROLLBACK;"),
+    ];
+    for (engine, refused, own) in cases {
+        let mut p = jnana_db::ConnectionProfile::new(engine);
+        p.name = format!("users {}", engine.label());
+        let id = p.id;
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+        cx.update(|cx| {
+            jnana::agents::hold_for_test(AGENT, id, cx);
+            jnana::agents::register_name_for_test("RaviBot", cx);
+        });
+        let workspace = ui.workspace.clone();
+        let mut opened = None;
+        ui.act(cx, |window, cx| opened = workspace.update(cx, |w, cx| w.open_agent_terminal_for_test(id, AGENT, true, window, cx)));
+        cx.run_until_parked();
+        let terminal = opened.expect("the agent's terminal");
+        let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+        let seen = sent.clone();
+        cx.update(|cx| {
+            jnana::agents::give_terminal_for_test(&terminal, cx);
+            terminal.update(cx, |t, _| {
+                t.force_session_key_for_test(jnana_connections::SessionKey::first(id));
+                t.simulate(Rc::new(move |sql: &str| {
+                    seen.borrow_mut().push(sql.to_string());
+                    Some(Gated::Ran(StatementResult { sql: sql.to_string(), outcome: Outcome::Affected(0), elapsed: Duration::from_millis(3), error_kind: None, note: None, kind: StatementKind::Write, warnings: 0, sent: None }))
+                }));
+            });
+        });
+        // A write waits on its card for the user: not long here.
+        let run = |sql: &str| json!({ "sql": sql, "terminal": terminal.entity_id().as_u64(), "reason": "Tidy up", "wait_ms": 1000 });
+        // Nothing open: they run.
+        let out = answer(&ui, cx, "run", run("ROLLBACK;"));
+        assert_eq!(sent.borrow().len(), 1, "{engine:?}: {out}");
+        let out = answer(&ui, cx, "run", run(own));
+        assert!(sent.borrow().len() > 1, "{engine:?}: {out}");
+        // A write and its COMMIT on their way as the user's transaction
+        // opens: refused right before the send, the COMMIT too.
+        let held = call(&ui, cx, "run", json!({ "sql": own.replace("ROLLBACK", "COMMIT"), "terminal": terminal.entity_id().as_u64(), "reason": "Tidy up", "preview_ms": 3000 }));
+        cx.run_until_parked();
+        let before_call = sent.borrow().len();
+        // The user's transaction.
+        let txn = jnana_db::TxnId::for_test(9);
+        let now = std::time::Instant::now();
+        let info = jnana_db::TxnInfo {
+            id: txn,
+            epoch: jnana_db::Epoch::FIRST,
+            opened_by: jnana_db::TxnOrigin::User,
+            opened_at: now,
+            last_activity: now,
+            deadline: None,
+            // Nothing counted in it: still the user's.
+            writes: jnana_db::Writes::for_test(Vec::new()),
+            rows_changed: 0,
+        };
+        let snapshot = jnana_db::SessionSnapshot { rev: 1, link: jnana_db::Link::Connected, txn: Some(info), running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+        let events = vec![jnana_db::SessionEvent::TxnOpened(txn), jnana_db::SessionEvent::State(snapshot)];
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+        cx.run_until_parked();
+        let out = wait_for(&ui, cx, held);
+        assert!(out["message"].as_str().is_some_and(|m| m.contains("nothing was run")), "{engine:?}: {out}");
+        let before = sent.borrow().len();
+        assert_eq!(before, before_call, "{engine:?}: {:?}", sent.borrow());
+        for sql in refused {
+            let out = answer(&ui, cx, "run", run(sql));
+            // The executable comments may wait as writes instead.
+            if !sql.starts_with("/*!") && !sql.starts_with("BEGIN p") {
+                assert!(out["message"].as_str().is_some_and(|m| m.contains("nothing was run")), "{engine:?} {sql}: {out}");
+            }
+            assert_eq!(sent.borrow().len(), before, "{engine:?} {sql}: {:?}", sent.borrow());
+        }
+        // Nor rolled back for the agent, though it holds nothing.
+        let out = answer(&ui, cx, "wait_transaction", json!({ "terminal": terminal.entity_id().as_u64(), "rollback": true, "reason": "Nothing to keep" }));
+        assert!(out["message"].as_str().is_some_and(|m| m.contains("isn't only yours")), "{engine:?}: {out}");
+    }
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// A file tab whose open transaction isn't the agent's own: `run_file` sends
+/// nothing into it, reads too, and with nothing open it runs.
+#[gpui_kit::test]
+fn a_file_run_sends_nothing_into_the_users_transaction(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    cx.update(|cx| jnana::agents::give_terminal_for_test(&terminal, cx));
+    let open = json!({ "path": "agent-read.sql", "text": "select 'x';", "connection": PROFILE_NAME, "reason": "Look" });
+    let opened = answer(&ui, cx, "open_file", open);
+    let holds = |cx: &mut TestAppContext| ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, cx| t.sql(cx).contains("select 'x'")));
+    pump(&ui, cx, |cx| holds(cx).is_some());
+    let file = holds(cx).expect("the file's tab");
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        file.update(cx, |t, _| {
+            t.simulate(Rc::new(move |script: &str, _, _| {
+                seen.borrow_mut().push(script.to_string());
+                None
+            }))
+        })
+    });
+    let run = json!({ "file": opened["handle"], "reason": "Look" });
+    let id = profile().id;
+    let txn = jnana_db::TxnId::for_test(9);
+    let now = std::time::Instant::now();
+    let info = jnana_db::TxnInfo {
+        id: txn,
+        epoch: jnana_db::Epoch::FIRST,
+        opened_by: jnana_db::TxnOrigin::User,
+        opened_at: now,
+        last_activity: now,
+        deadline: None,
+        writes: jnana_db::Writes::for_test(Vec::new()),
+        rows_changed: 0,
+    };
+    let snapshot = jnana_db::SessionSnapshot { rev: 1, link: jnana_db::Link::Connected, txn: Some(info), running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+    let events = vec![jnana_db::SessionEvent::TxnOpened(txn), jnana_db::SessionEvent::State(snapshot)];
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+    // No run of the agent's opened it: the user's.
+    let out = answer(&ui, cx, "run_file", run.clone());
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("nothing was run")), "{out}");
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+    // They end it: the same call runs.
+    let snapshot = jnana_db::SessionSnapshot { rev: 2, link: jnana_db::Link::Connected, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+    let events = vec![jnana_db::SessionEvent::TxnCommitted(txn), jnana_db::SessionEvent::State(snapshot)];
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+    let out = answer(&ui, cx, "run_file", run);
+    assert_eq!(sent.borrow().len(), 1, "{out}");
 }
 
 /// The user edits the file while its write card waits, then Allows (or
@@ -145,6 +434,29 @@ fn a_delete_card_does_not_take_text_typed_while_it_waited(cx: &mut TestAppContex
     let out = wait_for(&ui, cx, delete);
     assert_eq!(out["status"], "not_run", "{out}");
     assert!(path.exists(), "kept");
+}
+
+/// A file changed on disk while the delete card waits: the card says so and
+/// its Delete is off.
+#[gpui_kit::test]
+fn a_delete_card_says_the_file_changed_on_disk(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    let open = json!({ "path": "agent-delete-disk.sql", "text": "select 1;", "connection": PROFILE_NAME, "reason": "Count" });
+    let opened = answer(&ui, cx, "open_file", open);
+    let file = ui.front(cx);
+    pump(&ui, cx, |cx| file.read_with(cx, |t, cx| t.sql(cx).contains("select 1;")));
+    let path = file.read_with(cx, |t, _| t.file_path().expect("a file").to_path_buf());
+    let delete = call(&ui, cx, "delete_file", json!({ "file": opened["handle"], "reason": "Not needed" }));
+    pump(&ui, cx, |cx| file.read_with(cx, |t, _| t.delete_asking().is_some()));
+    cx.update(|cx| file.update(cx, |t, cx| t.simulate_changed_on_disk("select 2;", cx)));
+    cx.run_until_parked();
+    assert!(ui.look(cx, |w, _| shown(w, "query-delete-held")), "the card says so");
+    ui.click(cx, "query-delete-confirm");
+    assert!(file.read_with(cx, |t, _| t.delete_asking().is_some()) && path.exists(), "Delete is off");
+    ui.click(cx, "query-delete-decline");
+    let out = wait_for(&ui, cx, delete);
+    assert_eq!(out["status"], "declined", "{out}");
 }
 
 /// A COMMIT with nothing open in the terminal is never a success.

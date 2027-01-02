@@ -61,6 +61,8 @@ pub fn init(cx: &mut App) {
     scripts::mark_first_start();
     jnana_ui::init(cx);
     jnana_connections::init(cx);
+    // Deleting a connection says when text typed there goes with it.
+    cx.set_global(jnana_connections::TypedTextKept(workspace::leaving::typed_text_kept));
     jnana_query::txn::init(cx);
     jnana_explorer::init(cx);
     // Terminal tabs: their key bindings (⌃` opens one) and blocks folder.

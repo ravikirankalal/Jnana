@@ -159,7 +159,12 @@ impl QueryTab {
         }
         let said = said.into();
         let focus = self.focus_handle.contains_focused(window, cx);
-        self.leave_stop(move |tab, window, cx| tab.push_stop(target, filters, said, focus, window, cx), window, cx);
+        // Written down once it happens, after any question about open changes.
+        let followed = move |tab: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Followed, cx);
+            tab.push_stop(target, filters, said, focus, window, cx)
+        };
+        self.leave_stop(followed, window, cx);
     }
 
     /// Shows stop `ix` as it was left; nothing runs. Open changes on the one
@@ -167,7 +172,11 @@ impl QueryTab {
     pub fn go_to_stop(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.trail.stops.get(ix).map(|s| s.id).filter(|_| ix != self.trail.at) else { return };
         let focus = self.focus_handle.contains_focused(window, cx);
-        self.leave_stop(move |tab, window, cx| tab.show_stop(id, focus, window, cx), window, cx);
+        let moved = move |tab: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Stepped, cx);
+            tab.show_stop(id, focus, window, cx)
+        };
+        self.leave_stop(moved, window, cx);
     }
 
     /// The table before the one on show. False at the start, where the key

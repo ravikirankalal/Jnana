@@ -23,13 +23,14 @@ mod layout;
 mod model;
 mod sql_words;
 
-pub use layout::{Item, effective_collapsed, entries, later, layout, layout_collapsed, matches_text, place_in_runs, step_selection};
+pub use layout::{Item, effective_collapsed, entries, later, layout, layout_collapsed, mark_restart, matches_text, place_in_runs, step_selection};
 pub use model::*;
 pub use sql_words::{duration_words, kind_words, name_above, statement_number, tab_label, txn_control_words, writes_data};
 
 use jnana_terminal::{BlockFacts, MarginStatus, TxnState};
 use jnana_ui::EntryKind;
-use sql_words::{deleting, is_txn_control, looks_like_sql, one_line, standalone_txn_control, times, write_words};
+pub(crate) use sql_words::looks_like_sql;
+use sql_words::{deleting, is_txn_control, one_line, standalone_txn_control, times, write_words};
 #[cfg(test)]
 use {
     chrono::{DateTime, Local},
@@ -118,10 +119,16 @@ fn state_of_outcome(outcome: &str) -> Option<State> {
     Some(match o.as_str() {
         "" | "done" | "released" | "turned on" | "merged" | "answered" | "connected" => return None,
         "running" | "still running" => State::Running(String::new()),
+        // Kept from before a restart: ended, and never a success.
+        o if o.starts_with("jnana quit while it ran") => State::Ended,
+        o if o == crate::agent_steps::QUIT_WAITING.to_lowercase() => State::NotRun,
+        o if o == crate::agent_steps::LOST_WAITING.to_lowercase() || o == crate::agent_steps::LOST_UNCOMMITTED.to_lowercase() => State::Ended,
         "declined" | "not now" => State::NotRun,
         "error" | "failed" => State::Failed,
         "refused" | "not sent" => State::Refused,
         "stopped" | "cancelled" => State::Cancelled,
+        // A call stopped while it waited, saying by whom.
+        o if o.starts_with(STOPPED_BY) => State::Cancelled,
         "committed automatically" => State::Autocommitted,
         "committed" => State::Committed,
         o if o.starts_with("rolled back") => State::RolledBack,
@@ -323,6 +330,8 @@ pub fn row(f: &Facts) -> Row {
         let own = state_of_outcome(&outcome);
         match (own, block.and_then(state_of_block)) {
             (Some(s @ (State::NotRun | State::Refused)), _) => Some(s),
+            // Its transaction ended with Jnana: the block can't say so.
+            (Some(s), _) if f.outcome == crate::agent_steps::QUIT_UNCOMMITTED || f.outcome == crate::agent_steps::LOST_UNCOMMITTED => Some(s),
             (_, Some(b)) => Some(b),
             (Some(s), None) => Some(s),
             (None, None) if told_failed => Some(State::Failed),
@@ -345,6 +354,7 @@ pub fn row(f: &Facts) -> Row {
     let edit = f.told.as_ref().filter(|t| !t.2).and_then(|t| serde_json::from_str::<serde_json::Value>(&t.1).ok()).and_then(|v| edit_words(&v, f.place.as_deref()));
     let also = match (&state, &edit) {
         (Some(State::NotRun), _) if outcome == "declined" || outcome.contains("you chose") => Some("you chose Deny".to_string()),
+        (Some(State::Cancelled), _) if outcome.starts_with(STOPPED_BY) => Some(f.outcome.trim()[STOPPED_BY.len()..].trim().to_string()),
         // "⊘ Not run · nothing to commit", "· no answer".
         (Some(State::NotRun), _) if outcome.ends_with("nothing to commit") => Some("nothing to commit".to_string()),
         (Some(State::NotRun), _) if outcome == "not run: no answer" => Some("no answer".to_string()),
@@ -905,6 +915,15 @@ mod tests {
         assert_eq!(r.detail.prose, [("Not run: nothing was sent.".to_string(), Ink::Muted)]);
         assert_eq!(r.detail.stamp.as_deref(), Some("You chose Deny at 16:20:10."));
         assert_eq!(r.detail.told.as_deref(), Some("declined, not run"));
+        // Stopped while its card waited: never read as your Deny.
+        let mut f = facts(rb(), Some(6), "x");
+        f.name = Some("Delete test rows".into());
+        f.tag = Some(ASKED.into());
+        f.outcome = format!("{STOPPED_BY}RaviBot stopped it");
+        f.told = Some((String::new(), r#"{"status":"cancelled"}"#.into(), false));
+        let r = row(&f);
+        assert_eq!((r.state.clone(), r.also.as_deref()), (Some(State::Cancelled), Some("RaviBot stopped it")));
+        assert!(!r.detail.stamp.as_deref().is_some_and(|s| s.contains("Deny")), "{:?}", r.detail.stamp);
         // Refused before it was sent.
         let mut f = facts(rb(), Some(7), "Was refused");
         f.outcome = "not run: read only".into();

@@ -125,7 +125,10 @@ impl QueryTab {
         let me = cx.entity().downgrade();
         let me_too = me.clone();
         let cancelled: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
-            _ = me_too.update(cx, |tab, cx| tab.answer_confirmation(ConfirmAnswer::Cancelled, cx));
+            _ = me_too.update(cx, |tab, cx| {
+                jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Denied, cx);
+                tab.answer_confirmation(ConfirmAnswer::Cancelled, cx)
+            });
             cancelled(window, cx);
         });
         // The dialog's handlers may be called more than once; the token
@@ -134,7 +137,10 @@ impl QueryTab {
         let spent = token.clone();
         let fire: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
             if let Some(t) = token.take() {
-                _ = me.update(cx, |tab, cx| tab.answer_confirmation(ConfirmAnswer::RunAnyway, cx));
+                _ = me.update(cx, |tab, cx| {
+                    jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Allowed, cx);
+                    tab.answer_confirmation(ConfirmAnswer::RunAnyway, cx)
+                });
                 run(t, window, cx);
             }
         });
@@ -262,6 +268,7 @@ impl QueryTab {
     /// nothing of it sent.
     pub fn withdraw_confirmation(&mut self, cx: &mut Context<Self>) {
         if self.confirming.is_some() {
+            jnana_connections::acts::unanswered(cx.entity_id(), cx);
             self.decline_confirmation(cx);
         }
     }
@@ -309,6 +316,7 @@ impl QueryTab {
         let note = message.note.clone().unwrap_or_else(|| messages::NOTHING_SENT.to_string());
         self.push_not_sent(super::not_sent::for_refusal(refusal, &note), cx);
         self.messages.push(message);
+        self.txn_gone |= refusal.reason == RefuseReason::TxnGone;
         if refusal.reason == RefuseReason::SessionLost {
             self.keep_one_reconnect();
         }

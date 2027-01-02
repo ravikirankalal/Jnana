@@ -557,6 +557,10 @@ pub struct Transactions {
     /// Sessions the user closed over a COMMIT or ROLLBACK under way: not
     /// asked about again.
     let_go: HashSet<SessionKey>,
+    /// The transaction each session's last Commit or Roll back ended, which
+    /// the session may go on publishing for a moment ([`has_ended`]). By when
+    /// it opened too: ids start again on a new connection.
+    ended: HashMap<SessionKey, (TxnId, Instant)>,
     _connections: Subscription,
     _profiles: Subscription,
 }
@@ -590,6 +594,7 @@ pub fn init(cx: &mut App) {
         ticker: None,
         busy: HashMap::new(),
         let_go: HashSet::new(),
+        ended: HashMap::new(),
         _connections: cx.subscribe(&connections, |this: &mut Transactions, connections, event: &RegistryEvent, cx| {
             this.on_connections_event(&connections, event, cx)
         }),
@@ -626,6 +631,16 @@ impl Transactions {
         self.book.pending(connection)
     }
 
+    /// Writes down that the user pressed Commit or Roll back (the bar, its
+    /// question) for `connection`'s open transaction. Said by whoever is the
+    /// user's own control: [`Self::commit`] and [`Self::rollback`] are also
+    /// an agent's.
+    pub(crate) fn note_press(&self, connection: SessionKey, cx: &mut App) {
+        if let Some(tab) = self.book.open(connection).and_then(|p| p.tab()) {
+            jnana_connections::acts::by_user(tab, jnana_connections::acts::Did::Ended, cx);
+        }
+    }
+
     /// `connection`'s open transaction with writes in it, whether or not
     /// the connection confirms commits: what a query tab's Commit bar
     /// shows (see [`OpenTxn::has_writes`]).
@@ -637,6 +652,22 @@ impl Transactions {
     /// opened on a connection that does not confirm commits).
     pub fn open(&self, connection: SessionKey) -> Option<&PendingCommit> {
         self.book.open(connection)
+    }
+
+    /// For headless tests: what `connection` publishes has ended, and the
+    /// session hasn't said so yet.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_end_unpublished(&mut self, connection: SessionKey, cx: &mut Context<Self>) {
+        self.ended.extend(published(connection, cx).map(|e| (connection, e)));
+    }
+
+    /// For headless tests: a COMMIT of `connection` is in flight, and the
+    /// server never answers.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_commit_under_way(&mut self, connection: SessionKey, cx: &mut Context<Self>) {
+        let ending = Ending { _work: Task::ready(()), _clock: Task::ready(()), esc: Default::default(), commit: true, told: None };
+        self.busy.insert(connection, ending);
+        cx.notify();
     }
 
     /// Whether a commit or rollback of `connection` is in flight.
@@ -869,10 +900,12 @@ impl Transactions {
         let failed = commit && open.is_some_and(|p| p.aborted());
         let commit = commit && !failed;
         let cause = if failed { RollbackCause::Server } else { RollbackCause::User };
+        let ending = published(connection, cx).filter(|(id, _)| *id == txn);
         let Some(conn) = ConnectionRegistry::global(cx).read(cx).user_session(connection) else {
             // The session is gone, and its transaction with it: nothing was
             // committed, whichever was asked.
             if self.book.forget(connection) {
+                self.ended.extend(ending.map(|e| (connection, e)));
                 cx.emit(if commit {
                     TxEvent::Failed { connection, message: "The session was closed, so nothing was committed.".into() }
                 } else {
@@ -897,6 +930,10 @@ impl Transactions {
             _ = this.update(cx, |this, cx| {
                 this.busy.remove(&connection);
                 this.let_go.remove(&connection);
+                // Over, whichever way, before whoever waits for it is told.
+                if matches!(result, Ok(()) | Err(TxnError::Gone | TxnError::Lost { .. })) {
+                    this.ended.extend(ending.map(|e| (connection, e)));
+                }
                 match result {
                     Ok(()) => cx.emit(if commit {
                         TxEvent::Committed { connection, txn, tab }
@@ -1360,7 +1397,10 @@ fn finish_then(
         }
     })
     .detach();
-    transactions.update(cx, |t, cx| if commit { t.commit(connection, txn, cx) } else { t.rollback(connection, txn, cx) });
+    transactions.update(cx, |t, cx| {
+        t.note_press(connection, cx);
+        if commit { t.commit(connection, txn, cx) } else { t.rollback(connection, txn, cx) }
+    });
 }
 
 /// Asks before running DDL that commits at once on a connection that
@@ -1464,6 +1504,17 @@ pub fn forget_connection(id: uuid::Uuid, cx: &mut App) {
 /// Whether Jnana tracks an open transaction on session `key`.
 pub fn is_open(key: SessionKey, cx: &App) -> bool {
     Transactions::try_global(cx).is_some_and(|t| t.read(cx).open(key).is_some())
+}
+
+/// The transaction `key`'s session publishes, and when it opened.
+fn published(key: SessionKey, cx: &App) -> Option<(TxnId, Instant)> {
+    ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, t.opened_at))
+}
+
+/// Whether the transaction `key` still publishes is one a Commit or Roll
+/// back has ended: nothing is asked about it again.
+pub fn has_ended(key: SessionKey, cx: &App) -> bool {
+    published(key, cx).is_some_and(|now| Transactions::try_global(cx).is_some_and(|t| t.read(cx).ended.get(&key) == Some(&now)))
 }
 
 /// The sessions of `id` with a pending commit.

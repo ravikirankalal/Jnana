@@ -23,7 +23,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, h_flex};
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_connections::ConnectionRegistry;
@@ -32,6 +32,7 @@ use jnana_ui::AppIcon;
 use jnana_ui::actions::{CloseTab, RenameTab};
 use uuid::Uuid;
 
+use super::tab_chrome::{close_others_item, close_right_item};
 use super::{Workspace, tab_close};
 
 /// "Terminal" for the first on a connection (number 1), then "Terminal 2",
@@ -60,16 +61,28 @@ fn bar_title(tab: &Entity<TerminalTab>, number: usize, cx: &gpui_kit::App) -> Sh
     }
 }
 
-/// The menu of the terminal tab in front (its chevron): Rename…, Close tab.
-fn terminal_tab_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, tab: &WeakEntity<TerminalTab>) -> PopupMenu {
+/// The session whose open change closing terminal `tab` would end, which is
+/// asked about first.
+pub(super) fn terminal_close_asks(tab: &Entity<TerminalTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
+    let t = tab.read(cx);
+    t.session_key().filter(|key| t.txn(cx).is_some() && !jnana_query::txn::is_let_go(*key, cx) && !jnana_query::txn::has_ended(*key, cx))
+}
+
+/// The menu of the terminal tab in front (its chevron): Rename…, Close other
+/// tabs, Close tabs to the right, Close tab.
+fn terminal_tab_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, tab: &WeakEntity<TerminalTab>, cx: &App) -> PopupMenu {
     let (rename, close) = (workspace.clone(), workspace.clone());
     let (renamed, closed) = (tab.clone(), tab.clone());
+    let right = tab.upgrade().map(|t| close_right_item(workspace, t.entity_id(), cx));
+    let others = close_others_item(workspace, cx);
     menu.item(PopupMenuItem::new("Rename…").action(Box::new(RenameTab)).on_click(move |_, window, cx| {
         if let Some(tab) = renamed.upgrade() {
             _ = rename.update(cx, |ws, cx| ws.rename_terminal(tab, window, cx));
         }
     }))
     .separator()
+    .item(others)
+    .when_some(right, |menu, right| menu.item(right))
     .item(PopupMenuItem::new("Close tab").action(Box::new(CloseTab)).on_click(move |_, window, cx| {
         if let Some(tab) = closed.upgrade() {
             _ = close.update(cx, |ws, cx| ws.request_close_terminal(&tab, window, cx));
@@ -372,8 +385,7 @@ impl Workspace {
     /// Closes terminal `tab`; with a transaction open on its connection it
     /// asks first (Commit, Roll back or Cancel), as a query tab does.
     pub fn request_close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
-        let key = tab.read(cx).session_key().filter(|key| tab.read(cx).txn(cx).is_some() && !jnana_query::txn::is_let_go(*key, cx));
-        if let Some(key) = key {
+        if let Some(key) = terminal_close_asks(tab, cx) {
             let this = cx.entity().downgrade();
             let tab = tab.clone();
             jnana_query::txn::guard(key, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
@@ -397,8 +409,10 @@ impl Workspace {
         // already running never opens one in its place (`tab_return`).
         if !self.panels_held {
             crate::agents::tab_return::note_closed_terminal(tab.entity_id(), tab.read(cx).connection(), cx);
+            super::record_users(jnana_connections::acts::Did::Closed, tab.entity_id(), cx);
         }
         self.remember_agent_blocks(tab, cx);
+        crate::agents::tools::forget_tab_rows(tab.entity_id(), cx);
         let next = self.next_front_after_close(tab.entity_id());
         let (connection, _) = self.terminals.remove(ix);
         self.forget_in_bar(tab.entity_id());
@@ -523,6 +537,7 @@ impl Workspace {
         self.terminals.retain(|(c, _)| *c != connection);
         for tab in tabs {
             crate::agents::tab_return::note_closed_terminal(tab.entity_id(), connection, cx);
+            crate::agents::tools::forget_tab_rows(tab.entity_id(), cx);
             self.terminal_subscriptions.remove(&tab.entity_id());
             self.terminal_numbers.remove(&tab.entity_id());
             self.conns.clear_other(tab.entity_id().as_u64());
@@ -718,7 +733,7 @@ impl Workspace {
                                     jnana_ui::bar_chevron_button(("tab-menu", tab.entity_id().as_u64()), IconName::ChevronDown)
                                         .accessibility_label("Tab menu")
                                         .tooltip("Tab menu")
-                                        .dropdown_menu(move |menu, _, _| terminal_tab_menu(menu, &workspace, &menu_of))
+                                        .dropdown_menu(move |menu, _, cx| terminal_tab_menu(menu, &workspace, &menu_of, cx))
                                         .on_open_change(jnana_ui::menu_open_tracker("the tab menu")),
                                 )
                             })

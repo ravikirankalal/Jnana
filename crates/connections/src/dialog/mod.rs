@@ -156,6 +156,21 @@ pub fn open_new_connection_in(group: Option<String>, window: &mut Window, cx: &m
     });
 }
 
+/// Whether a connection has text typed there and kept only by the window,
+/// which deleting it loses. Set by the window, which keeps it.
+pub struct TypedTextKept(pub fn(Uuid, &App) -> bool);
+
+impl gpui_kit::Global for TypedTextKept {}
+
+/// What a delete question adds when [`typed_text_goes`].
+pub(crate) const TYPED_TEXT_LOST: &str = "Text typed there and not saved to a file is lost.";
+
+/// Whether deleting any of `ids` would lose typed text, as things stand when
+/// the question opens (not while it draws: the window is read for it).
+pub(crate) fn typed_text_goes(ids: &[Uuid], cx: &App) -> bool {
+    cx.try_global::<TypedTextKept>().is_some_and(|kept| ids.iter().any(|id| (kept.0)(*id, cx)))
+}
+
 /// Delete connection `id`, asking first (its scripts and History stay).
 pub fn confirm_delete_connection(id: Uuid, window: &mut Window, cx: &mut App) {
     let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
@@ -2117,13 +2132,18 @@ impl ConnectionDialog {
     /// closes too.
     fn ask_delete(id: Uuid, name: String, in_dialog: bool, window: &mut Window, cx: &mut App) {
         let title: SharedString = format!("Delete connection {name}?").into();
+        let typed = typed_text_goes(&[id], cx);
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             // Deleting closes it, and the server undoes what isn't committed.
-            let words = if ConnectionRegistry::global(cx).read(cx).any_txn(id) {
+            let mut words = String::from(if ConnectionRegistry::global(cx).read(cx).any_txn(id) {
                 "It has changes that aren’t committed: deleting it undoes them. Jnana also forgets its settings and saved password."
             } else {
                 "Jnana forgets its settings and saved password. The database itself isn’t touched."
-            };
+            });
+            if typed {
+                words.push(' ');
+                words.push_str(TYPED_TEXT_LOST);
+            }
             dialog
                 .title(DialogWords::new("delete-connection-title", title.clone()))
                 .description(DialogWords::new("delete-connection-text", words))

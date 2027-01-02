@@ -132,6 +132,7 @@ impl Workspace {
     pub fn request_disconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let go = move |cx: &mut App| {
             txn::forget_connection(id, cx);
+            jnana_connections::acts::record(jnana_connections::acts::Subject::Connection(id), jnana_connections::acts::Did::Disconnected, Some(jnana_connections::acts::Who::User), cx);
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         };
         if !has_open_transaction(id, cx) {

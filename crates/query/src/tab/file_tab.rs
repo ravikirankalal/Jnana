@@ -16,8 +16,8 @@ use jnana_connections::ConnectionRegistry;
 use jnana_scripts::{Autosaver, DiskChange, SaveNewMode, SaveState, ScriptHeader, Scripts};
 use uuid::Uuid;
 
-use super::{QueryTab, QueryTabEvent, TableTab, TableTarget};
-use crate::file::{Opened, SaveOutcome, ScriptFile, classify_open, describe_io_error, file_text, not_found_note};
+use super::{PanelSize, QueryTab, QueryTabEvent, TableTab, TableTarget};
+use crate::file::{NotWritten, Opened, SaveOutcome, ScriptFile, classify_open, describe_io_error, file_text, not_found_note};
 
 impl QueryTab {
     /// Opens the script at `path` on `connection`. A header naming a table of
@@ -322,28 +322,64 @@ impl QueryTab {
     }
 
     /// Before the tab closes: writes what its file doesn't hold yet. `Some`
-    /// with why it couldn't, so closing would lose it. Not for a file changed
-    /// on disk, which is never written over unasked.
-    pub fn save_for_close(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        let file = self.file.as_ref()?;
-        if file.disk_change.is_some() || file.checking || !self.is_unsaved(cx) {
+    /// with why it couldn't, so closing would lose it. A file changed on disk
+    /// is never written over unasked.
+    pub fn save_for_close(&mut self, cx: &mut Context<Self>) -> Option<NotWritten> {
+        self.file.as_ref()?;
+        if self.changed_on_disk() {
+            return Some(if self.asks_about_disk() { NotWritten::ChangedOnDisk } else { NotWritten::BeingChecked });
+        }
+        if !self.is_unsaved(cx) {
             return None;
         }
         match self.save_now(cx) {
-            SaveOutcome::Failed(reason) => Some(reason),
+            SaveOutcome::Failed(reason) => Some(NotWritten::Failed(reason)),
             _ => None,
+        }
+    }
+
+    /// Whether the file changed on disk under unsaved edits, or is being
+    /// checked for that.
+    pub fn changed_on_disk(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.disk_change.is_some() || f.checking)
+    }
+
+    /// Whether the tab asks, Reload or Keep mine: the file did change.
+    pub fn asks_about_disk(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.disk_change.is_some())
+    }
+
+    /// Whether that question is drawn: a maximized output panel hides the
+    /// editor and its bars.
+    pub fn file_bar_in_sight(&self) -> bool {
+        self.asks_about_disk() && self.panel != PanelSize::Maximized
+    }
+
+    /// Restores a maximized output panel, so the editor's bars show.
+    pub fn bring_file_bar_into_sight(&mut self, cx: &mut Context<Self>) {
+        if self.panel == PanelSize::Maximized {
+            self.panel = PanelSize::Normal;
+            cx.notify();
         }
     }
 
     /// The text of a tab whose file doesn't hold it, for reopening it.
     pub fn unwritten_text(&self, cx: &gpui_kit::App) -> Option<String> {
-        let file = self.file.as_ref()?;
-        (file.disk_change.is_none() && !file.checking && self.is_unsaved(cx)).then(|| self.sql(cx))
+        self.file.as_ref()?;
+        self.is_unsaved(cx).then(|| self.sql(cx))
     }
 
     /// A reopened file tab takes back the text its file never got, and tries
-    /// to save it again.
-    pub fn restore_unwritten(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// to save it again; where the file had changed on disk, it holds the text
+    /// and asks (Reload or Keep mine) instead.
+    pub fn restore_unwritten(&mut self, text: String, changed_on_disk: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let disk = self.sql(cx);
+        if let Some(file) = &mut self.file
+            && changed_on_disk
+            && disk != text
+        {
+            file.disk_change = Some(disk);
+        }
         self.editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
         self.schedule_save(window, cx);
         self.update_title(cx);

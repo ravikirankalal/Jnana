@@ -279,6 +279,9 @@ pub struct ConnectionRegistry {
     /// Why the last Reconnect of an open connection didn't bring its lost
     /// sessions back; gone with the next one.
     reconnect_errors: HashMap<Uuid, (String, jnana_db::Speaker)>,
+    /// Connections the person pressed Connect or Reconnect on since their
+    /// last loss (`crate::acts`).
+    pressed: std::collections::HashSet<Uuid>,
     /// Whose words each failed connect's status carries.
     failed_by: HashMap<Uuid, jnana_db::Speaker>,
     /// The hop of the tunnel the last failed connect stopped at
@@ -341,6 +344,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             hold: Default::default(),
             keychain_waits: Default::default(),
             reconnect_errors: HashMap::new(),
+            pressed: Default::default(),
             failed_by: HashMap::new(),
             failed_hop: HashMap::new(),
             connect_steps: HashMap::new(),
@@ -1184,6 +1188,21 @@ impl ConnectionRegistry {
         self.connect_leaving(id, Asked::ByPerson, Some(hop), cx);
     }
 
+    /// The person's own Connect or Reconnect, written down as theirs.
+    fn note_press(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.pressed.insert(id);
+        crate::acts::record(crate::acts::Subject::Connection(id), crate::acts::Did::Connected, Some(crate::acts::Who::User), cx);
+    }
+
+    /// A lost session came back with nobody's press: on an Automatic
+    /// profile that is Jnana's doing.
+    fn note_reconnected_itself(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let automatic = self.profile(id).is_some_and(|p| p.reconnect == jnana_db::ReconnectMode::Automatic);
+        if automatic && !self.pressed.contains(&id) {
+            crate::acts::record(crate::acts::Subject::Connection(id), crate::acts::Did::Connected, Some(crate::acts::Who::Jnana), cx);
+        }
+    }
+
     fn connect_leaving(&mut self, id: Uuid, asked: Asked, leave_out: Option<usize>, cx: &mut Context<Self>) {
         self.sync_profiles(cx);
         let Some(profile) = self.profile(id).cloned() else { return };
@@ -1207,6 +1226,7 @@ impl ConnectionRegistry {
         }
         self.sessions.insert(id, Session::Connecting);
         if asked != Asked::ByItself {
+            self.note_press(id, cx);
             crate::ssh_asks::pressed(id, cx);
         }
         // The tunnel's steps, listed from the start.
@@ -1470,6 +1490,13 @@ impl ConnectionRegistry {
         }
         for (session, typed) in changes.typed {
             let key = SessionKey::new(id, session);
+            match &typed {
+                Typed::Notice(SessionNotice::Lost { .. }) => {
+                    self.pressed.remove(&id);
+                }
+                Typed::Notice(SessionNotice::Reconnected { .. }) => self.note_reconnected_itself(id, cx),
+                _ => {}
+            }
             cx.emit(match typed {
                 Typed::TxnEnded(ending) => RegistryEvent::TxnEnded(key, ending),
                 Typed::Ddl => RegistryEvent::DdlExecuted(id),
@@ -1591,7 +1618,9 @@ impl ConnectionRegistry {
             self.connect(id, asked, cx);
             return;
         };
+        let conn = conn.clone();
         if asked == Asked::ByPerson {
+            self.note_press(id, cx);
             self.send_again(id);
             crate::ssh_asks::pressed(id, cx);
         }
@@ -1600,7 +1629,6 @@ impl ConnectionRegistry {
             return;
         }
         self.reconnect_errors.remove(&id);
-        let conn = conn.clone();
         let started_on = conn.clone();
         let by_person = asked == Asked::ByPerson;
         // A change opened on a silent tunnel while the person was asked: it

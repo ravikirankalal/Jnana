@@ -316,7 +316,7 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
             assert_eq!(b.agent.as_ref().map(|a| a.name.as_str()), Some("Qa21Bot"));
             // The wait ends: "Not run · no answer".
             t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("a third card");
-            t.withdraw_approval(cx);
+            t.withdraw_approval("10 minutes", cx);
             assert_eq!(t.blocks.last().and_then(|b| b.decided.clone()).as_deref(), Some(super::super::approval::NO_ANSWER));
             assert!(t.collab.approval.is_none() && t.collab.answers.is_empty());
         });

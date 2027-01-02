@@ -237,6 +237,11 @@ impl QueryTab {
         &self.editor
     }
 
+    /// Moves each time the editor's text does.
+    pub fn text_revision(&self) -> u64 {
+        self.text_revision
+    }
+
     /// The SQL in the editor.
     pub fn sql(&self, cx: &App) -> String {
         self.editor.read(cx).value().to_string()

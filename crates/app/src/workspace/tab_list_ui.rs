@@ -1,37 +1,35 @@
-//! Phase 21 (board PL f2, f3): the bar's right end, before Table details
-//! and Preferences: the tab count, the tab list and ⋯.
+//! The tab list (phase 21, board PL f2; its place from board
+//! `tabs-from-panel`): the button before the first tab, at the left panel's
+//! line, and its menu: "Find a tab on {connection}", then every tab of the
+//! connection with its kind icon and live mark (the front one checked), then
+//! "Recently closed" (what ⌘⇧T reopens, last closed first). The button's
+//! words say how many tabs there are.
 //!
-//! - The count: how many tabs the current connection has (query and
-//!   terminal tabs), so an overflowing bar still says it.
-//! - The tab list: "Find a tab on {connection}", then every tab of the
-//!   connection with its kind icon and live mark (the front one checked),
-//!   then "Recently closed" (what ⌘⇧T reopens, last closed first).
-//! - ⋯: one menu for the tab in front, whatever its kind: Rename tab…,
-//!   Duplicate tab, Copy SQL, Close other tabs, Close tabs to the right,
-//!   Close tab. What doesn't apply to the front tab is disabled. Split and
-//!   Pop out are not built (the user, slice 1).
+//! Not here: where the button stands (`jnana_ui::system::BarStart`,
+//! tab_chrome.rs), each tab's own menu (tab_chrome.rs), Close tabs to the
+//! right (bar_order.rs).
 
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px, rems,
+    Anchor, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window, div, rems,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::{QueryTab, TableTarget};
-use jnana_ui::actions::{CloseTab, ReopenClosedTab};
+use jnana_ui::actions::ReopenClosedTab;
 use jnana_ui::{AppIcon, IconButton, MarkKind, StateMark, TabKind};
 use uuid::Uuid;
 
+use super::Workspace;
 use super::bar_order::BarTab;
 use super::menu_search::{self, matches};
 use super::reopen_ui::Closed;
 use super::tab_chrome::table_mark;
-use super::{ShellCommand, Workspace};
 
 /// A tab in the list, and how to bring it forward.
 #[derive(Clone)]
@@ -152,51 +150,21 @@ impl Workspace {
         }
     }
 
-    /// ⋯'s Close tabs to the right: the query tabs after the front one,
-    /// each as its own close (a transaction or unsaved text still asks).
-    /// Every kind, in the bar's one order.
-    fn close_tabs_to_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(front) = self.active_tab().cloned() else { return };
-        let Some(id) = self.conns.active_id() else { return };
-        // In the bar's order, every kind: what sits right of the front tab.
-        let right = self.tabs_right_of(id, &front);
-        // Edit schema tabs go last: one with a draft asks.
-        let edits: Vec<_> = right.iter().filter_map(|t| if let BarTab::Edit(t) = t { Some(t.clone()) } else { None }).collect();
-        for tab in right {
-            log::info!("tab close asked: Close tabs to the right");
-            match tab {
-                BarTab::Query(q) => self.request_close_query_tab(&q, window, cx),
-                BarTab::Terminal(t) => self.request_close_terminal(&t, window, cx),
-                BarTab::Schema(t) => self.close_schema(&t, window, cx),
-                BarTab::Edit(_) => {}
-            }
-        }
-        self.close_edit_tabs(edits, window, cx);
-    }
-
-    /// The tabs right of query tab `front` in `connection`'s bar.
-    fn tabs_right_of(&self, connection: Uuid, front: &Entity<QueryTab>) -> Vec<BarTab> {
-        let bar = self.bar_tabs(connection);
-        match bar.iter().position(|t| matches!(t, BarTab::Query(q) if q == front)) {
-            Some(ix) => bar[ix + 1..].to_vec(),
-            None => Vec::new(),
-        }
-    }
-
-    /// The count, the tab list and ⋯ (board PL f2): nothing with no
-    /// connection.
-    pub(super) fn render_bar_end(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let conn = self.conns.active()?;
-        let id = conn.id;
-        let count = self.bar_rows(cx).len();
-        let theme = cx.theme();
+    /// The button before the first tab; none with no connection.
+    pub(super) fn tab_list_button(&self, cx: &mut Context<Self>) -> Option<IconButton> {
+        let id = self.conns.active()?.id;
+        let said: SharedString = match self.bar_rows(cx).len() {
+            0 => "Tab list · no tab open".into(),
+            1 => "Tab list · 1 tab".into(),
+            count => format!("Tab list · {count} tabs").into(),
+        };
         let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
+        let placeholder: SharedString = format!("Find a tab on {name}").into();
         let ws = cx.entity().downgrade();
-        let list = {
-            let ws = ws.clone();
-            let placeholder: SharedString = format!("Find a tab on {name}").into();
+        Some(
             IconButton::in_title_bar("tab-list", AppIcon::TabList, "Tab list")
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                .tooltip(said)
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
                     let rem = window.rem_size();
                     let menu = menu.min_w(rem * 20.).max_h(rem * 30.).scrollable(true);
                     let ws = ws.clone();
@@ -206,39 +174,7 @@ impl Workspace {
                 .on_menu_open_change({
                     let track = jnana_ui::menu_open_tracker("the tab list");
                     move |open, window, cx| track(&open, window, cx)
-                })
-        };
-        let more = IconButton::in_title_bar("tab-more", AppIcon::More, "More")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| pane_menu(menu, &ws, cx))
-            .on_menu_open_change({
-                let track = jnana_ui::menu_open_tracker("the tab bar's More menu");
-                move |open, window, cx| track(&open, window, cx)
-            });
-        Some(
-            h_flex()
-                .id("bar-end")
-                .test_support()
-                .flex_none()
-                .items_center()
-                .gap_0p5()
-                .pl_2()
-                // The count, faint, close to the list it opens.
-                .child(
-                    div()
-                        .id("tab-count")
-                        .test_support()
-                        .aria_label(SharedString::from(if count == 1 { "1 tab".to_string() } else { format!("{count} tabs") }))
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(theme.muted_foreground)
-                        .mr(rems(-0.125))
-                        .child(count.to_string()),
-                )
-                .child(list)
-                .child(more)
-                // The hairline before Table details and Preferences.
-                .child(div().ml_1().w(px(1.)).h(rems(1.125)).bg(theme.border))
-                .into_any_element(),
+                }),
         )
     }
 }
@@ -330,51 +266,4 @@ fn tab_list_menu(
         }
     }
     menu
-}
-
-/// ⋯ (board PL f3): one list for the tab in front, of any kind.
-fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Context<PopupMenu>) -> PopupMenu {
-    let Some(ws) = workspace.upgrade() else { return menu };
-    let (query_front, table_front, renames, others, right) = {
-        let w = ws.read(cx);
-        let other_front = w.front_terminal().is_some();
-        let front = (!other_front).then(|| w.active_tab().cloned()).flatten();
-        let renames = w.front_can_rename(cx);
-        let table_front = front.as_ref().is_some_and(|t| t.read(cx).is_table_tab());
-        let (others, right) = match (w.conns.active(), &front) {
-            (Some(conn), Some(front)) => {
-                let others = conn.queries.iter().any(|q| q != front) || !w.schemas_of(conn.id).is_empty() || !w.edits_of(conn.id).is_empty();
-                let right = !w.tabs_right_of(conn.id, front).is_empty();
-                (others, right)
-            }
-            _ => (false, false),
-        };
-        (front.is_some(), table_front, renames, others, right)
-    };
-    let command = |label: &'static str, command: ShellCommand| {
-        let ws = workspace.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            _ = ws.update(cx, |ws, cx| ws.run_command(command, window, cx));
-        })
-    };
-    let to_right = {
-        let ws = workspace.clone();
-        PopupMenuItem::new("Close tabs to the right").disabled(!right).on_click(move |_, window, cx| {
-            _ = ws.update(cx, |ws, cx| ws.close_tabs_to_right(window, cx));
-        })
-    };
-    // Phase 22: a table tab is never duplicated; Open as query takes the
-    // place (its table query in a new query tab, not run).
-    let second = if table_front {
-        command("Open as query", ShellCommand::OpenAsQuery).icon(Icon::new(AppIcon::Query).text_color(jnana_ui::Accent::TabQuery.color(cx)))
-    } else {
-        command("Duplicate tab", ShellCommand::DuplicateTab).disabled(!query_front)
-    };
-    menu.item(command("Rename tab\u{2026}", ShellCommand::RenameTab).action(Box::new(jnana_ui::actions::RenameTab)).disabled(!renames))
-        .item(second)
-        .item(command("Copy SQL", ShellCommand::CopySql).disabled(!query_front))
-        .separator()
-        .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(!query_front || !others))
-        .item(to_right.disabled(!query_front || !right))
-        .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)))
 }

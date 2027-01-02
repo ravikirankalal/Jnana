@@ -632,6 +632,11 @@ pub struct QueryTab {
     /// The agent whose own COMMIT in the current run is sent on a
     /// connection that confirms commits: the Committed line names it.
     commit_allowed_for: Option<String>,
+    /// Whose the open transaction is, noted as each run starts
+    /// ([`QueryTab::users_txn_open`]): an agent's run started with none
+    /// open, and you ran something into one since.
+    agents_txn: bool,
+    users_ran: bool,
     /// The agent waiting for the user's Commit or Roll back on this tab's
     /// transaction, and its step ([`QueryTab::set_commit_waiter`]).
     commit_waiter: Option<(SharedString, Option<SharedString>)>,
@@ -728,6 +733,12 @@ pub struct QueryTab {
     /// The text as the agent left it: an edit event with this text is its
     /// own, and keeps the tint.
     agent_text: Option<String>,
+    /// The text as Jnana or an agent wrote a query's name into it: the change
+    /// event that carries it is not the user's typing.
+    written_text: Option<String>,
+    /// Counts the editor's texts: a reader that keeps something of the text
+    /// looks again only when this has moved.
+    text_revision: u64,
     /// Keyword colour for clauses the SQL grammar misses (Oracle FETCH FIRST…).
     keyword_marks: TextDecorationCollection,
     plan: Option<PlanView>,
@@ -879,6 +890,10 @@ pub struct QueryTab {
     /// The agent (its name, reason, code run and step) the tab's runs
     /// carry into Activity and History while an agent's step runs here.
     agent_note: Option<jnana_db::AgentNote>,
+    /// An agent's file run: the transaction it builds on, and whether the
+    /// session refused a part because that one was gone.
+    needs_txn: Option<TxnId>,
+    txn_gone: bool,
     /// The agent whose call the next table query runs for (`open_table`, a
     /// reload for a read); taken by that run, or dropped when the call ends
     /// with none on its way.
@@ -946,6 +961,14 @@ impl QueryTab {
                     this.clear_suggestions(cx);
                 }
                 if matches!(event, InputEvent::Change) {
+                    // Typing or pasting is done in a focused editor; an
+                    // agent's own text, and a reload from disk, are not it.
+                    let written = this.written_text.take();
+                    let text = this.editor.read(cx).value();
+                    let by_another = [this.agent_text.as_deref(), written.as_deref()].contains(&Some(text.as_ref()));
+                    if gpui_kit::Focusable::focus_handle(this.editor.read(cx), cx).is_focused(window) && !by_another {
+                        jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Edited, cx);
+                    }
                     this.on_text_edited(window, cx);
                     this.suggest_after_edit(window, cx);
                 }
@@ -1036,6 +1059,8 @@ impl QueryTab {
             ran_range,
             agent_range,
             agent_text: None,
+            written_text: None,
+            text_revision: 0,
             keyword_marks,
             plan: None,
             explaining: None,
@@ -1050,6 +1075,8 @@ impl QueryTab {
             sqlplus_stop: None,
             left: None,
             commit_allowed_for: None,
+            agents_txn: false,
+            users_ran: false,
             commit_waiter: None,
             txn_writers: Vec::new(),
             last_session: None,
@@ -1126,6 +1153,8 @@ impl QueryTab {
             delete_ask: None,
             last_user_edit: None,
             agent_note: None,
+            needs_txn: None,
+            txn_gone: false,
             agent_table_run: None,
             #[cfg(any(test, feature = "test-support"))]
             table_run_agents: Vec::new(),

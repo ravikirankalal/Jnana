@@ -297,14 +297,16 @@ pub fn ts_type(schema: &Value, depth: usize) -> String {
     }
     match obj.get("type") {
         Some(Value::Array(types)) => {
-            let parts: Vec<String> = types
-                .iter()
-                .map(|t| {
-                    let mut o = obj.clone();
-                    o.insert("type".into(), t.clone());
-                    ts_type(&Value::Object(o), depth)
-                })
-                .collect();
+            let mut parts: Vec<String> = Vec::new();
+            for t in types {
+                let mut o = obj.clone();
+                o.insert("type".into(), t.clone());
+                let part = ts_type(&Value::Object(o), depth);
+                // "integer" and "number" are one type here.
+                if !parts.contains(&part) {
+                    parts.push(part);
+                }
+            }
             parts.join(" | ")
         }
         Some(Value::String(t)) => match t.as_str() {
@@ -314,7 +316,9 @@ pub fn ts_type(schema: &Value, depth: usize) -> String {
             "null" => "null".into(),
             "array" => {
                 let item = obj.get("items").map(|i| ts_type(i, depth)).unwrap_or_else(|| "any".into());
-                if item.contains(' ') && !item.starts_with('{') {
+                // A union is bracketed; one `Record<…>` needs no brackets.
+                let record = item.starts_with("Record<") && item.ends_with('>') && !item.contains("> | ");
+                if item.contains(' ') && !item.starts_with('{') && !record {
                     format!("({item})[]")
                 } else {
                     format!("{item}[]")
@@ -330,7 +334,9 @@ pub fn ts_type(schema: &Value, depth: usize) -> String {
 
 fn object_type(obj: &serde_json::Map<String, Value>, depth: usize) -> String {
     let Some(props) = obj.get("properties").and_then(Value::as_object) else {
-        return "Record<string, any>".into();
+        // Any keys, of one type of value (a result's row).
+        let value = obj.get("additionalProperties").filter(|v| v.is_object()).map(|v| ts_type(v, depth));
+        return format!("Record<string, {}>", value.as_deref().unwrap_or("any"));
     };
     if props.is_empty() {
         return "{}".into();

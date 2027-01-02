@@ -55,6 +55,7 @@ pub(crate) fn check_hold(client: ClientId, connection: uuid::Uuid, cx: &mut App)
             let entry = crate::agent_steps::Entry {
                 by: jnana_terminal::RunBy::Agent,
                 actor: Some(who.clone()),
+                agent_name: Some(who.clone()).filter(|w| !w.is_empty()),
                 title: "Was refused".into(),
                 outcome: Some("not run: connection busy".into()),
                 ..Default::default()

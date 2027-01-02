@@ -1,5 +1,5 @@
 //! Headless tests of Table details (docs/PHASE38.md) through the drawn panel:
-//! a chosen table that stays, the list of tables, parts read only when shown,
+//! a chosen table under its name, the list of tables, parts read only when shown,
 //! a failed read, no connection, a dropped table, Frequently used, keys,
 //! comments and Copy all names. A simulated connection; no database.
 //!
@@ -120,7 +120,6 @@ impl Pane {
             connection: self.id,
             chosen: chosen.map(named),
             followed: Some(named(followed)),
-            front_table: front.map(named),
             open: front.map(named).into_iter().collect(),
         };
         cx.update(|cx| self.inspector.update(cx, |i, cx| i.sync(Some(context), cx)));
@@ -179,17 +178,15 @@ fn orders(columns: usize) -> TableDetails {
 }
 
 #[gpui_kit::test]
-fn a_chosen_table_stays_and_says_so_until_tabs_are_followed_again(cx: &mut TestAppContext) {
+fn a_chosen_table_is_shown_under_its_name_with_no_strip(cx: &mut TestAppContext) {
     let pane = boot(cx, &["orders", "customers"]);
     pane.sync(cx, None, "orders", Some("orders"));
-    assert!(!pane.there(cx, "inspector-why"), "plain: the front tab's own");
     pane.sync(cx, Some("customers"), "orders", Some("orders"));
-    assert_eq!(pane.said(cx, "inspector-why"), "Stays on customers. The tab in front is orders.");
+    assert!(!pane.there(cx, "inspector-why") && !pane.there(cx, "inspector-follow"), "the head's name says what is shown");
+    assert_eq!(pane.inspector.read_with(cx, |i, _| i.object().map(|(_, _, name)| name.to_string())), Some("customers".to_string()));
     // The head has its one command: rows and Edit schema are in the menus.
     assert!(pane.there(cx, "inspector-refresh") && !pane.there(cx, "inspector-open-rows") && !pane.there(cx, "inspector-edit-schema"));
     assert!(pane.inspector.read_with(cx, |i, _| i.kept()));
-    pane.click(cx, "inspector-follow");
-    assert_eq!(pane.told(), vec![Intent::FollowTabs { connection: pane.id }]);
 }
 
 #[gpui_kit::test]
@@ -259,7 +256,7 @@ fn a_failed_read_says_what_and_tries_again(cx: &mut TestAppContext) {
 fn with_no_connection_the_panel_offers_to_connect(cx: &mut TestAppContext) {
     let pane = boot(cx, &["orders"]);
     let elsewhere = Uuid::new_v4();
-    let context = DetailsContext { connection: elsewhere, chosen: None, followed: Some(named("orders")), front_table: None, open: Vec::new() };
+    let context = DetailsContext { connection: elsewhere, chosen: None, followed: Some(named("orders")), open: Vec::new() };
     cx.update(|cx| pane.inspector.update(cx, |i, cx| i.sync(Some(context), cx)));
     pane.click(cx, "inspector-connect");
     assert_eq!(pane.told(), vec![Intent::OpenConnection(elsewhere)]);
@@ -273,7 +270,7 @@ fn a_chosen_table_that_was_dropped_is_said(cx: &mut TestAppContext) {
     pane.wait(cx, "inspector-choice-0");
     pane.press(cx, "escape");
     pane.sync(cx, Some("legacy"), "orders", None);
-    pane.wait(cx, "inspector-gone-follow");
+    pane.wait(cx, "inspector-gone-choose");
 }
 
 #[gpui_kit::test]

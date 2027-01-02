@@ -41,6 +41,9 @@ pub const WAITS_FOR_COMMIT: &str = "Waiting for your Commit or Roll back";
 /// held: Preferences was open"). Lower case: outcomes compare so.
 pub const HELD: &str = "held:";
 pub const HELD_NOT_RUN: &str = "not run: held:";
+/// The outcome of a call stopped while it waited, before who stopped it
+/// ("stopped · you stopped it").
+pub const STOPPED_BY: &str = "stopped · ";
 /// QA Run 12 (c218): a statement kept back because its session was lost
 /// or still connecting: "⊘ Not run · not connected", "· still connecting".
 pub const NOT_RUN_NOT_CONNECTED: &str = "not run: not connected";

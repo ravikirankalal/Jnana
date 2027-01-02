@@ -43,6 +43,7 @@ impl TerminalTab {
             rows: 0,
             // An agent's run takes the hold its call had (Run 9).
             held: self.collab.held_launch.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
+            needs_txn: self.collab.needs_txn.take().filter(|_| self.blocks.iter().any(|b| b.id == block && b.run_by == block::RunBy::Agent)),
             past_limit: None,
             stop_refused: None,
             _task: task,
@@ -100,6 +101,12 @@ impl TerminalTab {
         .detach();
     }
 
+    /// An agent's `sql` with its terminator added, where only that is missing
+    /// ([`jnana_db::console::Console::terminated`]): what is sent and shown.
+    pub fn terminated(&self, sql: &str) -> Option<String> {
+        self.console.terminated(sql)
+    }
+
     pub(super) fn launch(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
         self.launch_as(input, false, window, cx);
     }
@@ -111,9 +118,17 @@ impl TerminalTab {
         // runs, the rest stays in the buffer as the client keeps it, and
         // the block says so (an error), never an empty OK.
         let agents = self.collab.next.as_ref().is_some_and(|n| n.by == block::RunBy::Agent);
-        let unended = (agents && self.console.completeness(&input) == Completeness::NeedMore).then(|| no_terminator_text(self.engine));
+        // Only a comment after the last statement is nothing to end.
+        let comment_left = agents && self.console.only_comment_left(&input);
+        let unended = (agents && !comment_left && self.console.completeness(&input) == Completeness::NeedMore).then(|| {
+            match (self.console.open_at_end(&input), self.console.risky_to_end(&input)) {
+                (Some(open), _) => super::rules::unfinished_text(open),
+                (None, Some(why)) => super::rules::unended_text(why),
+                (None, None) => no_terminator_text(self.engine),
+            }
+        });
         let mut steps = self.console.parse(&input);
-        if unended.is_some() {
+        if unended.is_some() || comment_left {
             // Nothing of it is kept for later: psql's and mysql's leftover
             // would go back in the user's prompt (SQL*Plus keeps none of a
             // typed input), and the agent's next run starts clean.
@@ -261,6 +276,12 @@ impl TerminalTab {
     #[cfg(feature = "test-support")]
     pub fn hold_answer_for_stop_for_test(&mut self) {
         self.collab.late_stop = true;
+    }
+
+    /// For the headless tests: the held answer arrives.
+    #[cfg(feature = "test-support")]
+    pub fn release_answer_for_test(&mut self) {
+        self.collab.late_stop = false;
     }
 
     /// For the headless tests: what a server session says at the running

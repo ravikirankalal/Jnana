@@ -9,6 +9,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, Window, div, rems};
+use jnana_connections::ConnectionRegistry;
 use jnana_db::AllowKind;
 
 use super::{RunMark, TerminalEvent, TerminalTab};
@@ -166,7 +167,10 @@ impl TerminalTab {
                 let guest = self.agent.is_none().then(|| agent.clone());
                 let shown = self.shown_agent_name(&agent);
                 let reason = format!("Committed · {shown}'s COMMIT · its writes were allowed");
-                self.mark_next_run(RunMark::default());
+                // Saves what is open now, or nothing: never a COMMIT that
+                // finds it rolled back and reads as saved.
+                let needs_txn = self.session_key().and_then(|key| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id));
+                self.mark_next_run(RunMark { needs_txn, ..Default::default() });
                 if !self.run_as_agent("COMMIT;", &reason, step, guest.as_deref(), window, cx) {
                     self.mark_next_run(RunMark::default());
                     return AutoCommit::No;

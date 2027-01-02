@@ -193,14 +193,70 @@ pub fn call_tool_for_test(
     args: Value,
     cx: &mut App,
 ) -> gpui_kit::Task<Result<Value, Value>> {
+    call_for_test(window, workspace, tool, args, false, cx)
+}
+
+/// [`call_tool_for_test`] with what the service puts on every answer that
+/// leaves: `app_state` on the first, then `since_last_call` and `now`.
+#[doc(hidden)]
+pub fn call_tool_told_for_test(
+    window: gpui_kit::AnyWindowHandle,
+    workspace: Entity<crate::Workspace>,
+    tool: &str,
+    args: Value,
+    cx: &mut App,
+) -> gpui_kit::Task<Result<Value, Value>> {
+    call_for_test(window, workspace, tool, args, true, cx)
+}
+
+/// The registry is followed already.
+struct FollowingForTest;
+impl gpui_kit::Global for FollowingForTest {}
+
+/// Follows what ends a transaction and what changes between calls, as the
+/// service does from its start: for a test that pushes session events and
+/// calls tools without the told form.
+#[doc(hidden)]
+pub fn follow_registry_for_test(window: gpui_kit::AnyWindowHandle, workspace: Entity<crate::Workspace>, cx: &mut App) {
+    if cx.try_global::<FollowingForTest>().is_some() {
+        return;
+    }
+    let startup = cx.new(|_| crate::startup::Startup::of_workspace(workspace));
+    let target = super::Target { window, startup };
+    cx.set_global(FollowingForTest);
+    session_state::news::start(&target, cx);
+    let registry = jnana_connections::ConnectionRegistry::global(cx);
+    cx.subscribe(&registry, move |_, event: &jnana_connections::RegistryEvent, cx| super::wait_tools::on_registry(event, &target, cx)).detach();
+}
+
+fn call_for_test(
+    window: gpui_kit::AnyWindowHandle,
+    workspace: Entity<crate::Workspace>,
+    tool: &str,
+    args: Value,
+    told: bool,
+    cx: &mut App,
+) -> gpui_kit::Task<Result<Value, Value>> {
     if let Some(hub) = Hub::try_global(cx) {
         hub.update(cx, |h, _| join_test_client(h));
     }
     let startup = cx.new(|_| crate::startup::Startup::of_workspace(workspace));
     let target = super::Target { window, startup };
+    if told {
+        follow_registry_for_test(window, target.startup.read(cx).workspace().expect("the workspace"), cx);
+    }
     let tool = tool.to_string();
     cx.spawn(async move |cx| {
-        let answer = tools::run(TEST_CLIENT, &tool, &args, &target, cx).await.map_err(|e| e.to_json());
+        let mut result = tools::run(TEST_CLIENT, &tool, &args, &target, cx).await;
+        if told {
+            cx.update(|cx| {
+                if Hub::try_global(cx).is_some_and(|h| h.update(cx, |h, _| h.first_answer(TEST_CLIENT))) {
+                    session_state::put_app_state(TEST_CLIENT, false, &mut result, &target, cx);
+                }
+                session_state::news::stamp(TEST_CLIENT, &mut result, &target, cx);
+            });
+        }
+        let answer = result.map_err(|e| e.to_json());
         // Every answer a test gets is of its tool's declared shape.
         if let Ok(v) = &answer
             && super::code::did_nothing(v).is_none()

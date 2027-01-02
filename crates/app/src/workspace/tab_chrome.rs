@@ -26,8 +26,8 @@ use super::*;
 
 /// Where the title bar's pieces really were laid out at the last frame
 /// (window coordinates): the bar's right edge, where the strip starts, and
-/// the width of the bar's end (tab count, tab list, ⋯, Table details and
-/// Preferences). All zero until the first frame has been laid out.
+/// the width of the bar's end (Table details and Preferences). All zero until
+/// the first frame has been laid out.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct BarMeasure {
     container_right: Pixels,
@@ -138,7 +138,9 @@ impl Workspace {
                     .shortcut(Box::new(NavigateForward), None)
                     .when(!self.can_navigate(true, cx), |b| b.disabled_because("nothing to go forward to"))
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
-            );
+            )
+            // Board "tabs-from-panel": the tab list stands before the tabs.
+            .for_tabs(self.tab_list_button(cx));
         // Phase 21 (decision 13): About Jnana moved to the rail; the
         // bar starts with the sidebar toggle after the window buttons.
         // Phase 21 (decision 1): one bar. The current connection's tabs sit
@@ -214,13 +216,14 @@ impl Workspace {
             }))
             .on_prepaint(track(&measure, view, |m, bounds| m.strip_left = bounds.origin.x))
             .test_support();
-        // The bar's right end (board PL f2): the tab count, the tab list and
-        // ⋯, a hairline, then Table details and Preferences (canvas 7.13),
-        // as one group whose real width the strip's room is worked out from.
+        // The bar's right end is the window's own two, Table details and
+        // Preferences (canvas 7.13), as one group whose real width the
+        // strip's room is worked out from.
         let end = h_flex()
             .id("title-bar-end")
             .flex_none()
-            .children(self.render_bar_end(cx))
+            .items_center()
+            .gap_0p5()
             .child(self.render_tab_bar_commands(cx))
             .child(
                 IconButton::in_title_bar("preferences", AppIcon::Preferences, "Preferences")
@@ -391,8 +394,6 @@ impl Workspace {
         };
         h_flex()
             .flex_none()
-            .gap_0p5()
-            .px_2()
             .child(
                 IconButton::in_title_bar("toggle-details", AppIcon::Inspector, title)
                     .pressed(self.side_panel_open(cx))
@@ -731,9 +732,8 @@ impl Workspace {
                     let marked = read.is_running() || read.txn(cx).is_some();
                     spec(self.terminal_bar_title(t, cx), marked, bot, rem * QUERY_TAB_MENU_REMS)
                 }
-                // A schema tab has no menu of its own: its ✕ alone.
-                BarTab::Schema(t) => spec(t.read(cx).title(), false, px(0.), rem * QUERY_TAB_CLOSE_REMS),
-                BarTab::Edit(t) => spec(t.read(cx).title(), false, px(0.), rem * QUERY_TAB_CLOSE_REMS),
+                BarTab::Schema(t) => spec(t.read(cx).title(), false, px(0.), rem * QUERY_TAB_MENU_REMS),
+                BarTab::Edit(t) => spec(t.read(cx).title(), false, px(0.), rem * QUERY_TAB_MENU_REMS),
             })
             .collect();
         let limits = Limits {
@@ -771,9 +771,6 @@ fn query_tab_menu(
 ) -> PopupMenu {
     let (Some(ws), Some(tab)) = (workspace.upgrade(), tab.upgrade()) else { return menu };
     let here = ws.read(cx).conns.locate(&tab).map(|(id, _)| id);
-    // Tabs "Close other tabs" would close.
-    let closable_others = here.and_then(|id| ws.read(cx).conns.get(id)).is_some_and(|t| t.queries.iter().any(|q| *q != tab))
-        || here.is_some_and(|id| !ws.read(cx).schemas_of(id).is_empty() || !ws.read(cx).edits_of(id).is_empty());
     let others: Vec<(Uuid, String)> = {
         let connections = ConnectionRegistry::global(cx).read(cx);
         ws.read(cx)
@@ -830,8 +827,47 @@ fn query_tab_menu(
         .item(command("Move left", ShellCommand::MoveTabLeft).action(Box::new(jnana_ui::actions::MoveTabLeft)).disabled(!can_left))
         .item(command("Move right", ShellCommand::MoveTabRight).action(Box::new(jnana_ui::actions::MoveTabRight)).disabled(!can_right))
         .separator()
-        .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(!closable_others))
+        .item(close_others_item(workspace, cx))
+        .item(close_right_item(workspace, tab.entity_id(), cx))
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)))
+}
+
+/// "Close tabs to the right", in the menu of the tab in front (`id`); off
+/// where there is none.
+pub(super) fn close_right_item(workspace: &WeakEntity<Workspace>, id: EntityId, cx: &App) -> PopupMenuItem {
+    let right = workspace.upgrade().is_some_and(|ws| {
+        let w = ws.read(cx);
+        w.conns.active_id().is_some_and(|c| !w.tabs_right_of(c, id).is_empty())
+    });
+    let ws = workspace.clone();
+    PopupMenuItem::new("Close tabs to the right").disabled(!right).on_click(move |_, window, cx| {
+        _ = ws.update(cx, |ws, cx| ws.close_tabs_right_of(id, window, cx));
+    })
+}
+
+/// "Close other tabs", in the menu of the tab in front; off when it is the
+/// connection's only one.
+pub(super) fn close_others_item(workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenuItem {
+    let others = workspace.upgrade().is_some_and(|ws| ws.read(cx).bar_order_ids().len() > 1);
+    let ws = workspace.clone();
+    PopupMenuItem::new("Close other tabs").disabled(!others).on_click(move |_, window, cx| {
+        _ = ws.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseOtherTabs, window, cx));
+    })
+}
+
+/// The chevron menu of a schema or Edit schema tab in front: Close other
+/// tabs, Close tabs to the right, Close tab.
+pub(super) fn page_tab_menu(id: EntityId, workspace: WeakEntity<Workspace>) -> impl IntoElement {
+    jnana_ui::bar_chevron_button(("tab-menu", id.as_u64()), IconName::ChevronDown)
+        .accessibility_label("Tab menu")
+        .tooltip("Tab menu")
+        .dropdown_menu(move |menu, _, cx| {
+            let close = workspace.clone();
+            menu.item(close_others_item(&workspace, cx)).item(close_right_item(&workspace, id, cx)).item(PopupMenuItem::new("Close tab").action(Box::new(CloseTab)).on_click(move |_, window, cx| {
+                _ = close.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseTab, window, cx));
+            }))
+        })
+        .on_open_change(jnana_ui::menu_open_tracker("the tab menu"))
 }
 
 /// The icon and kind of a table tab on `target`: a view's or materialized

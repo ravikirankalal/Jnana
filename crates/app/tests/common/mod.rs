@@ -109,6 +109,9 @@ pub fn boot_bare(cx: &mut TestAppContext, reset: bool) -> Ui {
     cx.update(|cx| {
         gpui_kit::init(cx);
         jnana::init(cx);
+        // The tests share one History: no test reads another's Agent rows
+        // (`agent_kept` turns keeping on for its own connections).
+        jnana::agent_steps::AgentSteps::global(cx).update(cx, |s, _| s.set_keeping_for_test(false));
         if reset {
             PaneLayout::update(cx, |layout| *layout = PaneLayout::default());
             AppPrefs::update(cx, |prefs| *prefs = jnana_db::Preferences::default());

@@ -55,7 +55,7 @@ mod launch;
 mod outcome;
 mod registry;
 mod rules;
-pub use rules::{NOT_CONNECTED_STARTS, no_terminator_text};
+pub use rules::{NOT_CONNECTED_STARTS, UNENDED_TEXT, UNFINISHED_TEXT, no_terminator_text};
 pub(crate) use rules::{CONFIRM_CANCEL, CONFIRM_RUN};
 use rules::*;
 mod run;
@@ -278,6 +278,8 @@ struct Running {
     /// Run 9: how long the app held the agent's call before it came here,
     /// and why ("to close Preferences"): part of what the user waited.
     held: Option<(Duration, SharedString)>,
+    /// An agent's run: the transaction its first statement builds on.
+    needs_txn: Option<jnana_db::TxnId>,
     /// The statement's time limit passed and it was left running: the words
     /// for that, as said in the block.
     past_limit: Option<Arc<str>>,
@@ -563,6 +565,10 @@ pub struct TerminalTab {
     auto_commit: Option<allow::AutoCommitState>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
+    /// Headless tests: the session `session_key` names for a tab that has
+    /// none.
+    #[cfg(feature = "test-support")]
+    forced_key: Option<jnana_connections::SessionKey>,
     /// Headless tests: the prompt reads as in a transaction with one write
     /// (a simulated run has no session to ask).
     #[cfg(any(test, feature = "test-support"))]
@@ -779,6 +785,8 @@ impl TerminalTab {
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
+            #[cfg(feature = "test-support")]
+            forced_key: None,
             #[cfg(any(test, feature = "test-support"))]
             simulated_txn_open: false,
             #[cfg(any(test, feature = "test-support"))]

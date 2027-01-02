@@ -87,7 +87,18 @@ impl TerminalTab {
 
     /// Its key in the registry ("T1" on the connection).
     pub fn session_key(&self) -> Option<SessionKey> {
+        #[cfg(feature = "test-support")]
+        if let Some(key) = self.forced_key {
+            return Some(key);
+        }
         self.session().map(|s| SessionKey::new(self.connection, s.id))
+    }
+
+    /// Headless tests: a simulated terminal has no session; this one's
+    /// events are then its own.
+    #[cfg(feature = "test-support")]
+    pub fn force_session_key_for_test(&mut self, key: SessionKey) {
+        self.forced_key = Some(key);
     }
 
     /// Whether the terminal's connection is opening (or waits for its

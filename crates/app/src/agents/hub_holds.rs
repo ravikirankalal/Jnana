@@ -105,6 +105,7 @@ impl Hub {
         for token in &tokens {
             self.set_holds(token, connection, false, cx);
             record::forget_session(token, cx);
+            super::session_state::news::released(token, connection, cx);
         }
         if !tokens.is_empty() {
             sessions::save(&self.sessions);

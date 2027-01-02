@@ -84,6 +84,7 @@ use setup::*;
 pub use history::{
     ColumnsOf, History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, MovedHistory, OftenUsed, QueryKey, QuerySummary, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
+    ACTIVITY_CAP, ActivityRecord, StoredActivity,
 };
 pub use agents::{
     AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CodeLimit, CodeRunLimits,

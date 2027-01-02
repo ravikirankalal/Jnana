@@ -797,6 +797,13 @@ impl ResultsControls {
         !self.edits.journal.users_hand() && !self.edits.journal.is_empty() && self.edits.journal.actions().iter().all(|a| owner(a) == Some(session))
     }
 
+    /// Whether what the tab keeps, not run, is `session`'s changes and no one
+    /// else's, so forgetting them (its ROLLBACK) loses nothing of the user's.
+    /// Never after a lost COMMIT: they may have been saved.
+    pub fn agent_own_kept(&self, session: &str) -> bool {
+        self.edits.journal.stop().is_some_and(|s| s.cause != StopCause::CommitUnknown) && self.agent_owns_all(session)
+    }
+
     /// Commits (or rolls back) the transaction of `session`'s own changes;
     /// false when there is nothing of only its own to end, or a change of it
     /// has not run.
@@ -845,15 +852,21 @@ impl ResultsControls {
             .filter_map(|a| a.by.as_ref())
             .find(|by| by.session == session)
             .map_or_else(|| "the agent".into(), |by| std::sync::Arc::from(named(&by.note)));
-        let taken = self.stop_action(id, session, cx);
+        let note = self.edits.journal.actions().iter().filter_map(|a| a.by.as_ref()).find(|by| by.session == session).map(|by| by.note.clone());
+        let taken = self.stop_action(id, session, note, cx);
         // The agent's own call: it never counts as a person's press.
         self.edits.agents_press = Some(name);
         taken
     }
 
-    fn stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
+    /// `agent`: the note of the agent whose own stop this is, `None` for the
+    /// user's.
+    fn stop_action(&mut self, id: u32, session: &str, agent: Option<AgentNote>, cx: &mut Context<Self>) -> bool {
         if self.agent_owns_all(session) {
-            self.roll_back_edits(cx);
+            if agent.is_some() {
+                self.edits.agent.ender_session = session.to_string();
+            }
+            self.roll_back_as(agent, cx);
             self.edits.stopped_by_agent = true;
             return true;
         }
@@ -870,7 +883,7 @@ impl ResultsControls {
     /// false when it has run already (it stays, uncommitted), whatever is on
     /// its way now.
     pub fn agent_user_stop_action(&mut self, id: u32, session: &str, cx: &mut Context<Self>) -> bool {
-        if self.stop_action(id, session, cx) {
+        if self.stop_action(id, session, None, cx) {
             return true;
         }
         let running = self.edits.journal.actions().iter().any(|a| a.id == id && a.state == ActionState::Running);
@@ -908,6 +921,9 @@ impl ResultsControls {
     /// Takes `ticket`'s card back: nothing of it runs.
     pub fn agent_withdraw(&mut self, ticket: &AgentTicket, cx: &mut Context<Self>) {
         if self.edits.agent.card.as_ref().is_some_and(|a| a.id == ticket.id) {
+            if self.agent_asking() {
+                jnana_connections::acts::unanswered(self.tab.entity_id(), cx);
+            }
             self.edits.agent.card = None;
             cx.notify();
         }
@@ -921,6 +937,11 @@ impl ResultsControls {
             && (answer == WriteAnswer::Deny || !blocked)
         {
             asking.answer = Some(answer);
+            let did = match answer {
+                WriteAnswer::Deny => jnana_connections::acts::Did::Denied,
+                _ => jnana_connections::acts::Did::Allowed,
+            };
+            jnana_connections::acts::by_user(self.tab.entity_id(), did, cx);
             cx.notify();
         }
     }
@@ -1140,6 +1161,9 @@ impl ResultsControls {
                 .on_action(cx.listener(move |this, _: &CardAllow, window, cx| {
                     if allow.is_focused(window) {
                         this.agent_answer(id, WriteAnswer::Allow, cx);
+                    } else {
+                        // A focused button's own ↵: Deny's denies.
+                        cx.propagate();
                     }
                 }))
                 .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {

@@ -356,6 +356,10 @@ impl Session {
         self.inner.lock().core.usable()
     }
 
+    pub(crate) fn committed(&self, txn: TxnId) -> bool {
+        self.inner.lock().core.committed(txn)
+    }
+
     pub(crate) fn gate_state(&self) -> GateState {
         self.inner.lock().core.gate_state()
     }

@@ -1578,6 +1578,42 @@ async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, creat
     assert!(conn.in_transaction());
     step("roll back", user.roll_back_edits(txn, None)).await.expect("roll back");
     assert_eq!(status(&other, 1).await.as_deref(), Some("paid"));
+
+    // Undoing the only action leaves nothing counted, and nothing "not
+    // counted" (Oracle gives the transaction its id at the SAVEPOINT); the
+    // agent closes it as its own, also where the user had edited in it and
+    // undone that.
+    let mut events = conn.sessions().remove(0).events();
+    for users_first in [false, true] {
+        let txn = step("begin", user.begin_edits(if users_first { EditBy::default() } else { agent_edit() })).await.expect("begin");
+        let counted = |c: &Connection| c.snapshot().txn.map(|t| (t.writes.len(), t.uncounted()));
+        if users_first {
+            step("run", user.run_edits(txn, &plan(update("2", "back")).await, Some(1), None)).await.expect("run");
+            step("undo", user.undo_to(txn, 1, "update of 1 row", None)).await.expect("undo");
+        } else {
+            step("run", user.run_edits(txn, &plan(update("2", "back")).await, Some(1), agent_edit())).await.expect("run");
+            assert_eq!(counted(&conn), Some((1, false)));
+            step("undo", user.undo_to(txn, 1, "update of 1 row", agent_edit())).await.expect("undo");
+        }
+        assert_eq!(counted(&conn), Some((0, false)), "the user's first: {users_first}");
+        step("close", user.roll_back_edits(txn, agent_edit())).await.expect("close");
+        let seen = wait_for(&mut events, "the end", |e| matches!(e, SessionEvent::TxnRolledBack { txn: t, .. } if *t == txn)).await;
+        assert!(
+            seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { cause: RollbackCause::Agent, statements: 0, txn: t, .. } if *t == txn)),
+            "{seen:?}"
+        );
+    }
+
+    // A rollback is told as whoever asked for it, never as a failure.
+    for (by, cause) in [(agent_edit(), RollbackCause::Agent), (EditBy::default(), RollbackCause::User)] {
+        let agents = by.agent.is_some();
+        let txn = step("begin", user.begin_edits(by.clone())).await.expect("begin");
+        let plan = plan(update("2", "back")).await;
+        step("run", user.run_edits(txn, &plan, Some(1), by.clone())).await.expect("run");
+        step("roll back", user.roll_back_edits(txn, by)).await.expect("roll back");
+        let seen = wait_for(&mut events, "the end", |e| matches!(e, SessionEvent::TxnRolledBack { txn: t, .. } if *t == txn)).await;
+        assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { cause: c, .. } if *c == cause)), "the agent's: {agents}, {seen:?}");
+    }
     let txn = step("agent begin", user.begin_edits(agent())).await.expect("its own");
     step("agent run", user.run_edits(txn, &plan(update("1", "agent")).await, None, agent())).await.expect("run");
     step("agent commit", user.commit_edits(txn, agent())).await.expect("commit");
@@ -5719,6 +5755,41 @@ fn live_a_transaction_a_procedure_ended_is_unknown() {
         if oracle_up() {
             a_procedure_that_ends_it_is_never_told_how(Engine::Oracle).await;
         }
+    });
+}
+
+/// A run that builds on a transaction is not sent once it was rolled back,
+/// even queued behind the Roll back; after a commit it goes.
+#[test]
+fn live_a_run_that_builds_on_a_rolled_back_transaction_is_not_sent() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let mut p = profile(Engine::Postgres);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        apply(&conn, "DROP TABLE IF EXISTS jnana_needs").await;
+        apply(&conn, "CREATE TABLE jnana_needs (a int)").await;
+        let insert = "INSERT INTO jnana_needs VALUES (1)";
+
+        one(&conn, insert, 10).await;
+        let mine = conn.snapshot().txn.expect("waits for Commit").id;
+        let needs = || RunRequest { needs_txn: Some(mine), ..RunRequest::default() };
+        let (rolled_back, sent) = tokio::join!(step("roll back", conn.rollback(mine)), step("the next write", conn.run_script(insert, 10, needs())));
+        rolled_back.expect("rolled back");
+        assert_eq!(refusal(sent), RefuseReason::TxnGone);
+        assert_eq!(conn.snapshot().txn.map(|t| t.id), None, "nothing new was opened");
+
+        one(&conn, insert, 10).await;
+        let mine = conn.snapshot().txn.expect("waits for Commit").id;
+        step("commit", conn.commit(mine)).await.expect("commit");
+        let after = step("after a commit", conn.run_script(insert, 10, RunRequest { needs_txn: Some(mine), ..RunRequest::default() })).await;
+        assert!(matches!(after, Gated::Ran(_)), "{after:?}");
+
+        commit_open(&conn).await;
+        apply(&conn, "DROP TABLE jnana_needs").await;
+        step("close", conn.close()).await;
     });
 }
 

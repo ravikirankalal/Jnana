@@ -599,8 +599,8 @@ impl TerminalTab {
     /// The agent stopped waiting (no answer in time): the card goes, and
     /// nothing runs. Its statement stays as the agent's block, struck,
     /// "⊘ Not run · no answer" (AN9), and the prompt is back.
-    pub fn withdraw_approval(&mut self, cx: &mut Context<Self>) {
-        self.withdraw_with(format!("Not run. No answer in 10 minutes · {}", now()), NO_ANSWER.to_string(), cx);
+    pub fn withdraw_approval(&mut self, waited: &str, cx: &mut Context<Self>) {
+        self.withdraw_with(format!("Not run. No answer in {waited} · {}", now()), NO_ANSWER.to_string(), cx);
     }
 
     /// The approval is withdrawn for another reason than the wait (the
@@ -645,6 +645,7 @@ impl TerminalTab {
         }
         let card = self.collab.approval.take();
         if let Some(a) = card.as_ref() {
+            jnana_connections::acts::unanswered(cx.entity_id(), cx);
             self.push_card_block(a, decided, cx);
             self.collab.refocus_prompt = true;
         } else if held {
@@ -711,6 +712,8 @@ impl TerminalTab {
             _ => None,
         };
         let Some(a) = self.collab.approval.take() else { return };
+        let answered = if run { jnana_connections::acts::Did::Allowed } else { jnana_connections::acts::Did::Denied };
+        jnana_connections::acts::by_user(cx.entity_id(), answered, cx);
         self.collab.approved_code_run = a.code_run.clone().filter(|_| run).map(|r| (a.step, r));
         self.collab.approval_answer = Some(match (run, always) {
             (false, _) => ApprovalAnswer::DontRun,

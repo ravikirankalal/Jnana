@@ -128,6 +128,10 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     if running {
         return Err(busy("the terminal is still running; wait for it, or call stop"));
     }
+    // It runs the query in the terminal's session.
+    if let Some(e) = cx.update(|cx| super::tools::users_txn_refusal(&tab, cx)) {
+        return Err(e);
+    }
     let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
     let name = str_arg(args, "name").map(str::to_string).or_else(|| table_of(&sql)).unwrap_or_else(|| "result".into());
     let path = export_path(&folder, &name, if tsv { "tsv" } else { "csv" });

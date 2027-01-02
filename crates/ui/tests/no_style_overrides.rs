@@ -37,7 +37,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
     ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle", "told"]),
     ("EmptyState::new", &["tone", "description", "rich_description", "action", "other_action", "inline"]),
-    ("BarStart::new", &["window_buttons", "panel_line", "control"]),
+    ("BarStart::new", &["window_buttons", "panel_line", "control", "for_tabs"]),
     ("Stamp::new", &["text"]),
     ("PointerRow::new", &["icon", "tone", "on_click"]),
     // `muted`: no agent is live here (board AG, AGL3, AGL8): meaning.
@@ -204,7 +204,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("WhoMark::new", &[]),
     ("StatusWord::new", &[]),
     ("BlockLine::new", &["indented", "labelled"]),
-    ("StatementLines::new", &["labelled"]),
+    ("StatementLines::new", &["labelled", "folded", "opened"]),
     ("ResultBar::new", &["count_id", "left", "quiet"]),
     ("GridBox::new", &[]),
     ("WhenSeen::new", &["keep"]),

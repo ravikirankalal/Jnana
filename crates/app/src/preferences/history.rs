@@ -85,11 +85,11 @@ pub(crate) fn clear_copy(scope: ClearScope, name: &str) -> (String, String) {
     match scope {
         ClearScope::All => (
             "Clear all history?".into(),
-            "Every run of every connection and every kept result are removed from this machine. This can’t be undone.".into(),
+            "Every run of every connection, every kept result and all agent activity are removed from this machine. This can’t be undone.".into(),
         ),
         ClearScope::Connection(_) => (
             format!("Clear the history of {name}?"),
-            format!("Every run of {name} is removed, with the results only those runs kept. Other connections keep theirs. This can’t be undone."),
+            format!("Every run of {name} is removed, with the results only those runs kept, and its agent activity. Other connections keep theirs. This can’t be undone."),
         ),
     }
 }

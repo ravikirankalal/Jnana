@@ -4,13 +4,14 @@
 //! outcome stays with the StateMark on the row's second line, and who did it
 //! with the AgentMark / YouMark beside the clock.
 //!
-//! One glyph per kind, all in the muted icon ink (restraint: the shape is the
-//! information, so no colour is spent on it), in the row's fixed 1 rem
-//! column. [`EntryKind::family`] groups the kinds the way the legend and a
+//! One glyph per kind, mostly in the muted icon ink (restraint: the shape is
+//! the information), in the row's fixed 1 rem column. Colour says only what
+//! changes things: a run that reads is the primary green of the toolbar's
+//! Run, a write yellow, a delete red, what never ran grey. [`EntryKind::family`] groups the kinds the way the legend and a
 //! future filter would; a family's kinds share their subject, not a glyph.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, rems};
 
 use crate::system::{SectionHeader, Tone, words};
@@ -236,7 +237,8 @@ impl KindMark {
     }
 
     /// Its ink: red for what takes something away (a file deleted, a
-    /// connection released), ochre for a write, muted for a read.
+    /// connection released), ochre for a write, the primary green for a run
+    /// that reads, muted for any other read.
     pub fn ink(&self, cx: &App) -> gpui_kit::Hsla {
         if self.not_run {
             Tone::Muted.fg(cx)
@@ -255,9 +257,9 @@ impl KindMark {
         } else if self.write {
             Tone::Warning.fg(cx)
         } else if matches!(self.kind, EntryKind::Run | EntryKind::RunFile) {
-            // A run that only reads: the news tone (muted ink); one that
-            // edits is the write yellow above.
-            Tone::Info.fg(cx)
+            // A run that only reads: the green of the toolbar's primary Run;
+            // one that edits is the write yellow above.
+            cx.theme().primary
         } else {
             Tone::Muted.fg(cx)
         }
@@ -327,7 +329,6 @@ impl RenderOnce for KindLegend {
 mod tests {
     use std::collections::HashSet;
 
-    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, px};
 
@@ -371,7 +372,7 @@ mod tests {
         });
     }
 
-    /// A write is the same glyph in ochre, a read in muted ink; and it says
+    /// A write is the same glyph in ochre, a run that reads in green; and it says
     /// so to assistive tech, since colour never carries it alone.
     #[gpui_kit::test]
     fn a_write_is_the_same_glyph_in_ochre(cx: &mut TestAppContext) {
@@ -379,7 +380,7 @@ mod tests {
         cx.update(|cx| {
             let read = KindMark::new("r", EntryKind::Run);
             let write = KindMark::new("w", EntryKind::Run).write(true);
-            assert_eq!(read.ink(cx), cx.theme().info, "a run that reads is in the news tone");
+            assert_eq!(read.ink(cx), cx.theme().primary, "a run that reads is the Run button's green");
             assert_eq!(write.ink(cx), cx.theme().warning);
             assert_eq!(KindMark::new("r", EntryKind::Catalog).ink(cx), cx.theme().muted_foreground, "other reads stay muted");
         });
@@ -415,19 +416,19 @@ mod tests {
         });
     }
 
-    /// A statement or file run that only reads is in the news tone (muted
-    /// ink); one that writes is the write yellow.
+    /// A statement or file run that only reads is the primary green; one
+    /// that writes is the write yellow.
     #[gpui_kit::test]
-    fn a_run_that_reads_is_quiet_and_one_that_writes_is_yellow(cx: &mut TestAppContext) {
+    fn a_run_that_reads_is_green_and_one_that_writes_is_yellow(cx: &mut TestAppContext) {
         harness::setup(cx);
         cx.update(|cx| {
-            let (news, yellow) = (cx.theme().info, cx.theme().warning);
+            let (green, yellow) = (cx.theme().primary, cx.theme().warning);
             for kind in [EntryKind::Run, EntryKind::RunFile] {
-                assert_eq!(KindMark::new("k", kind).ink(cx), news, "{kind:?} reads");
+                assert_eq!(KindMark::new("k", kind).ink(cx), green, "{kind:?} reads");
                 assert_eq!(KindMark::new("k", kind).write(true).ink(cx), yellow, "{kind:?} writes");
                 assert_eq!(KindMark::new("k", kind).not_run(true).ink(cx), cx.theme().muted_foreground, "{kind:?} never ran");
             }
-            assert_ne!(news, yellow);
+            assert_ne!(green, yellow);
         });
     }
 

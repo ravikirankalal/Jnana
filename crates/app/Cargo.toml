@@ -33,6 +33,10 @@ path = "tests/startup_restore.rs"
 name = "reopen_off"
 path = "tests/reopen_off.rs"
 
+[[test]]
+name = "draft_order"
+path = "tests/draft_order.rs"
+
 [dependencies]
 gpui-kit.workspace = true
 jnana-db.workspace = true
@@ -56,6 +60,7 @@ chrono.workspace = true
 log.workspace = true
 # The automation driver (debug builds): its JSON line protocol and the
 # channel from the socket threads to the UI thread.
+serde.workspace = true
 serde_json.workspace = true
 futures.workspace = true
 # Agents over MCP (docs/AGENTS.md): who is on the other end of the socket.

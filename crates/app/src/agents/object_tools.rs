@@ -7,19 +7,18 @@
 //! Not here: running a write or its approval (`tools`, `approval`); what a
 //! statement needs (`check_tools`).
 
-use std::sync::Arc;
-
-use gpui_kit::{AsyncApp, Entity};
+use gpui_kit::{App, AsyncApp, Entity};
 use jnana_connections::{ConnectionRegistry, MetaSource};
 use jnana_db::{DbObject, DetailsPart, Engine, MetaRequest, ObjectKind, TableDetails};
 use jnana_terminal::{RunBy, TerminalTab};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::collab_tools::begin_step;
 use super::errors::{AgentError, Code, bad_args, err};
 use super::tools::{Res, own_terminal, str_arg};
 use super::{ClientId, Hub, Target};
-use crate::agent_steps::{AgentState, AgentSteps};
+use crate::agent_steps::{AgentState, AgentSteps, Entry, Told};
 
 /// Matches `search_objects` returns at most.
 const MAX_MATCHES: usize = 50;
@@ -35,11 +34,83 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     })
 }
 
-/// The catalog of the connection the agent works on (its terminal's).
-pub(super) async fn objects(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Result<Arc<Vec<DbObject>>, AgentError> {
-    let connection = cx.update(|cx| tab.read(cx).connection());
-    let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(not_connected)?;
-    source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)
+/// The connection a catalog read is of, and the agent's terminal its step
+/// shows in. No terminal is needed: the read is the connection's catalog, as
+/// the app holds it. `connection`, else the terminal's, else the one a `run`
+/// would open a terminal on.
+pub(super) fn catalog_target(client: ClientId, args: &Value, cx: &mut App) -> Result<(Uuid, Option<Entity<TerminalTab>>), AgentError> {
+    if let Some(named) = str_arg(args, "connection") {
+        let id = super::tools::resolve_connection(named, cx)?.0.id;
+        return Ok((id, Hub::global(cx).read(cx).terminals(client).into_iter().rev().find(|t| t.read(cx).connection() == id)));
+    }
+    if args.get("terminal").is_some_and(|v| !v.is_null()) || !Hub::global(cx).read(cx).terminals(client).is_empty() {
+        let tab = own_terminal(client, args, cx)?;
+        return Ok((tab.read(cx).connection(), Some(tab)));
+    }
+    Ok((super::tab_return::default_connection(client, cx)?, None))
+}
+
+/// A catalog read that answered: `out` names the connection it was of and
+/// the step the user sees it as, in the agent's terminal where it has one
+/// there, else a step of its own on the connection. No read goes unseen.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn say_read(client: ClientId, connection: Uuid, tab: Option<&Entity<TerminalTab>>, title: &str, found: String, args: &Value, out: &mut Value, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
+    out["connection"] = json!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).profile(connection).map(super::tools::agent_name)));
+    let (step, _) = read_step(client, connection, tab, title, found, args, t, cx)?;
+    out["step"] = json!(step);
+    Ok(())
+}
+
+/// A catalog read's `result`: one that failed has its line too, as a failed
+/// step's, in the words its answer gives. (One that answered has its line
+/// from [`say_read`].)
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seen_failing<T>(client: ClientId, connection: Uuid, tab: Option<&Entity<TerminalTab>>, title: &str, result: Result<T, AgentError>, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<T, AgentError> {
+    let error = match result {
+        Ok(read) => return Ok(read),
+        Err(error) => error,
+    };
+    let (_, ix) = read_step(client, connection, tab, title, "failed".into(), args, t, cx)?;
+    let told = Told { sub: error.message.clone(), answer: error.to_json().to_string(), at: chrono::Local::now(), failed: true };
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.set_told(connection, ix, told, cx)));
+    Err(error)
+}
+
+/// The step of a catalog read: its number and its entry.
+#[allow(clippy::too_many_arguments)]
+fn read_step(client: ClientId, connection: Uuid, tab: Option<&Entity<TerminalTab>>, title: &str, outcome_said: String, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(u32, usize), AgentError> {
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    Ok(match tab {
+        Some(tab) => {
+            super::tools::show_tab(tab, t, cx)?;
+            let (step, ix) = begin_step(tab, RunBy::Agent, title, &reason, AgentState::Idle, cx);
+            outcome(tab, ix, outcome_said, cx);
+            (step, ix)
+        }
+        None => cx.update(|cx| {
+            let hub = Hub::global(cx).read(cx);
+            let (agent, label) = (hub.client_name(client).unwrap_or_else(|| "Agent".into()), hub.agent_label(client));
+            // Another agent's connection stays its: one that only read the
+            // schema has its row, under its own name, and no more.
+            let held = hub.holder(Some(client), connection).is_some_and(|(_, _, mine)| !mine);
+            let (step, ix) = AgentSteps::global(cx).update(cx, |s, cx| {
+                if !held {
+                    s.set_agent(connection, &agent, cx);
+                    s.arrive(connection, cx);
+                }
+                let step = s.next_step(connection);
+                let entry = Entry { step: Some(step), by: RunBy::Agent, actor: Some(agent.clone()), agent_name: label, title: title.to_string(), reason: reason.clone(), outcome: Some(outcome_said), ..Entry::default() };
+                (step, s.push(connection, entry, cx))
+            });
+            super::record::claim(args, connection, ix, cx);
+            (step, ix)
+        }),
+    })
+}
+
+/// The catalog of `connection`.
+pub(super) fn source_of(connection: Uuid, cx: &mut AsyncApp) -> Result<MetaSource, AgentError> {
+    cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(not_connected)
 }
 
 /// The terminal's connection has no live catalog.
@@ -83,33 +154,20 @@ const MAX_DESCRIBE: usize = 20;
 /// or (14f) up to 20 `objects` in one answer.
 async fn describe(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let names = describe_names(args)?;
-    // `connection`, else the agent's terminal's: a named one needs no
-    // terminal (and none is said there when the agent has none).
-    let named = match str_arg(args, "connection") {
-        Some(c) => Some(cx.update(|cx| super::tools::resolve_connection(c, cx))?.0.id),
-        None => None,
-    };
-    let tab = cx.update(|cx| match named {
-        Some(id) => Ok(Hub::global(cx).read(cx).terminals(client).into_iter().rev().find(|t| t.read(cx).connection() == id)),
-        None => own_terminal(client, args, cx).map(Some),
-    })?;
-    let connection = match (named, &tab) {
-        (Some(id), _) => id,
-        (None, Some(tab)) => cx.update(|cx| tab.read(cx).connection()),
-        (None, None) => return Err(bad_args("connection", "connection is required when you have no terminal open")),
-    };
-    let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(not_connected)?;
-    let all = source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
-    let reason = str_arg(args, "reason").unwrap_or("").to_string();
-    if args.get("objects").is_none_or(Value::is_null) {
-        let mut out = describe_one(&source, &all, &names[0]).await?;
+    let (connection, tab) = cx.update(|cx| catalog_target(client, args, cx))?;
+    let one = args.get("objects").is_none_or(Value::is_null);
+    let read = async {
+        let source = source_of(connection, cx)?;
+        let all = source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
+        let single = if one { Some(describe_one(&source, &all, &names[0]).await?) } else { None };
+        Ok::<_, AgentError>((source, all, single))
+    }
+    .await;
+    let (source, all, single) = seen_failing(client, connection, tab.as_ref(), &format!("Describe {}", names.join(", ")), read, args, t, cx)?;
+    if let Some(mut out) = single {
         let title = format!("Described {}.{}", out["schema"].as_str().unwrap_or(""), out["name"].as_str().unwrap_or(""));
-        if let Some(tab) = &tab {
-            super::tools::show_tab(tab, t, cx)?;
-            let (step, ix) = begin_step(tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
-            outcome(tab, ix, format!("{} columns", out["columns"].as_array().map_or(0, Vec::len)), cx);
-            out["step"] = json!(step);
-        }
+        let found = format!("{} columns", out["columns"].as_array().map_or(0, Vec::len));
+        say_read(client, connection, tab.as_ref(), &title, found, args, &mut out, t, cx)?;
         return Ok(out);
     }
     let mut found = Vec::with_capacity(names.len());
@@ -124,12 +182,8 @@ async fn describe(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         }
     }
     let mut out = json!({ "objects": found });
-    if let Some(tab) = &tab {
-        super::tools::show_tab(tab, t, cx)?;
-        let (step, ix) = begin_step(tab, RunBy::Agent, &format!("Described {} objects", names.len()), &reason, AgentState::Idle, cx);
-        outcome(tab, ix, if missing == 0 { format!("{} described", names.len()) } else { format!("{} described, {missing} not found", names.len() - missing) }, cx);
-        out["step"] = json!(step);
-    }
+    let said = if missing == 0 { format!("{} described", names.len()) } else { format!("{} described, {missing} not found", names.len() - missing) };
+    say_read(client, connection, tab.as_ref(), &format!("Described {} objects", names.len()), said, args, &mut out, t, cx)?;
     Ok(out)
 }
 
@@ -204,8 +258,10 @@ pub(super) async fn describe_one(source: &MetaSource, all: &[DbObject], name: &s
 async fn search_objects(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
-    let all = objects(&tab, cx).await?;
+    let (connection, tab) = cx.update(|cx| catalog_target(client, args, cx))?;
+    let read = async { source_of(connection, cx)?.list_objects(MetaRequest::now(None)).await.map_err(catalog_error) }.await;
+    let wanted = if query.is_empty() { "List tables and views".to_string() } else { format!("Search for “{query}”") };
+    let all = seen_failing(client, connection, tab.as_ref(), &wanted, read, args, t, cx)?;
     let hits: Vec<&DbObject> = all
         .iter()
         .filter(|o| {
@@ -213,19 +269,16 @@ async fn search_objects(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
             words.iter().all(|w| full.contains(w))
         })
         .collect();
-    let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let title = if query.is_empty() { "Listed tables and views".to_string() } else { format!("Searched for “{query}”") };
-    super::tools::show_tab(&tab, t, cx)?;
-    let (step, ix) = begin_step(&tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
-    outcome(&tab, ix, format!("{} found", hits.len()), cx);
-    Ok(json!({
-        "step": step,
+    let mut out = json!({
         "found": hits.len(),
         "objects": hits.iter().take(MAX_MATCHES).map(|o| json!({
             "schema": o.schema, "name": o.name, "kind": kind_word(o.kind), "row_estimate": o.row_estimate,
         })).collect::<Vec<_>>(),
         "truncated": hits.len() > MAX_MATCHES,
-    }))
+    });
+    say_read(client, connection, tab.as_ref(), &title, format!("{} found", hits.len()), args, &mut out, t, cx)?;
+    Ok(out)
 }
 
 /// The plan, run as `EXPLAIN` in the agent's terminal (visible as a run).
@@ -288,15 +341,16 @@ pub fn tool_list() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {
                 "object": { "type": "string", "description": "name or schema.name" },
                 "objects": { "type": "array", "items": { "type": "string" }, "description": "Up to 20 names (name or schema.name), described in one call." },
-                "connection": { "type": "string", "description": "Name or id; default: your terminal's. Required with no terminal." },
+                "connection": { "type": "string", "description": "Name or id; default: your terminal's, else the only connection you work on or that is connected. No terminal is needed." },
                 "terminal": terminal, "reason": reason,
             } },
         }),
         json!({
             "name": "search_objects",
-            "description": "Tables and views whose schema.name has every word of query (case-insensitive), with kind and row estimate; without query (or an empty one), all of them. At most 50, with truncated when there are more.",
+            "description": "Tables and views whose schema.name has every word of query (case-insensitive), with kind and row estimate; without query (or an empty one), all of them. At most 50, with truncated when there are more. From the connection's catalog: no terminal is needed.",
             "inputSchema": { "type": "object", "properties": {
                 "query": { "type": "string", "description": "Words of a table or view name. Leave it out to list everything." }, "terminal": terminal, "reason": reason,
+                "connection": { "type": "string", "description": "Name or id; default: your terminal's, else the only connection you work on or that is connected." },
             } },
         }),
         json!({

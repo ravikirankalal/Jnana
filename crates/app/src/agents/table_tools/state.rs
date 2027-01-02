@@ -66,6 +66,17 @@ fn observe(tab: &Entity<QueryTab>, by_gone: &Who, cx: &mut App) {
 }
 
 /// The name the user knows the agent by, and its session's key.
+/// The `transaction_lost` refusal of a table tab's call, saying too that the
+/// tab keeps the agent's own rolled-back changes, and how they are forgotten:
+/// until then no edit of its runs there.
+pub(super) fn say_kept(mut refusal: AgentError, client: ClientId, tab: &Entity<QueryTab>, cx: &App) -> AgentError {
+    let session = me_and_session(client, cx).1;
+    if tab.read(cx).results_controls().read(cx).agent_own_kept(&session) {
+        refusal.message = format!("{} Your own changes are still kept in this tab, not run: table_rollback forgets them, then edit again. The user can also run them again there.", refusal.message);
+    }
+    refusal
+}
+
 pub(super) fn me_and_session(client: ClientId, cx: &App) -> (String, String) {
     let hub = Hub::global(cx).read(cx);
     (hub.agent_label(client).unwrap_or_else(|| "Agent".into()), hub.session_token(client).unwrap_or_default())

@@ -87,9 +87,14 @@ pub(super) enum Target {
 fn selected_entry(record: &AgentSteps, connection: Uuid) -> Option<usize> {
     record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix).or_else(|| {
         let entries = record.entries(connection);
+        let hidden = record.hidden(connection);
         let places = |e: &Entry| e.tab.as_ref().is_some_and(|t| t.upgrade().is_some()) || e.file.as_ref().is_some_and(|f| f.upgrade().is_some());
         // The last statement that ran; failing that, the last with a place.
-        entries.iter().rposition(|e| places(e) && (e.block.is_some() || e.title.starts_with("Ran "))).or_else(|| entries.iter().rposition(places))
+        entries
+            .iter()
+            .rposition(|e| places(e) && (e.block.is_some() || e.title.starts_with("Ran ")))
+            .or_else(|| entries.iter().rposition(places))
+            .filter(|ix| *ix >= hidden)
     })
 }
 
@@ -197,7 +202,9 @@ impl Workspace {
         let focused = window.focused(cx);
         // Typing on the first page: it stays.
         let page = self.start_page.clone();
+        let seen = std::mem::replace(&mut self.view_held, true);
         let out = self.holding_panels(|this| open(this, window, cx));
+        self.view_held = seen;
         self.start_page = page;
         if let Some(connection) = connection {
             self.conns.activate(connection);
@@ -212,6 +219,8 @@ impl Workspace {
             }
             self.point_at(connection, cx);
         }
+        // Once, for the tab that stayed in front.
+        self.sync_table_context(cx);
         // Set before the next frame: the field never saw itself lose it.
         if let Some(focused) = focused {
             focused.focus(window, cx);
@@ -566,14 +575,28 @@ impl Workspace {
         });
         // A line with no page step that a code run's step made (a read):
         // by that step (QA build 5: a run of only reads had no head).
+        // Each run's rows, counted once; its head is looked up once.
+        // Rows cleared with History head nothing.
+        let hidden = steps.read(cx).hidden(connection);
+        let mut rows_of_run: HashMap<&str, usize> = HashMap::new();
+        for (run, _) in entries.iter().skip(hidden).filter_map(|e| e.code_step.as_ref()) {
+            *rows_of_run.entry(run.as_str()).or_default() += 1;
+        }
+        let mut looked: HashMap<&str, Option<u64>> = HashMap::new();
         let by_code: Vec<(usize, u64, u32)> = entries
             .iter()
             .enumerate()
+            .skip(hidden)
             .filter_map(|(ix, e)| {
                 let (run, n) = e.code_step.as_ref()?;
-                let head = crate::agents::code::run_by_label(run, cx)?;
-                let id = head.id.0;
-                heads.entry(id).or_insert(head);
+                let id = (*looked.entry(run.as_str()).or_insert_with(|| {
+                    // A run of an earlier start is headed from its record on file.
+                    let head = crate::agents::code::run_by_label(run, cx)
+                        .or_else(|| crate::agents::code::past_head(run, rows_of_run.get(run.as_str()).copied().unwrap_or(0), cx))?;
+                    let id = head.id.0;
+                    heads.entry(id).or_insert(head);
+                    Some(id)
+                }))?;
                 Some((ix, id, *n))
             })
             .collect();
@@ -599,7 +622,9 @@ impl Workspace {
         // ones the filter keeps): a step waiting for the user opens its run.
         let user_collapsed: HashSet<u64> = self.agent_log.runs_collapsed.iter().filter(|(c, _)| *c == connection).map(|(_, run)| *run).collect();
         let collapsed = agent_log::effective_collapsed(&lines, |l| placed.get(&l.ix).map(|(run, _)| *run), &user_collapsed);
-        let items = agent_log::layout_collapsed(&shown, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected, &collapsed);
+        let mut items = agent_log::layout_collapsed(&shown, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected, &collapsed);
+        let restored = steps.read(cx).restored(connection);
+        agent_log::mark_restart(&mut items, restored);
         // Each run's statements in order, for its head's strip (ST21).
         let mut strips: HashMap<u64, Vec<StripStep>> = HashMap::new();
         for line in lines.iter().filter(|l| l.row.statement) {
@@ -624,9 +649,12 @@ impl Workspace {
         let engine = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(jnana_db::Engine::DEFAULT);
         // Each terminal's transaction line, read once (ST23).
         let mut txn_lines: HashMap<gpui_kit::EntityId, jnana_terminal::block::TxnLines> = HashMap::new();
+        let hidden = record.as_ref().map_or(0, |s| s.read(cx).hidden(connection));
         entries
             .iter()
             .enumerate()
+            // Cleared with History.
+            .filter(|(ix, _)| *ix >= hidden)
             // A BEGIN, COMMIT or ROLLBACK of yours that joined your write's
             // block adds no row: the write's row reads that block, so its
             // state changes in place (QA P20-6). An agent's is a step: kept.
@@ -661,7 +689,8 @@ impl Workspace {
                 let place = match (&file, &tab) {
                     (Some(file), _) => Some(file_label(file, cx)),
                     (None, Some(tab)) => Some(agent_log::tab_label(tab.read(cx).title().as_ref(), &actor)),
-                    _ => None,
+                    // From before a restart, its tab gone: its name as kept.
+                    _ => e.place.as_deref().map(|p| agent_log::tab_label(p, &actor)),
                 };
                 let who = match e.by {
                     RunBy::Agent | RunBy::Assisted => Who::Agent(actor.clone()),
@@ -696,7 +725,17 @@ impl Workspace {
                     agent: actor,
                     waited: e.waited,
                 };
-                Line::new(ix, at, facts)
+                let mut line = Line::new(ix, at, facts);
+                // Another agent's refusal is not the panel's agent's, whose
+                // rows carry no name: its words say whose.
+                if e.title == "Was refused"
+                    && let Who::Agent(who) = &line.who
+                    && who != agent
+                {
+                    let what = if line.row.what == "A statement" { "a statement".to_string() } else { line.row.what.clone() };
+                    line.row.what = format!("{who}: {what}");
+                }
+                line
             })
             .collect()
     }
@@ -814,6 +853,10 @@ impl Workspace {
     pub(super) fn render_agent_page(&self, connection: Uuid, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let steps = AgentSteps::global(cx);
+        // What History kept of this connection is read the first time its
+        // panel shows.
+        let (terminals, files) = (self.terminals_of(connection), self.all_query_tabs());
+        steps.update(cx, |s, cx| s.ensure(connection, &terminals, &files, cx));
         let (selected, size) = {
             let record = steps.read(cx);
             (selected_entry(record, connection), activity_size(record.entries(connection)))
@@ -849,7 +892,7 @@ impl Workspace {
         let mut top = 0usize;
         for (at, item) in items.iter().enumerate() {
             match item {
-                Item::Break(text) => rows.push(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().px_3().py_1().child(divider(text.clone())).into_any_element()),
+                Item::Break(text) => rows.push(div().id(format!("agent-break-{at}")).role(gpui_kit::Role::Label).aria_label(text.clone()).test_support().px_3().py_1().child(divider(text.clone())).into_any_element()),
                 Item::Head(run) => {
                     let Some(head) = heads.get(run) else { continue };
                     let strip = strips.get(run).map(Vec::as_slice).unwrap_or_default();
@@ -897,7 +940,9 @@ impl Workspace {
         // QA Run 12: a run head (with its "Opened Terminal 1") is no
         // "Nothing yet".
         let only_quiet = lines.iter().all(|l| l.row.quiet) && heads.is_empty();
-        let empty = if query.is_empty() && only_quiet {
+        // With no filter, an empty list is never one that "matches nothing"
+        // (after Clear history its rows are gone, not filtered).
+        let empty = if query.is_empty() && (only_quiet || rows.is_empty()) {
             // Board AG: before any agent connected (AGL5); with an agent
             // connected elsewhere, where its steps are (AGL8).
             Some(match crate::agents::connected_elsewhere(connection, cx) {

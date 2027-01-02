@@ -66,7 +66,10 @@ pub(super) async fn approve_file_writes(
             }
         })
     };
-    Ok(match crate::agents::approval::approve(client, &a, &terminal, &sql, reason, t, cx).await? {
+    // The writes join the file's own transaction, when one is open.
+    let built_on = cx.update(|cx| file.read(cx).session_key(cx).and_then(|key| crate::agents::approval::built_on(key, cx)));
+    let joins = crate::agents::approval::Joins::File(built_on);
+    Ok(match crate::agents::approval::approve(client, &a, &terminal, &sql, reason, joins, t, cx).await? {
         crate::agents::approval::Approval::Stopped(reply) => FileApproval::Stopped(reply),
         crate::agents::approval::Approval::Approved { kind, always_since, .. } => FileApproval::Approved { kind, always_since },
         crate::agents::approval::Approval::NotNeeded => FileApproval::NoCard,

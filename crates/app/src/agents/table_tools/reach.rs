@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::super::errors::{AgentError, Code, bad_args, busy, err, window_gone};
 use super::super::file_tools::{readable_file, show};
-use super::super::tools::{Res, sleep, str_arg};
+use super::super::tools::{Res, clock_now, sleep, str_arg, waited_since};
 use super::super::{ClientId, Hub, Target};
 use super::{POLL, QUERY_WAIT};
 
@@ -174,9 +174,40 @@ pub(super) async fn ensure_rows(tab: &Entity<QueryTab>, t: &Target, cx: &mut Asy
         cx.update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_show_table(window, cx))).map_err(window_gone)?;
         wait_run(tab, cx).await;
     }
-    let begun = Instant::now();
-    while cx.update(|cx| controls.read(cx).agent_edit_check_pending()) && begun.elapsed() < Duration::from_secs(5) {
+    let begun = clock_now(cx);
+    // Only a drawn Edit toggle starts the edit check: asked for here, so a
+    // tab nothing drew has its key columns too. Reads go on without them.
+    while cx.update(|cx| check_pending(tab, false, cx)) && waited_since(begun, cx) < Duration::from_secs(5) {
         sleep(cx, Duration::from_millis(50)).await;
     }
     if cx.update(|cx| controls.read(cx).agent_ready()) { Ok(()) } else { Err(err(Code::Timeout, "the table's rows didn't load; try again")) }
+}
+
+/// Starts the edit check if it isn't under way, and says whether its answer
+/// is still to come.
+fn check_pending(tab: &Entity<QueryTab>, retry: bool, cx: &mut App) -> bool {
+    let controls = tab.read(cx).results_controls().clone();
+    controls.update(cx, |c, cx| {
+        c.agent_check_edit(retry, cx);
+        c.agent_edit_check_pending()
+    })
+}
+
+/// Waits for the edit check's answer before a change is planned: a change is
+/// never refused for an answer that hasn't come. One that failed before is
+/// asked again.
+pub(super) async fn edit_checked(client: ClientId, args: &Value, tab: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
+    let ticket = cx.update(|cx| super::super::halt::ticket(client, args, &[], Some(tab), cx));
+    let begun = clock_now(cx);
+    let mut retry = true;
+    while cx.update(|cx| check_pending(tab, std::mem::take(&mut retry), cx)) {
+        if let Some(why) = cx.update(|cx| ticket.stopped(t, cx)) {
+            return Err(busy(format!("{why}, so nothing was run")));
+        }
+        if waited_since(begun, cx) >= QUERY_WAIT {
+            return Err(err(Code::Timeout, "nothing was run: the check whether this table's rows can be edited (a read of its columns) hasn't answered yet; call again"));
+        }
+        sleep(cx, POLL).await;
+    }
+    Ok(())
 }

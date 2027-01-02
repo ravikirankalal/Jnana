@@ -2,7 +2,7 @@
 //! read from a failed block's lines. Pure: nothing here touches the app,
 //! a window or a database.
 //!
-//! Not here: choosing a terminal (`terminals.rs`), the transaction the run
+//! Not here: its result's typed rows (`block_rows.rs`), choosing a terminal (`terminals.rs`), the transaction the run
 //! left (`transaction.rs`), or anything that runs a statement (`run_stages.rs`).
 
 use jnana_db::Engine;
@@ -217,11 +217,17 @@ pub(in crate::agents) fn block_json(b: &Block) -> Value {
     }
     // The input ended without a terminator: its last statement didn't run.
     // The terminal's own text (the block doesn't say its engine: any of them).
-    let unended = |t: &str| [Engine::Postgres, Engine::MySql, Engine::Oracle].into_iter().any(|e| t == jnana_terminal::no_terminator_text(e));
+    let unended = |t: &str| t.starts_with(jnana_terminal::UNENDED_TEXT) || [Engine::Postgres, Engine::MySql, Engine::Oracle].into_iter().any(|e| t == jnana_terminal::no_terminator_text(e));
     if let Some(line) = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused) && unended(&l.text)) {
         out["status"] = json!("incomplete");
         out["error"] = json!({ "code": "incomplete", "message": line.text });
         out["next"] = json!(INCOMPLETE_NEXT);
+    }
+    // It ends inside something, which no terminator would close.
+    if let Some(line) = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused) && l.text.starts_with(jnana_terminal::UNFINISHED_TEXT)) {
+        out["status"] = json!("incomplete");
+        out["error"] = json!({ "code": "incomplete", "message": line.text });
+        out["next"] = json!(UNFINISHED_NEXT);
     }
     // Live QA (13 Dec): a statement the user denied on its card is a block
     // of its own, never sent.
@@ -250,3 +256,4 @@ pub(in crate::agents) fn block_json(b: &Block) -> Value {
 
 /// What an agent does with an input that wasn't ended.
 pub(in crate::agents) const INCOMPLETE_NEXT: &str = "add ; (or a / line after a PL/SQL block)";
+const UNFINISHED_NEXT: &str = "close what is open, then send it again";
