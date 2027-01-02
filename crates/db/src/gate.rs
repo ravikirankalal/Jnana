@@ -1261,7 +1261,8 @@ mod tests {
                 assert_eq!(sent(engine, stmt, true, CC), none, "{engine:?} in a transaction: {stmt}");
                 // MySQL's read is ended all the same: autocommit is off.
                 let read_only = if engine == MySql { sent(engine, stmt, false, CC) } else { none };
-                assert_eq!(sent(engine, stmt, false, RO), read_only, "{engine:?} read-only: {stmt}");
+                // As the app has it: every connection confirms commits.
+                assert_eq!(sent(engine, stmt, false, mode(true, true)), read_only, "{engine:?} read-only: {stmt}");
             }
             assert_eq!(sent(Oracle, stmt, false, CC), none, "{stmt}");
         }

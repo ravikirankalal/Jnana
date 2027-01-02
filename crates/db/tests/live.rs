@@ -5509,6 +5509,31 @@ fn live_mysql_a_read_only_connection_holds_no_transaction_after_a_read() {
     });
 }
 
+/// The session says whether an agent's statement opened the open transaction,
+/// which is what a terminal goes by: never the person's, however it opened.
+#[test]
+fn live_the_session_says_whose_statement_opened_the_transaction() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let conn = connected(engine).await;
+            let agent = jnana_db::AgentSession { name: "jnana live test".into(), read_only: false, ask_writes: false };
+            let defaults = jnana_db::console::ConsoleDefaults::native(engine);
+            let t = step("open", conn.open_terminal_for(Borrower(9403), &defaults, Some(agent), Some("Qa31Bot"))).await.expect("open");
+            for (who, theirs) in [(User, false), (Agent, true)] {
+                ok_by(&t, who, "BEGIN").await;
+                let id = t.snapshot().txn.expect("open").id;
+                assert_eq!(t.agent_opened_txn(), theirs, "{engine:?} {who:?}");
+                step("roll back", t.rollback(id)).await.expect("rollback");
+            }
+            step("close", conn.close()).await;
+        }
+    });
+}
+
 /// A compound statement and a `DELIMITER` script, as typed.
 #[test]
 fn live_mariadb_compound_statements_and_delimiter() {

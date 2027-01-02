@@ -133,6 +133,8 @@ pub struct UserSession {
     commit_unsent: AtomicBool,
     /// The last transaction the person (no agent) wrote in.
     persons_txn: Mutex<Option<TxnId>>,
+    /// The last transaction an agent's own statement opened.
+    agents_txn: Mutex<Option<TxnId>>,
     /// Why the last statement that lost the session lost it.
     last_end: Mutex<Option<(Epoch, session::SessionEnd)>>,
     /// The statement whose answer is in: no cancel of it is sent from then.
@@ -338,6 +340,7 @@ impl UserSession {
             open_before: AtomicBool::new(false),
             commit_unsent: AtomicBool::new(false),
             persons_txn: Mutex::new(None),
+            agents_txn: Mutex::new(None),
             last_end: Mutex::new(None),
             answered_run: Mutex::new(None),
             cancels: Default::default(),
@@ -501,6 +504,13 @@ impl UserSession {
     /// another epoch's.
     fn last_end(&self, epoch: Epoch) -> Option<session::SessionEnd> {
         self.last_end.lock().as_ref().filter(|(e, _)| *e == epoch).map(|(_, end)| end.clone())
+    }
+
+    /// Whether an agent's own statement on this session opened the open
+    /// transaction. Any other (the person's, one found open, Jnana's) is not
+    /// an agent's.
+    pub fn agent_opened_txn(&self) -> bool {
+        self.snapshot().txn.is_some_and(|t| *self.agents_txn.lock() == Some(t.id))
     }
 
     /// Whether the open transaction holds a change the person made: no agent
@@ -1851,6 +1861,15 @@ impl UserSession {
             server,
         });
         *end_gone = applied.gone;
+        // A transaction there now that wasn't before an agent's statement is
+        // the one it opened (or, out of its own, the next one).
+        if self.history_agent().is_some() {
+            let open = self.snapshot().txn.map(|t| t.id);
+            let mut agents = self.agents_txn.lock();
+            if open.is_some() && open != in_txn && (in_txn.is_none() || *agents == in_txn) {
+                *agents = open;
+            }
+        }
         if may_have_written && origin == Origin::User && self.history_agent().is_none() {
             let open = self.snapshot().txn.map(|t| t.id);
             if open.is_some() {
