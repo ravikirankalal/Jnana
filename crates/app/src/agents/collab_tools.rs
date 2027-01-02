@@ -680,6 +680,15 @@ pub(super) fn ask_target(client: ClientId, args: &Value, t: &Target, cx: &mut As
 /// end of the wait: the box goes and the agent hears not_run, no_answer
 /// (AN9), never "waiting".
 async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // What is put in the prompt is whole (`whole_input`).
+    let tab = ask_target(client, args, t, cx).ok().map(|(tab, _)| tab);
+    let Some(whole) = super::tools::whole_input(args, tab.as_ref(), cx) else { return ask_whole(client, args, t, cx).await };
+    let mut result = ask_whole(client, &whole, t, cx).await;
+    super::tools::say_terminator_added(&mut result);
+    result
+}
+
+async fn ask_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
     let reason = reason_arg(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));

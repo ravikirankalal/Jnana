@@ -101,6 +101,12 @@ impl TerminalTab {
         .detach();
     }
 
+    /// An agent's `sql` with its terminator added, where only that is missing
+    /// ([`jnana_db::console::Console::terminated`]): what is sent and shown.
+    pub fn terminated(&self, sql: &str) -> Option<String> {
+        self.console.terminated(sql)
+    }
+
     pub(super) fn launch(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
         self.launch_as(input, false, window, cx);
     }
@@ -112,7 +118,8 @@ impl TerminalTab {
         // runs, the rest stays in the buffer as the client keeps it, and
         // the block says so (an error), never an empty OK.
         let agents = self.collab.next.as_ref().is_some_and(|n| n.by == block::RunBy::Agent);
-        let unended = (agents && self.console.completeness(&input) == Completeness::NeedMore).then(|| no_terminator_text(self.engine));
+        let unended = (agents && self.console.completeness(&input) == Completeness::NeedMore)
+            .then(|| self.console.open_at_end(&input).map_or_else(|| no_terminator_text(self.engine), super::rules::unfinished_text));
         let mut steps = self.console.parse(&input);
         if unended.is_some() {
             // Nothing of it is kept for later: psql's and mysql's leftover

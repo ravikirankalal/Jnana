@@ -293,7 +293,7 @@ pub(crate) fn say_failures(v: &mut Value) {
         let why = unended.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("No terminator.");
         v["status"] = json!("incomplete");
         v["message"] = json!(format!("Not all of it ran. {}", why.trim()));
-        v["next"] = json!(INCOMPLETE_NEXT);
+        v["next"] = unended.get("next").cloned().unwrap_or_else(|| json!(INCOMPLETE_NEXT));
         return;
     }
     let failed =|b: &Value| matches!(b.get("status").and_then(Value::as_str), Some("error" | "failed"));
@@ -1052,7 +1052,33 @@ enum Kept {
     Lost(AgentError),
 }
 
+/// An agent's input is whole by definition: `args` with the engine's
+/// terminator added to its `sql` where only that is missing, as `tab` reads
+/// it. `None`: sent as given.
+pub(super) fn whole_input(args: &Value, tab: Option<&Entity<TerminalTab>>, cx: &mut AsyncApp) -> Option<Value> {
+    let (sql, tab) = (args.get("sql")?.as_str()?, tab?);
+    let whole = cx.update(|cx| tab.read(cx).terminated(sql))?;
+    let mut args = args.clone();
+    args["sql"] = json!(whole);
+    Some(args)
+}
+
+/// Says, on the answer, that [`whole_input`] added the terminator.
+pub(super) fn say_terminator_added(result: &mut Res) {
+    if let Ok(Value::Object(out)) = result {
+        out.insert("terminator_added".into(), json!(true));
+    }
+}
+
 pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let tab = runnable_terminal(client, args, t, cx).ok().map(|(tab, _)| tab);
+    let Some(whole) = whole_input(args, tab.as_ref(), cx) else { return run_whole(client, args, t, cx).await };
+    let mut result = run_whole(client, &whole, t, cx).await;
+    say_terminator_added(&mut result);
+    result
+}
+
+async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let (sql, reason) = sql_and_reason(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
     let (tab, guest) = runnable_terminal(client, args, t, cx)?;
@@ -1965,7 +1991,7 @@ pub fn tool_list() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "sql": { "type": "string", "description": "What to run, with its terminator (; or / on Oracle)." },
+                    "sql": { "type": "string", "description": "What to run, as one whole input (on Oracle, a PL/SQL block ends with a line holding only /)." },
                     "name": super::names::schema(),
                     "reason": { "type": "string", "description": "Why you run it, in one sentence the user will read." },
                     "terminal": terminal,

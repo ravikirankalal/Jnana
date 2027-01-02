@@ -55,7 +55,7 @@ mod launch;
 mod outcome;
 mod registry;
 mod rules;
-pub use rules::{NOT_CONNECTED_STARTS, no_terminator_text};
+pub use rules::{NOT_CONNECTED_STARTS, UNFINISHED_TEXT, no_terminator_text};
 pub(crate) use rules::{CONFIRM_CANCEL, CONFIRM_RUN};
 use rules::*;
 mod run;

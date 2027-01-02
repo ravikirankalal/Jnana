@@ -223,6 +223,12 @@ pub(in crate::agents) fn block_json(b: &Block) -> Value {
         out["error"] = json!({ "code": "incomplete", "message": line.text });
         out["next"] = json!(INCOMPLETE_NEXT);
     }
+    // It ends inside something, which no terminator would close.
+    if let Some(line) = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused) && l.text.starts_with(jnana_terminal::UNFINISHED_TEXT)) {
+        out["status"] = json!("incomplete");
+        out["error"] = json!({ "code": "incomplete", "message": line.text });
+        out["next"] = json!(UNFINISHED_NEXT);
+    }
     // Live QA (13 Dec): a statement the user denied on its card is a block
     // of its own, never sent.
     if b.denied {
@@ -250,3 +256,4 @@ pub(in crate::agents) fn block_json(b: &Block) -> Value {
 
 /// What an agent does with an input that wasn't ended.
 pub(in crate::agents) const INCOMPLETE_NEXT: &str = "add ; (or a / line after a PL/SQL block)";
+const UNFINISHED_NEXT: &str = "close what is open, then send it again";

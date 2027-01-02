@@ -19,6 +19,7 @@
 //! the server as SQL.
 
 mod data;
+mod ending;
 mod format;
 pub(crate) mod limit;
 mod lines;

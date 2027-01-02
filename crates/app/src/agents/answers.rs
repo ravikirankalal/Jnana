@@ -10,7 +10,8 @@
 use serde_json::{Map, Value, json};
 
 /// Fields any answer may carry about its tab and how it got here.
-const EVERY: [&str; 17] = [
+const EVERY: [&str; 18] = [
+    "terminator_added",
     "now",
     "since_last_call",
     "earlier_not_listed",

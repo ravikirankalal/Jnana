@@ -636,6 +636,26 @@ fn a_loss_in_a_closed_terminal_stops_the_next_write_on_the_connection(cx: &mut T
     forget_always(cx);
 }
 
+/// An agent's statement that only lacks its `;` is sent with it, and said;
+/// one that ends inside a string is not sent.
+#[gpui_kit::test]
+fn a_missing_terminator_is_added_and_said(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (_tab, sent) = always_allowed(&ui, cx);
+    let task = call(&ui, cx, "run", json!({ "sql": "update accounts set status = 'x'", "reason": "Freeze", "preview_ms": 0 }));
+    let ran = answer(&ui, cx, task);
+    assert_eq!(ran["terminator_added"], true, "{ran}");
+    assert_eq!(*sent.borrow(), ["update accounts set status = 'x'"], "{ran}");
+    assert_eq!(ran["blocks"][0]["input"], "update accounts set status = 'x';", "the user sees it as sent");
+    let task = call(&ui, cx, "run", json!({ "sql": "select 'abc", "reason": "Look", "preview_ms": 0 }));
+    let open = answer(&ui, cx, task);
+    assert_eq!(open["status"], "incomplete", "{open}");
+    assert!(open["message"].as_str().is_some_and(|m| m.contains("a quoted string")), "{open}");
+    assert!(open.get("terminator_added").is_none(), "{open}");
+    assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+    forget_always(cx);
+}
+
 /// The stop is never held by the card it cancels.
 #[gpui_kit::test]
 fn stop_is_not_held_by_the_card(cx: &mut TestAppContext) {

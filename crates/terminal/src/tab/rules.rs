@@ -205,6 +205,14 @@ pub(super) fn unended_name(sent: &[String], ran: usize, agent: &str) -> Option<B
     sent.get(ran).map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| BlockName::new(s, block::NameBy::Agent(agent.to_string())))
 }
 
+/// An agent's input that ends inside something: how its block's error starts.
+pub const UNFINISHED_TEXT: &str = "Unfinished: the input ends inside ";
+
+/// [`UNFINISHED_TEXT`] with what is open.
+pub(super) fn unfinished_text(open: &str) -> String {
+    format!("{UNFINISHED_TEXT}{open}, so the last statement didn’t run and nothing was kept.")
+}
+
 /// An agent's input that ends without a terminator: the error its block
 /// shows (the text stays in the buffer, as the client keeps it).
 pub fn no_terminator_text(engine: Engine) -> String {
