@@ -84,8 +84,12 @@ impl ResultsControls {
         if self.paging.is_some() || self.tab_busy(cx) {
             return;
         }
+        if self.grid().is_none() || self.held(cx).is_some() {
+            return;
+        }
         let (Some(shown), Some(grid)) = (self.shown.as_ref(), self.grid()) else { return };
         let Some(Ok(acquire)) = self.acquire(cx) else { return };
+        self.ran_on_server(cx);
         self.paging_all = all;
         self.page_stopped = None;
         self.own_cancel = false;

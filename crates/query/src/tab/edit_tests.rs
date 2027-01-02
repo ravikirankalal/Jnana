@@ -132,6 +132,7 @@ fn press(vcx: &mut VisualTestContext, keys: &str) {
     vcx.run_until_parked();
     vcx.update(|window, cx| window.render_frame(cx));
     vcx.simulate_keystrokes(keys);
+    super::long_cell_tests::release(vcx, keys);
     vcx.run_until_parked();
 }
 
@@ -475,7 +476,6 @@ fn the_arrows_reach_a_cell_with_no_click(cx: &mut TestAppContext) {
     table.update_in(&mut vcx, |t, window, cx| gpui_kit::Focusable::focus_handle(t, cx).focus(window, cx));
     press(&mut vcx, "down");
     press(&mut vcx, "down");
-    press(&mut vcx, "right");
     let chosen = table.read_with(&vcx, |t, _| t.selected_cell());
     assert_eq!(chosen, Some((1, NAME - 1)), "the chosen row's first value");
     press(&mut vcx, "right");
@@ -507,7 +507,6 @@ fn edit_mode_takes_the_keyboard_into_the_grid_and_gives_it_back(cx: &mut TestApp
     assert!(on_tab(&mut vcx), "off: back where it was");
     toggle(&mut vcx);
     press(&mut vcx, "down");
-    press(&mut vcx, "right");
     press(&mut vcx, "right");
     press(&mut vcx, "z");
     press(&mut vcx, "enter");

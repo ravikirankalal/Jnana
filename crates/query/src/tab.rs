@@ -27,6 +27,7 @@
 //!   ghost, history_ui, statements_dialog, log, log_ui, output_tabs, not_sent,
 //!   waiting, sqlplus,
 //!   table_tab: one feature each, as their own headers say
+//! - blind_keys: what is typed while a table tab's rows aren't there
 //! - trail: the tables a table tab went through by foreign key
 //!
 //! Not here: the results grid (`crate::grid`), the table query bar
@@ -109,6 +110,7 @@ mod log_view;
 mod opened;
 mod output_tabs;
 pub(crate) mod not_sent;
+mod blind_keys;
 mod table_tab;
 mod waiting;
 mod editor_sync;
@@ -594,9 +596,20 @@ pub struct QueryTab {
     /// [`QueryTab::simulate`]).
     #[cfg(any(test, feature = "test-support"))]
     simulated: Option<test_support::SimulatedRuns>,
+    /// How long a simulated run's rows take to arrive (at once unless set),
+    /// and whether its columns come ahead of them.
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_late: Option<(std::time::Duration, bool)>,
+    /// A late simulated run's rows are still to come.
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_due: bool,
     /// Keeps keyboard focus in the tab while the editor is hidden (output
     /// maximized), so the tab's and the window's shortcuts keep working.
     focus_handle: FocusHandle,
+    /// When a letter was last typed that had no rows to go to.
+    typed_blind: Option<std::time::Instant>,
+    /// A key still held whose repeats do nothing.
+    held_key: Option<blind_keys::Held>,
     /// The tab's own entity id: who borrows from the connection pool.
     me: gpui_kit::EntityId,
     /// A run waiting for a query connection.
@@ -641,6 +654,8 @@ pub struct QueryTab {
     log_view: Entity<log_view::LogView>,
     /// Activity is in front of the results, in the output area.
     activity_front: bool,
+    /// The rows had the keyboard when Activity took it.
+    activity_took_rows: bool,
     /// What the row of output tabs remembers between frames ([`output_tabs`]).
     tab_row: output_tabs::TabRow,
     /// The result tabs opened from Activity.
@@ -817,6 +832,22 @@ pub struct QueryTab {
     lost_writes: Option<(usize, u64)>,
     /// Temporary tables the last lost session took with it.
     lost_temp: Vec<String>,
+    /// And the settings of the user's it had.
+    lost_settings: Vec<String>,
+    /// What the strip said was lost, while it says a reconnect failed.
+    lost_before: Option<session_ui::LostStrip>,
+    /// What was lost before the loss the strip names.
+    lost_earlier: Vec<session_ui::Earlier>,
+    /// A run was pressed and not sent: the strip says so.
+    not_run_asked: bool,
+    /// The server answered a statement of this run with an error: proof of a
+    /// session.
+    server_answered: bool,
+    /// The last loss cut only the table's own load: a read, so nothing was
+    /// changed.
+    lost_read: bool,
+    /// The tab's own Reconnect under way; dropping it leaves the pool's line.
+    reconnect_task: Option<gpui_kit::Task<()>>,
     /// Statements of the current (or last) run that reached the server.
     run_sent: usize,
     /// The run's table query was never sent: the session was found lost.
@@ -975,6 +1006,10 @@ impl QueryTab {
             test_continue: None,
             #[cfg(any(test, feature = "test-support"))]
             simulated: None,
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_late: None,
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_due: false,
             connection,
             number,
             title: SharedString::default(),
@@ -1021,6 +1056,7 @@ impl QueryTab {
             log: log::TabLog::new(cx),
             log_view,
             activity_front: false,
+            activity_took_rows: false,
             tab_row: Default::default(),
             opened: Default::default(),
             cancel_requests: 0,
@@ -1071,6 +1107,13 @@ impl QueryTab {
             lost_in_flight: None,
             lost_writes: None,
             lost_temp: Vec::new(),
+            lost_settings: Vec::new(),
+            lost_before: None,
+            lost_earlier: Vec::new(),
+            reconnect_task: None,
+            not_run_asked: false,
+            server_answered: false,
+            lost_read: false,
             run_sent: 0,
             table_unread: false,
             table_reread: false,
@@ -1091,7 +1134,9 @@ impl QueryTab {
             code_run_tick: None,
             code_run_waiting: false,
             last_run_step: None,
-            _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
+            typed_blind: None,
+            held_key: None,
+            _subscriptions: subscriptions.into_iter().chain([results_sub, Self::watch_blind_keys(cx)]).collect(),
         };
         this.title = this.compute_title(cx);
         this.refresh_text_marks(cx);

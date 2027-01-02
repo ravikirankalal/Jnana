@@ -541,6 +541,7 @@ fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
     ui.look(cx, |window, _| {
         let word = window.find("status-read-only");
         assert_eq!(word.label(), Some("Read-only"));
+        assert_eq!(word.role(), Some(gpui_kit::Role::Label), "a screen reader says it");
         // Where the state's own words say the name, the word stands alone.
         if let Some(name) = window.try_find("status-connection-name") {
             assert!(word.bounds().left() >= name.bounds().right(), "after the name: {:?} {:?}", name.bounds(), word.bounds());

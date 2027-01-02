@@ -135,9 +135,6 @@ fn the_lines_left_and_right_meet_when_the_session_is_lost(cx: &mut TestAppContex
     let id = simulated(&ui, cx);
     cx.update(|cx| jnana::agents::hold_for_test("CardBot", id, cx));
     push(&ui, cx, id, vec![lost(None, vec![], vec![]), SessionEvent::State(snap(1, Link::Lost))]);
-    // Wide enough for the bar's sentence on one line in the tests' font.
-    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(1900.), gpui_kit::px(900.)));
-    cx.run_until_parked();
     ui.look(cx, |window, _| {
         let strip = window.find("lost-strip").bounds();
         let query = window.find("table-query-bar").bounds();
@@ -156,6 +153,426 @@ fn the_lines_left_and_right_meet_when_the_session_is_lost(cx: &mut TestAppContex
     ui.click(cx, "connection-header-agent");
     let view = ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx));
     assert_eq!(view, jnana::workspace::SidebarView::Agent);
+}
+
+/// The longest the lost strip says, in a narrow window: still one bar, cut,
+/// with both buttons whole inside it and the whole sentence in its name.
+#[gpui_kit::test]
+fn a_long_lost_strip_is_one_line_with_its_buttons_whole(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let txn = lost_txn(7, &["UPDATE a SET x = 1", "DELETE FROM b WHERE y"], 42);
+    push(&ui, cx, id, vec![lost(Some(txn), vec![], vec![]), SessionEvent::State(snap(1, Link::Lost))]);
+    cx.simulate_window_resize(ui.window, gpui_kit::size(gpui_kit::px(1100.), gpui_kit::px(700.)));
+    cx.run_until_parked();
+    ui.look(cx, |window, _| {
+        let strip = window.find("lost-strip").bounds();
+        assert_eq!(strip.size.height, jnana_ui::BAR_HEIGHT, "{strip:?}");
+        for button in ["lost-strip-activity", "lost-strip-reconnect"] {
+            let at = window.find(button).bounds();
+            assert!(at.left() >= strip.left() && at.right() <= strip.right(), "{button}: {at:?} in {strip:?}");
+        }
+        let said = window.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Transaction 7 was rolled back by the server. ") && said.contains("are undone"), "{said}");
+    });
+}
+
+/// The tab's session is gone and the connection lives (the pool closes a
+/// lost one): the window says so of the tab, Reconnect is seen to act at
+/// once, says why when it fails, and clears what waited when it works.
+#[gpui_kit::test]
+fn reconnect_on_the_lost_bar_acts_and_says_so(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["UPDATE a SET x = 1"], 1)), vec![], vec![])]);
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("connection-header-this-terminal").label(), Some("this tab: Session lost"));
+        assert_eq!(w.find("status-connection-state").label(), Some("orders: Session lost"));
+        assert!(shown(w, "status-reconnect"));
+    });
+    ui.click(cx, "lost-strip-reconnect");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("lost-strip-reconnect").label(), Some("Reconnecting\u{2026}"));
+        // The wait's Cancel stays with it: nothing dismisses the bar meanwhile.
+        assert!(shown(w, "lost-strip-cancel") && !shown(w, "lost-strip-dismiss"));
+    });
+    let finish = |ui: &Ui, cx: &mut TestAppContext, outcome: Result<(), String>| {
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(outcome, window, cx)));
+    };
+    finish(&ui, cx, Err("connection refused".into()));
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Couldn’t reconnect to shop (test).") && said.contains("connection refused"), "{said}");
+        // The box never says "Connected" over it.
+        assert_eq!(w.find("connection-header-state").label(), Some("Couldn’t reconnect"));
+        assert_eq!(w.find("connection-header-dot").label(), Some("Session lost"));
+        assert_eq!(w.find("status-connection-state").label(), Some("orders: Couldn’t reconnect"));
+    });
+    // The status bar's button does the same, and what was undone is told.
+    ui.click(cx, "status-reconnect");
+    finish(&ui, cx, Ok(()));
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Transaction 7 was rolled back by the server.") && said.contains("Jnana reconnected"), "{said}");
+        assert!(!shown(w, "lost-strip-reconnect") && !shown(w, "connection-header-this-terminal"));
+    });
+}
+
+/// "Nothing was undone" is never said over a loss: not for another session's
+/// loss after it, and not for a statement whose outcome isn't known.
+#[gpui_kit::test]
+fn the_lost_strip_never_says_nothing_was_undone_over_a_loss(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let said = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find("lost-strip").label().unwrap_or_default().to_string());
+    let mut running = lost(None, vec![], vec![]);
+    if let SessionEvent::SessionLost { in_flight, .. } = &mut running {
+        *in_flight = Some(jnana_db::InFlight::Unknown { statement: "UPDATE a SET x = 1".into() });
+    }
+    push(&ui, cx, id, vec![running]);
+    let words = said(&ui, cx);
+    assert!(words.contains("whether it took effect isn’t known") && !words.contains("nothing was undone"), "{words}");
+    // A transaction lost, then an idle session of the connection too.
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![]), lost(None, vec![], vec![])]);
+    let words = said(&ui, cx);
+    assert!(words.starts_with("Transaction 7 was rolled back by the server."), "{words}");
+    assert!(words.contains("Whether an earlier statement took effect isn’t known."), "the statement stays said: {words}");
+    // A reconnect that fails and then works still tells what was undone,
+    // also when an idle session is lost while it stands failed.
+    push(&ui, cx, id, vec![SessionEvent::ReconnectFailed { message: "refused".into(), by: Default::default() }, lost(None, vec![], vec![]), reconnected(vec![])]);
+    let words = said(&ui, cx);
+    assert!(words.starts_with("Transaction 7 was rolled back by the server.") && !words.contains("nothing was undone"), "{words}");
+}
+
+/// A Reconnect that waits can be given up, by Esc or the strip's Cancel;
+/// a second lost transaction is said beside the first.
+#[gpui_kit::test]
+fn a_waiting_reconnect_is_cancelled_and_two_losses_are_both_said(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![])]);
+    for how in ["button", "escape"] {
+        ui.click(cx, "lost-strip-reconnect");
+        assert!(tab.read_with(cx, |t, _| t.is_reconnecting()), "{how}");
+        match how {
+            "button" => ui.click(cx, "lost-strip-cancel"),
+            _ => ui.press(cx, "escape"),
+        }
+        assert!(!tab.read_with(cx, |t, _| t.is_reconnecting()), "{how} ends the wait");
+        ui.look(cx, |w, _| assert_eq!(w.find("lost-strip-reconnect").label(), Some("Reconnect"), "{how}: still lost"));
+    }
+    push(&ui, cx, id, vec![lost(Some(lost_txn(9, &["UPDATE a SET x = 1"], 1)), vec![], vec![])]);
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Transaction 9 was rolled back by the server.") && said.ends_with("Transaction 7 was rolled back too."), "{said}");
+    });
+    // Reconnected, then lost with nothing open: "lost again", and never
+    // "nothing was undone" beside what was.
+    ui.click(cx, "lost-strip-reconnect");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(Ok(()), window, cx)));
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("shop (test) lost its session again at "), "{said}");
+        assert!(said.contains("Before that, transaction 9 was rolled back.") && said.contains("Before that, transaction 7 was rolled back."), "{said}");
+        assert!(!said.contains("nothing was undone") && !said.contains("rolled back too"), "{said}");
+    });
+}
+
+/// The fixture's connection set to reconnect only when the user chooses.
+fn manual(ui: &Ui, cx: &mut TestAppContext) {
+    ui.act(cx, |_, cx| {
+        let mut p = profile().clone();
+        p.reconnect = jnana_db::ReconnectMode::Manual;
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+}
+
+/// Manual: after a lost session nothing runs until Reconnect, whether a
+/// statement was running or a transaction was lost, again and again. The
+/// bar says why a pressed run didn't go.
+#[gpui_kit::test]
+fn manual_reconnect_holds_runs_after_every_loss(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    ui.type_text(cx, "SELECT 1");
+    let mut running = lost(None, vec![], vec![]);
+    if let SessionEvent::SessionLost { in_flight, .. } = &mut running {
+        *in_flight = Some(jnana_db::InFlight::Unknown { statement: "UPDATE a SET x = 1".into() });
+    }
+    for (nth, event) in [running, lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![])].into_iter().enumerate() {
+        push(&ui, cx, id, vec![event]);
+        ui.press(cx, "secondary-enter");
+        ui.look(cx, |w, _| {
+            let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+            assert!(said.starts_with("Not run: choose Reconnect first."), "loss {nth}: {said}");
+        });
+        assert!(!tab.read_with(cx, |t, _| t.is_running()), "loss {nth}: nothing was sent");
+        ui.click(cx, "lost-strip-reconnect");
+        ui.look(cx, |w, _| {
+            let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+            assert!(!said.contains("Reconnect to continue"), "not beside Reconnecting…: {said}");
+        });
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(Ok(()), window, cx)));
+        assert!(tab.read_with(cx, |t, cx| t.refuses_runs(cx)).is_none(), "loss {nth}: runs go again");
+        ui.look(cx, |w, _| {
+            let status = w.find("status-connection-state").label().unwrap_or_default().to_string();
+            assert!(!status.contains("Session lost"), "loss {nth}: {status}");
+        });
+    }
+}
+
+/// While the tab reconnects, a pressed run is said on the bar, which takes no
+/// key: the first Esc ends the wait.
+#[gpui_kit::test]
+fn a_run_pressed_while_reconnecting_is_said_on_the_bar(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![])]);
+    ui.click(cx, "lost-strip-reconnect");
+    ui.press(cx, "secondary-0");
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Not run: still reconnecting."), "{said}");
+        assert!(shown(w, "lost-strip-cancel"), "nothing covers Cancel");
+    });
+    ui.press(cx, "escape");
+    assert!(!tab.read_with(cx, |t, _| t.is_reconnecting()), "the first Esc ends the wait");
+}
+
+/// Load more would read on a fresh session: held like a run, and said.
+#[gpui_kit::test]
+fn load_more_waits_for_a_manual_reconnect(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    ui.replay(cx, &tab, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let c = controls.clone();
+    ui.act(cx, move |window, cx| c.update(cx, |c, cx| c.press_load_more(false, window, cx)));
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Not run: choose Reconnect first."), "{said}");
+    });
+    assert!(!controls.read_with(cx, |c, _| c.is_paging()));
+}
+
+/// Commit pressed while the bar waits sends nothing and leaves nothing to go
+/// by itself: the change is kept until the user runs it again.
+#[gpui_kit::test]
+fn commit_waits_for_a_manual_reconnect_and_never_goes_by_itself(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    ui.replay(cx, &tab, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let db = jnana_query::StandInEdits::default();
+    let (c, stand_in) = (controls.clone(), db.clone());
+    ui.act(cx, move |window, cx| {
+        c.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&stand_in);
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
+    cx.run_until_parked();
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    assert!(db.calls().is_empty(), "nothing is sent: {:?}", db.calls());
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Not run: choose Reconnect first."), "{said}");
+    });
+    ui.click(cx, "lost-strip-reconnect");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(Ok(()), window, cx)));
+    cx.run_until_parked();
+    assert!(db.calls().is_empty(), "nothing goes by itself: {:?}", db.calls());
+    let c = controls.clone();
+    ui.act(cx, move |window, cx| c.update(cx, |c, cx| c.run_edits_again(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(db.statements().len(), 1, "the change was kept");
+    assert!(!db.calls().iter().any(|call| call == "commit"), "and Commit is the user's to press");
+}
+
+/// A tab reconnecting with no bar of its own (the loss was told elsewhere):
+/// a Commit is held and said, from inside the grid's own update, the change
+/// is kept and the rows stay on show.
+#[gpui_kit::test]
+fn commit_while_reconnecting_without_a_bar_is_said_and_kept(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    ui.replay(cx, &tab, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let db = jnana_query::StandInEdits::default();
+    let (c, stand_in) = (controls.clone(), db.clone());
+    ui.act(cx, move |window, cx| {
+        c.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&stand_in);
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    // Lost, and no strip here: Retry starts the reconnect.
+    push(&ui, cx, id, vec![SessionEvent::State(snap(1, Link::Lost))]);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.retry_table_load(window, cx)));
+    assert!(tab.read_with(cx, |t, _| t.is_reconnecting() && !t.session_is_lost()));
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
+    cx.run_until_parked();
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.commit_edits(cx)));
+    cx.run_until_parked();
+    assert!(db.calls().is_empty(), "nothing is sent: {:?}", db.calls());
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("session-not-run").label(), Some("Not run: still reconnecting."));
+        assert!(shown(w, "edit-again"), "the change is kept, to run again");
+        assert!(!shown(w, "table-load-problem"), "the rows stay on show");
+    });
+}
+
+/// A silent tunnel with a change open and a tab that lost its session: the
+/// window asks once, and the tab's part waits for the answer.
+#[gpui_kit::test]
+fn reconnect_with_a_lost_tab_on_a_silent_tunnel_asks_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    assert!(tab.read_with(cx, |t, _| t.session_is_lost()));
+    let silent = jnana_db::SilentSession { session: jnana_db::SessionId::new(2), epoch: jnana_db::Epoch::FIRST, txn: None, open: true };
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.set_tunnel_silent_for_test(id, true, cx);
+            c.set_silent_sessions_for_test(id, vec![silent], cx);
+        })
+    });
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.request_reconnect(id, window, cx)));
+    ui.look(cx, |w, _| assert!(shown(w, "tx-guard-body")));
+    assert!(!tab.read_with(cx, |t, _| t.is_reconnecting()), "nothing before the answer");
+    ui.click(cx, "tx-guard-go");
+    ui.look(cx, |w, _| assert!(!shown(w, "tx-guard-body"), "no second question"));
+}
+
+/// "Reconnect and run again" is the user's own Reconnect: the session comes
+/// back, the kept change runs, and the bar stops saying nothing has.
+#[gpui_kit::test]
+fn reconnect_and_run_again_does_both_on_a_manual_profile(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    ui.replay(cx, &tab, 1, rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let db = jnana_query::StandInEdits::default();
+    let (c, stand_in) = (controls.clone(), db.clone());
+    ui.act(cx, move |window, cx| {
+        c.update(cx, |c, cx| {
+            c.set_edit_stand_in_for_test(&stand_in);
+            c.edit_for_test(vec!["id".into()], window, cx);
+        })
+    });
+    db.fail_next("run", jnana_db::EditFailureKind::ConnectionLost, "server closed the connection");
+    let c = controls.clone();
+    ui.act(cx, move |_, cx| c.update(cx, |c, cx| c.set_cell_for_test(0, 0, "11", cx)));
+    cx.run_until_parked();
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["UPDATE a SET x = 1"], 1)), vec![], vec![])]);
+    ui.look(cx, |w, _| assert_eq!(w.find("edit-again").label(), Some("Reconnect and run again")));
+    ui.click(cx, "edit-again");
+    assert!(tab.read_with(cx, |t, _| t.is_reconnecting()), "the button reconnects");
+    assert_eq!(db.statements().len(), 1, "nothing is sent before the session is there");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.finish_reconnect_for_test(Ok(()), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(db.statements().len(), 2, "then the change runs");
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(!said.contains("nothing has run since") && !said.contains("Not run"), "{said}");
+    });
+}
+
+/// No rows on show, no line about them: a newer query's load was cut by the
+/// loss and the tab is reconnecting, with the earlier grid still held.
+#[gpui_kit::test]
+fn no_older_rows_line_over_no_rows(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let loaded = rows(0, "SELECT * FROM public.orders", &[("id", "int8")], &[&[Some("10")]], false);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, loaded, window, cx)));
+    push(&ui, cx, id, vec![lost(None, vec![], vec![])]);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.agent_query(None, None, Some(Some(7)), window, cx).expect("set")));
+    ui.look(cx, |w, _| assert!(shown(w, "table-older-rows"), "the rows are the earlier query's"));
+    let cut = jnana_query::test_support::unknown(0, "SELECT * FROM public.orders LIMIT 7");
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, cut, window, cx)));
+    ui.click(cx, "lost-strip-reconnect");
+    assert!(tab.read_with(cx, |t, _| t.is_reconnecting()));
+    ui.look(cx, |w, _| assert!(!shown(w, "table-older-rows")));
+}
+
+/// A table's own load cut short is a read: nothing to check.
+#[gpui_kit::test]
+fn a_lost_table_load_says_nothing_was_changed(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    let sql = controls.read_with(cx, |c, cx| c.table_sql(cx)).expect("a table tab");
+    let mut event = lost(None, vec![], vec![]);
+    if let SessionEvent::SessionLost { in_flight, .. } = &mut event {
+        *in_flight = Some(jnana_db::InFlight::Unknown { statement: sql });
+    }
+    push(&ui, cx, id, vec![event]);
+    ui.look(cx, |w, _| {
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.contains("The rows didn’t load; nothing was changed."), "{said}");
+        assert!(!said.contains("Check the data") && !said.contains("took effect"), "{said}");
+    });
+}
+
+/// A run that worked is proof of a session: the window stops saying lost, and
+/// the bar keeps what was lost without asking for a Reconnect.
+#[gpui_kit::test]
+fn a_run_that_works_clears_session_lost(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(Some(lost_txn(7, &["DELETE FROM b"], 1)), vec![], vec![])]);
+    ui.replay_customers(cx, &tab);
+    ui.look(cx, |w, _| {
+        let status = w.find("status-connection-state").label().unwrap_or_default().to_string();
+        assert!(!status.contains("Session lost"), "{status}");
+        assert!(!shown(w, "connection-header-this-terminal"));
+        let said = w.find("lost-strip").label().unwrap_or_default().to_string();
+        assert!(said.starts_with("Transaction 7 was rolled back") && !said.contains("Reconnect to continue"), "{said}");
+    });
+}
+
+/// A table tab's query line can't be typed in: no line and column for it.
+#[gpui_kit::test]
+fn a_table_tab_has_no_cursor_in_the_status_bar(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.look(cx, |w, _| assert!(shown(w, "status-cursor")));
+    ui.open_table(cx, "public", "orders");
+    ui.look(cx, |w, _| assert!(!shown(w, "status-cursor")));
 }
 
 #[gpui_kit::test]

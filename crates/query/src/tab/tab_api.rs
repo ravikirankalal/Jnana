@@ -151,11 +151,13 @@ impl QueryTab {
             // A Reconnect (and run again) of the old connection stays with it:
             // its statements must never run on the new one.
             self.awaiting_reconnect = None;
+            self.reconnect_task = None;
             // A run on the old connection is dropped: cancelled, then drains.
             if self.running.take().is_some() {
                 self.results_ui.update(cx, |c, cx| c.read_done(cx));
                 cx.emit(QueryTabEvent::RunningChanged);
             }
+            self.give_rows_keyboard_back_if_idle(cx);
             self.explain_run = None;
         }
         self.connection = connection;

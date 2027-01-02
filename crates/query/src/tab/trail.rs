@@ -226,6 +226,8 @@ impl QueryTab {
         self.context_menu = None;
         // A read not yet sent goes when its table is next shown.
         let waited = self.waiting.is_some() || self.pending.is_some();
+        // The keyboard goes with the table gone to, not back into this one.
+        self.results_ui.update(cx, |c, _| c.drop_held_rows());
         self.end_wait(cx);
         self.pending = None;
         if waited && self.outputs.is_empty() {
@@ -320,6 +322,8 @@ impl QueryTab {
                 c.own_cancel = own;
                 c.table_run_failed(cx);
                 c.read_done(cx);
+                // Kept arrows die with their run.
+                c.drop_held_rows();
             });
         });
         cx.emit(QueryTabEvent::RunningChanged);

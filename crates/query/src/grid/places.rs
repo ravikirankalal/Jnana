@@ -1,7 +1,8 @@
 //! Where the uncommitted changes stand among the rows on show: each changed
 //! row's place, what kind of change it is and which columns it changed, kept
 //! sorted until the rows or the marks change, so a scroll asks without a pass
-//! over the rows; and going from the selected cell to a change.
+//! over the rows; going from the selected cell to a change; and where the
+//! last chosen cell was, for the arrows to start from.
 //!
 //! A changed row held out of view (not in these results) has no place here.
 //!
@@ -189,6 +190,30 @@ impl ResultsGrid {
         }
     }
 
+    /// Keeps where the chosen cell is, for [`Self::starting_place`].
+    pub(crate) fn note_chosen(table: &Entity<TableState<Self>>, cx: &mut gpui_kit::App) {
+        let state = table.read(cx);
+        let Some(cell) = state.selected_cell() else { return };
+        if state.delegate().last_place != Some(cell) {
+            table.update(cx, |t, _| t.delegate_mut().last_place = Some(cell));
+        }
+    }
+
+    /// The place goes on to the grid that replaces `old` (a table query run
+    /// again), keyboard or not.
+    pub(crate) fn carry_place(old: &Entity<TableState<Self>>, table: &Entity<TableState<Self>>, cx: &mut gpui_kit::App) {
+        let last = old.read(cx).delegate().last_place;
+        table.update(cx, |t, _| t.delegate_mut().last_place = last);
+    }
+
+    /// Where an arrow starts with no cell chosen: the last one chosen, as far
+    /// as it is still in the rows, else the first row's first cell.
+    pub(crate) fn starting_place(&self) -> (usize, usize) {
+        let (lead, last_row) = (self.lead(), self.row_count().saturating_sub(1));
+        let last_col = lead + self.view.len().saturating_sub(1);
+        self.last_place.map_or((0, lead), |(row, col)| (row.min(last_row), col.clamp(lead, last_col)))
+    }
+
     /// Moves the keyboard here from `from` when this grid is next drawn, if
     /// `from` still has it then.
     pub(crate) fn take_keys_when_drawn(&mut self, from: gpui_kit::FocusHandle) {
@@ -197,6 +222,11 @@ impl ResultsGrid {
 
     pub(crate) fn awaits_keys(&self) -> bool {
         self.keys_from.is_some()
+    }
+
+    /// Where the keyboard is still to come from.
+    pub(crate) fn keys_owed(&self) -> Option<&gpui_kit::FocusHandle> {
+        self.keys_from.as_ref()
     }
 
     /// What [`Self::take_keys_when_drawn`] asked for, once.

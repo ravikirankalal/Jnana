@@ -223,6 +223,12 @@ impl ResultsControls {
         // Deferred: the tab may be updating these controls now.
         window.defer(cx, move |window, cx| {
             _ = tab.update(cx, |tab, cx| {
+                // Following reads a table: not while Reconnect is awaited,
+                // in this tab or in one opened from it.
+                if tab.waits_for_users_reconnect(cx) {
+                    tab.hold_send(cx);
+                    return;
+                }
                 if new_tab || changes {
                     cx.emit(QueryTabEvent::OpenFollowed { target, filters, said: said.into(), note });
                     return;

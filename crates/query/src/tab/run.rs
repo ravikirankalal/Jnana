@@ -107,6 +107,10 @@ impl QueryTab {
         if kind == RunKind::Table && self.table.is_some() && !self.may_run_table(window, cx) {
             return;
         }
+        // The run replaces the rows the keyboard may be in.
+        if kind == RunKind::Table && self.table.is_some() {
+            self.hold_rows_keyboard(window, cx);
+        }
         // Your own SQL ends edit mode; with open changes the grid asks
         // first, and runs this again once they are ended.
         if kind != RunKind::Table {
@@ -138,7 +142,15 @@ impl QueryTab {
             if self.running.is_some() {
                 self.run_ignored = true;
                 cx.notify();
+            } else if self.awaiting_reconnect.is_some() {
+                self.say_not_run(cx);
             }
+            return;
+        }
+        // Manual: after a lost session nothing runs until Reconnect, in
+        // every kind of loss.
+        if self.waits_for_users_reconnect(cx) {
+            self.say_not_run(cx);
             return;
         }
         let Some(id) = self.connection(cx) else {
@@ -480,6 +492,7 @@ impl QueryTab {
         self.rows_commit_unknown = false;
         self.outputs.clear();
         self.run_sent = 0;
+        self.server_answered = false;
         self.table_unread = false;
         self.selected_output = 0;
         self.selected_set = 0;
@@ -609,11 +622,16 @@ impl QueryTab {
                         let reconnected = self.lost_strip.as_ref().is_some_and(|s| s.reconnected());
                         let in_flight = self.lost_in_flight.as_ref().filter(|f| session_ui::in_flight_statement(f) == summary.sql.trim());
                         let end = self.session_end(cx);
-                        messages::for_unknown(&summary.sql, jnana_db::commit_cut_by(end.as_ref()), in_flight, self.lost_writes, reconnected)
+                        let cut = jnana_db::commit_cut_by(end.as_ref());
+                        match !matches!(in_flight, Some(jnana_db::InFlight::RolledBack { .. })) && self.is_own_load(&summary.sql) {
+                            true => messages::for_read_lost(&summary.sql, cut),
+                            false => messages::for_unknown(&summary.sql, cut, in_flight, self.lost_writes, reconnected),
+                        }
                     }
                     _ => messages::for_summary(&summary, row_limit),
                 };
                 message.session_lost = summary.error_kind == Some(ErrorKind::SessionLost);
+                self.server_answered |= summary.sent && summary.error_kind == Some(ErrorKind::Server);
                 if message.session_lost {
                     self.table_unread |= !summary.sent && self.run_kind == Some(RunKind::Table) && self.run_by.is_none();
                     message.problem = Some(messages::Problem::Lost);
@@ -667,6 +685,17 @@ impl QueryTab {
                 // An Oracle block returns its result sets after its own
                 // count: the first of them is the statement's first result.
                 let returned = (matches!(summary.outcome, StreamOutcome::Affected(_)) && !more.is_empty()).then(|| more.remove(0));
+                // A table query that failed or was cancelled drops its new
+                // grid, and with it what came from the rows before: hold
+                // that again for the next ones.
+                if self.run_kind == Some(RunKind::Table)
+                    && matches!(summary.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_))
+                    && let Some(OutputBody::Rows(table)) = self.outputs.get(stmt).map(|o| &o.body)
+                    && !(stopping && table.read(cx).delegate().fetched_rows() > 0)
+                {
+                    let table = table.clone();
+                    self.hold_rows_again(&table, window, cx);
+                }
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 output.more = more;
                 output.elapsed = summary.elapsed;
@@ -963,6 +992,11 @@ impl QueryTab {
         // The rows are in: a grid's open changes go to theirs.
         if self.run_kind == Some(RunKind::Table) {
             self.results_ui.update(cx, |c, cx| c.read_done(cx));
+            self.give_rows_keyboard_back(cx);
+            // Still held, so no rows came: the keyboard is never on nothing.
+            if window.focused(cx).is_none() {
+                self.keyboard_from_stop(window, cx);
+            }
         }
         // Your run of one statement: its rows come forward, else Activity,
         // where the server's words are. Several brought Activity forward as

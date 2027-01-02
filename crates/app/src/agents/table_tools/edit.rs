@@ -13,7 +13,7 @@ use jnana_ui::system::WriteAnswer;
 use serde_json::{Value, json};
 
 use super::super::access::AgentAccess;
-use super::super::errors::{AgentError, Code, err, tab_refusal, window_gone};
+use super::super::errors::{AgentError, Code, busy, err, tab_refusal, window_gone};
 use super::super::file_tools::{begin_step, finish, name_of};
 use super::super::tab_state::Call;
 use super::super::tools::{Res, sleep, str_arg};
@@ -50,6 +50,11 @@ fn wait_of(args: &Value) -> Duration {
 
 pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
+    // A tab without its session takes no change: it would only be kept, and
+    // an agent's is not kept to be run later.
+    if let Some(why) = cx.update(|cx| tab.update(cx, |t, cx| t.hold_send(cx))) {
+        return Err(busy(format!("{why}, so nothing was run; call again once the tab has reconnected")));
+    }
     if let Some(answer) = cannot_load(client, args, &tab, cx).await {
         return answer;
     }

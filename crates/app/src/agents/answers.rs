@@ -130,6 +130,8 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
     ];
     let paging = [
         ("sql", text.clone()),
+        // The query line's newer query, when the rows aren't of it.
+        ("not_run_query", text.clone()),
         ("columns", strings.clone()),
         ("types", strings.clone()),
         ("keys", strings.clone()),

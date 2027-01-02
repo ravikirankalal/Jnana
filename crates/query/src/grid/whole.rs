@@ -38,6 +38,9 @@ struct Wanted {
     column: String,
     /// Data rows already looked at, as they arrive.
     looked: usize,
+    /// Arrows pressed while the rows loaded: rows down, columns right of
+    /// that cell.
+    step: (isize, isize),
 }
 
 /// What an open panel, and the cell the keyboard is on, take from the grid
@@ -46,6 +49,23 @@ pub(crate) struct Handover {
     open: bool,
     wrap: bool,
     want: Option<Wanted>,
+}
+
+impl Handover {
+    /// The arrows pressed for a run that brought no rows die with it.
+    pub(crate) fn forget_arrows(&mut self) {
+        if let Some(want) = self.want.as_mut() {
+            want.step = (0, 0);
+        }
+    }
+
+    /// The chosen cell moved by the arrows pressed since it was noted.
+    pub(crate) fn moved(mut self, by: (isize, isize)) -> Self {
+        if let Some(want) = self.want.as_mut() {
+            want.step = (want.step.0 + by.0, want.step.1 + by.1);
+        }
+        self
+    }
 }
 
 /// What the panel shows of the value.
@@ -306,10 +326,11 @@ impl ResultsGrid {
                 .map(|name| Some((name.clone(), grid.current_ref(row, grid.column_index(name)?).map(Into::into))))
                 .collect::<Option<Vec<_>>>()
                 .filter(|key| !key.is_empty())?;
-            Some(Wanted { key, column: grid.columns.get(col)?.name.clone(), looked: 0 })
+            Some(Wanted { key, column: grid.columns.get(col)?.name.clone(), looked: 0, step: (0, 0) })
         });
         // One not yet found goes on to the next grid.
-        let want = want.or_else(|| whole.and_then(|w| w.want.as_ref()).map(|w| Wanted { key: w.key.clone(), column: w.column.clone(), looked: 0 }));
+        let want =
+            want.or_else(|| whole.and_then(|w| w.want.as_ref()).map(|w| Wanted { key: w.key.clone(), column: w.column.clone(), looked: 0, step: w.step }));
         Some(Handover { open, wrap: whole.is_none_or(|w| w.wrap), want })
     }
 
@@ -320,6 +341,12 @@ impl ResultsGrid {
         let whole = table.delegate_mut().whole_mut(window, cx);
         (whole.open, whole.wrap, whole.want) = (from.open, from.wrap, from.want);
         cx.notify();
+    }
+
+    /// Whether no cell is chosen yet because the one asked for across a
+    /// re-run hasn't come.
+    pub(crate) fn seeks_cell(table: &TableState<Self>) -> bool {
+        table.selected_cell().is_none() && table.delegate().whole.as_ref().is_some_and(|w| w.want.is_some())
     }
 
     /// Chooses the cell asked for across a re-run once its row is here; one
@@ -345,7 +372,12 @@ impl ResultsGrid {
             }
             None
         });
-        let found = found.flatten();
+        // Where the arrows pressed meanwhile lead from it.
+        let (down, right) = want.step;
+        let (lead, last_row, last_col) = (grid.lead(), grid.row_count().saturating_sub(1), grid.lead() + grid.view.len().saturating_sub(1));
+        let found = found.flatten().map(|(row, col)| {
+            (row.saturating_add_signed(down).min(last_row), col.saturating_add_signed(right).clamp(lead, last_col.max(lead)))
+        });
         // With every row here and none of them it, there is nothing to wait for.
         let over = chosen || found.is_some() || (grid.fetch != Fetch::Arriving && grid.row_count() > 0);
         if let Some(whole) = table.delegate_mut().whole.as_mut() {

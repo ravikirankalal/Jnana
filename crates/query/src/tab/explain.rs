@@ -46,6 +46,10 @@ impl QueryTab {
         if self.running.is_some() || self.explaining.is_some() || self.is_paging(cx) {
             return;
         }
+        if self.refuses_runs(cx).is_some() {
+            self.say_not_run(cx);
+            return;
+        }
         let Some(id) = self.connection(cx) else {
             self.show_problem("Choose a connection first", Some("Pick one in the sidebar, or add one with “New connection…”.".into()), cx);
             return;

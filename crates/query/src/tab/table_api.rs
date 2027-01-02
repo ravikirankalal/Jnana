@@ -125,6 +125,9 @@ impl QueryTab {
             || self.waiting.is_some()
             || self.awaiting_reconnect.is_some()
         {
+            if self.running.is_none() && self.awaiting_reconnect.is_some() {
+                self.say_not_run(cx);
+            }
             return;
         }
         self.start(RunKind::Table, window, cx);

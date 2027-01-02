@@ -48,6 +48,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             if let Some(why) = halted(cx) {
                 return Some(why);
             }
+            // The tab lost its session while the card waited: nothing is sent.
+            if let Some(why) = file.update(cx, |f, cx| f.hold_send(cx)) {
+                return Some(why);
+            }
             file.update(cx, |f, cx| {
                 // History keeps the agent's reason with the run's name ("Why").
                 f.set_next_run_reason(Some(reason.to_string()));

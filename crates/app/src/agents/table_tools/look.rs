@@ -36,6 +36,10 @@ async fn cell_left(tab: &Entity<QueryTab>, cx: &mut AsyncApp) -> Result<(), Agen
     Ok(())
 }
 
+fn not_queried(why: &str) -> String {
+    format!("{why}, so this query did not run; call again once the tab has reconnected")
+}
+
 pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     table_query_unknown_args(args)?;
     let tab = table_tab_to_read(client, args, t, cx)?;
@@ -49,6 +53,9 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
     }
     if paging {
         return Err(busy("the tab is still loading more rows, so the query did not run; wait for them (table_read says still_loading), or the user can stop it with Esc"));
+    }
+    if let Some(why) = cx.update(|cx| tab.update(cx, |t, cx| t.hold_send(cx))) {
+        return Err(busy(not_queried(why)));
     }
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
@@ -88,6 +95,12 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
     if cx.update(|cx| tab.read(cx).stop_id()) != stop {
         finish(&tab, ix, Some("not run".into()), cx);
         return Err(err(Code::TabChanged, "The tab shows another table now: nothing was run.").hint("read it with table_read, then call again"));
+    }
+    // Nor into a tab without its session: it would set the query and send
+    // nothing.
+    if let Some(why) = cx.update(|cx| tab.update(cx, |t, cx| t.hold_send(cx))) {
+        finish(&tab, ix, Some("not run".into()), cx);
+        return Err(busy(not_queried(why)));
     }
     let before = cx.update(|cx| controls.read(cx).agent_grid());
     let set = cx

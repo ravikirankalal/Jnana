@@ -263,6 +263,11 @@ impl ResultsControls {
     }
 
     fn way(&self, cx: &mut Context<Self>) -> Result<Way, String> {
+        // A change typed or run again while Reconnect is awaited is not sent:
+        // it is kept, and only the user's Run again sends it.
+        if let Some(why) = self.held(cx) {
+            return Err(why.into());
+        }
         // The tab is read as the app's way reads it, stand-in or not: a test
         // must meet what the app would.
         #[cfg(any(test, feature = "test-support"))]
@@ -360,6 +365,7 @@ impl ResultsControls {
     fn began(&mut self, id: TxnId, key: Option<SessionKey>, db: Arc<dyn EditDb>, cx: &mut Context<Self>) {
         self.edits.txn = Some(OpenEdits { id, key });
         self.edits.db = Some(db);
+        self.ran_on_server(cx);
         if self.edits.stop_asked {
             self.stop_statement(cx);
         }
@@ -809,6 +815,13 @@ impl ResultsControls {
         self.close_cell(cx);
         self.edits.guard_open = false;
         self.edits.agent.ender = None;
+        // No COMMIT is left waiting to go by itself after Reconnect: the
+        // press is dropped, and what was changed stays.
+        if self.held(cx).is_some() {
+            self.edits.after = None;
+            cx.notify();
+            return;
+        }
         // The new rows still being typed go in first. One that lacks a value
         // stops the Commit: it would be left out unseen.
         let open = self.edits.journal.open_rows();
@@ -975,6 +988,19 @@ impl ResultsControls {
 
     /// Run the kept changes again. After a lost COMMIT it asks first.
     pub fn run_edits_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // After a lost session the button reads "Reconnect and run again":
+        // where Reconnect is awaited, pressing it is the user's choosing it.
+        // A plain "Run again" stays held.
+        if self.edits.journal.stop().is_some_and(|s| s.cause == StopCause::ConnectionLost)
+            && let Some(tab) = self.tab.upgrade()
+            && { let tab = tab.read(cx); tab.waits_for_users_reconnect(cx) && !tab.is_reconnecting() }
+        {
+            window.defer(cx, move |window, cx| tab.update(cx, |tab, cx| tab.reconnect_then_run_edits(window, cx)));
+            return;
+        }
+        if self.held(cx).is_some() {
+            return;
+        }
         if let Some(stop) = self.edits.journal.stop().filter(|s| s.cause == StopCause::CommitUnknown) {
             let cut = jnana_db::commit_cut_by(stop.end.as_ref());
             let me = cx.entity().downgrade();
@@ -991,6 +1017,10 @@ impl ResultsControls {
 
     fn run_again_now(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         self.close_cell(cx);
+        // Asked again: the session may have gone while the question was up.
+        if self.held(cx).is_some() {
+            return;
+        }
         // A connection that is down is brought back first: nothing is sent
         // into it, and the changes stay kept.
         if self.edits.stand_in.is_none()

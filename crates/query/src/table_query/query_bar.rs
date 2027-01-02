@@ -175,7 +175,17 @@ impl ResultsControls {
     }
 
     pub(super) fn on_find_event(&mut self, _: &Entity<FindBar>, event: &FindEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(grid) = self.grid() else { return };
+        let Some(grid) = self.grid() else {
+            // Closed while the rows load: the keyboard is the tab's again,
+            // and goes on to the rows with them.
+            if *event == FindEvent::Closed
+                && let Some(tab) = self.tab.upgrade()
+            {
+                gpui_kit::Focusable::focus_handle(tab.read(cx), cx).focus(window, cx);
+                cx.notify();
+            }
+            return;
+        };
         match event {
             FindEvent::Changed(query) => {
                 let query = query.clone();

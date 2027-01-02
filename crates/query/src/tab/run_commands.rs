@@ -233,7 +233,10 @@ impl QueryTab {
             self.drop_table_run(by, cx);
             return;
         }
-        self.pending = None;
+        // Stopped while its connection was opening: nothing more is to come.
+        if self.pending.take().is_some() {
+            self.give_rows_keyboard_back_if_idle(cx);
+        }
         if self.waiting.is_some() {
             self.confirm_stop = None;
             self.end_wait(cx);

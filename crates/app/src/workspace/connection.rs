@@ -96,7 +96,8 @@ impl Workspace {
             silent.iter().filter(asked).map(|s| SessionKey::new(id, s.session)).collect()
         };
         let by_name = !silent.is_empty();
-        let go = move |this: &mut Self, cx: &mut Context<Self>| {
+        let go = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let lost: Vec<_> = this.conns.get(id).map(|c| c.all().filter(|t| t.read(cx).session_is_lost()).cloned().collect()).unwrap_or_default();
             if silent.is_empty() {
                 this.reconnect_now(id, cx);
             } else {
@@ -104,14 +105,21 @@ impl Workspace {
                 ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect_giving_up_silent(id, silent, cx));
                 cx.notify();
             }
+            // A tab whose lost session the pool closed has nothing for the
+            // connection to replace: the user chose Reconnect, so it takes
+            // one, once the answer is in and the connection's own is under
+            // way.
+            for tab in lost {
+                tab.update(cx, |t, cx| t.join_connections_reconnect(window, cx));
+            }
         };
         if keys.is_empty() {
-            go(self, cx);
+            go(self, window, cx);
             return;
         }
         let this = cx.entity().downgrade();
-        let then = move |_: &mut Window, cx: &mut App| {
-            _ = this.update(cx, |this, cx| go(this, cx));
+        let then = move |window: &mut Window, cx: &mut App| {
+            _ = this.update(cx, |this, cx| go(this, window, cx));
         };
         if by_name {
             txn::guard_silent(keys, window, cx, then);
@@ -292,7 +300,16 @@ impl Workspace {
                                 .min_w_0()
                                 .gap_2()
                                 .child(Icon::new(AppIcon::Reconnect).small().text_color(theme.link))
-                                .child(div().min_w_0().truncate().child(text)),
+                                // Cut short of room, the whole in its tooltip.
+                                .child({
+                                    let whole = text.clone();
+                                    div()
+                                        .id("apply-notice-words")
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(whole.clone()).build(window, cx))
+                                        .child(text)
+                                }),
                         )
                         .child(
                             h_flex()

@@ -41,6 +41,7 @@
 //! - saved: the rows the server read back put into the grid, and what is said
 //! - agent: an agent's filters, notes and reads in a table tab
 //! - column_menu, views_ui: the column menu and the recent Views list
+//! - held_rows: the rows' keyboard and chosen cell while a run replaces them
 //! - keys: the table's foreign keys on its grid and in the line under it
 //! - follow: following a key: the menu, where it goes and what the landing shows
 //!
@@ -94,6 +95,7 @@ mod edit_stand_in;
 mod edit_view;
 mod filter_panel;
 mod follow;
+mod held_rows;
 mod journal;
 mod keys;
 mod paging;
@@ -233,6 +235,8 @@ pub struct ResultsControls {
     /// A table tab's grid last attached with the table query's rows: an open
     /// panel goes on from it to the grid that replaces it.
     panel_from: Option<Entity<TableState<ResultsGrid>>>,
+    /// The rows' keyboard and chosen cell while a run replaces them.
+    held_rows: Option<held_rows::HeldRows>,
     /// Edit mode is on (it stays on across a re-run of the table query).
     editing: bool,
     /// Where the keyboard was when the user turned edit mode on.
@@ -345,6 +349,7 @@ impl ResultsControls {
             meta: TableMeta::Unknown,
             shown: None,
             panel_from: None,
+            held_rows: None,
             editing: false,
             came_from: None,
             find,
@@ -515,6 +520,28 @@ impl ResultsControls {
 
 
 
+    /// The query the rows on show came from, when the query line has been
+    /// given another since, one that has brought no rows. `None` where the
+    /// line and the rows agree.
+    pub fn older_rows_query(&self, cx: &App) -> Option<TableQuery> {
+        self.table.as_ref()?;
+        let of = self.grid()?.read(cx).delegate().rows_of.clone()?;
+        (of != self.query).then_some(of)
+    }
+
+    /// The SQL of the rows on show: the query line's, unless they are from
+    /// before it ([`Self::older_rows_query`]).
+    pub fn rows_sql(&self, cx: &App) -> Option<String> {
+        let t = self.table.as_ref()?;
+        let query = self.older_rows_query(cx).unwrap_or_else(|| self.query.clone());
+        Some(jnana_db::sql::table_query(t.engine, &t.target, &self.written(&query, cx)))
+    }
+
+    /// Whether the last table query sent was refused, cancelled or failed.
+    pub fn load_failed(&self) -> bool {
+        self.load_failed
+    }
+
     /// The table query's SQL; `None` in a regular tab.
     pub fn table_sql(&self, cx: &App) -> Option<String> {
         let t = self.table.as_ref()?;
@@ -610,23 +637,9 @@ impl ResultsControls {
             && let Some(old) = self.panel_from.replace(table.clone())
             && old != *table
         {
-            let keys = match &self.meta {
-                TableMeta::Ready { keys, .. } => keys.clone(),
-                _ => Vec::new(),
-            };
-            // The keyboard goes with the rows: left on the grid that is
-            // gone, it would reach nothing (⌘↵ from an open cell).
-            let from = old.focus_handle(cx);
-            let keys_here = from.is_focused(window);
-            if let Some(handover) = ResultsGrid::whole_handover(old.read(cx), &keys, keys_here) {
-                table.update(cx, |t, cx| {
-                    ResultsGrid::take_over(t, handover, window, cx);
-                    if keys_here {
-                        t.delegate_mut().take_keys_when_drawn(from);
-                        cx.notify();
-                    }
-                });
-            }
+            // The keyboard goes with the rows, as noted when the run
+            // started (`held_rows`).
+            self.hand_over(&old, table, window, cx);
         }
         let me = cx.entity().downgrade();
         // Requests come from the grid's own handlers, while its table state
@@ -650,8 +663,14 @@ impl ResultsControls {
             (Some(t), true) => Some(EmptyNote::Filtered { filters: applied.filters.len(), table: t.target.name.clone() }),
             _ => None,
         };
+        let of_table = from_table && self.table.is_some();
         table.update(cx, |t, cx| {
             let grid = t.delegate_mut();
+            // Kept by the grid from its first rows: a later attach may find
+            // another query in the line.
+            if of_table && grid.rows_of.is_none() {
+                grid.rows_of = Some(applied.clone());
+            }
             grid.set_request_handler(Some(handler));
             grid.set_empty_note(empty_note);
             if let Some((name, desc)) = server_sort {
@@ -732,6 +751,33 @@ impl ResultsControls {
 
     fn grid(&self) -> Option<Entity<TableState<ResultsGrid>>> {
         self.shown.as_ref().and_then(|s| s.table.upgrade())
+    }
+
+    /// Whether the tab sends nothing now (a lost session that waits for
+    /// Reconnect), in the words for it; the tab says so too. Asked before
+    /// this grid's own work takes a session. Never while the tab is being
+    /// updated. The tab is told once this update is over: its telling can
+    /// reach back into these controls.
+    fn held(&self, cx: &mut App) -> Option<&'static str> {
+        let tab = self.tab.upgrade()?;
+        let why = {
+            let tab = tab.read(cx);
+            tab.refuses_runs(cx)?;
+            if tab.is_reconnecting() { "still reconnecting" } else { "choose Reconnect first" }
+        };
+        cx.defer(move |cx| {
+            tab.update(cx, |tab, cx| {
+                tab.hold_send(cx);
+            })
+        });
+        Some(why)
+    }
+
+    /// This grid sends something of the tab's: the tab's bar stops saying
+    /// nothing has run. Told once this update is over.
+    fn ran_on_server(&self, cx: &mut App) {
+        let tab = self.tab.clone();
+        cx.defer(move |cx| _ = tab.update(cx, |tab, cx| tab.something_ran(cx)));
     }
 
     /// A query connection of the tab's connection for this grid's own work

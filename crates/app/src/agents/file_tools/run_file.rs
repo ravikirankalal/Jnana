@@ -189,6 +189,10 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if paging {
         return Err(busy("the file's tab is still loading more rows, so nothing ran; wait for them, or the user can stop it with Esc"));
     }
+    // A tab that lost its session sends nothing: said, never taken as a run.
+    if let Some(why) = cx.update(|cx| file.update(cx, |f, cx| f.hold_send(cx))) {
+        return Err(busy(&format!("{why}, so nothing ran; call again once the tab has reconnected")));
+    }
     if let Some(n) = statement
         && (n == 0 || n > count)
     {
@@ -511,6 +515,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     }
     let outcome = if all.halted == Some(CARD_CHANGED) {
         if all.ran.is_empty() { "not run: the file changed".to_string() } else { "stopped: the file changed".to_string() }
+    } else if all.halted.is_some_and(|why| why.starts_with("the tab ")) {
+        if all.ran.is_empty() { "not run: session lost".to_string() } else { "stopped: session lost".to_string() }
     } else if all.left.is_some() && out["status"] == json!("cancelled") {
         "stopped".to_string()
     } else if all.left.is_some() && out["status"] == json!("unknown") {

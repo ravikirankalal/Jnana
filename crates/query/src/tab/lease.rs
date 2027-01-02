@@ -171,6 +171,7 @@ impl QueryTab {
         if self.waiting.take().is_some() {
             // The run an agent's call asked for went with it.
             self.agent_table_run = None;
+            self.give_rows_keyboard_back_if_idle(cx);
             cx.emit(QueryTabEvent::WaitingChanged);
             cx.notify();
         }
@@ -253,6 +254,7 @@ impl QueryTab {
         if !listen && self.running.take().is_some() {
             // A table query dropped here sends no more: edits go on.
             self.results_ui.update(cx, |c, cx| c.read_done(cx));
+            self.give_rows_keyboard_back_if_idle(cx);
             cx.emit(QueryTabEvent::RunningChanged);
             cx.notify();
         }
@@ -261,6 +263,9 @@ impl QueryTab {
     /// Sends `script` again as run `kind` (Run again; Reconnect and run
     /// again) on a query connection, waiting in line when all are busy.
     pub(super) fn launch_again(&mut self, script: String, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hold_send(cx).is_some() {
+            return;
+        }
         let Some(id) = self.connection(cx) else { return };
         if ConnectionRegistry::global(cx).read(cx).connection(id).is_none() {
             return;
@@ -290,6 +295,11 @@ impl QueryTab {
     /// (borrowing one first): the connection then stays with the tab, so
     /// its next runs use the schema and no other tab's connection changes.
     pub fn set_schema(&mut self, schema: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        // It is sent on a session of the tab's: none is taken for it while
+        // the tab waits for one.
+        if self.hold_send(cx).is_some() {
+            return;
+        }
         let Some(id) = self.connection(cx) else { return };
         if ConnectionRegistry::global(cx).read(cx).connection(id).is_none() {
             return;
@@ -325,15 +335,24 @@ impl QueryTab {
     /// Reopens the session after it was lost (through Connections, which
     /// owns sessions); with `run_again`, then sends the statements of the
     /// failed run again. Nothing re-runs without this click.
-    pub(super) fn reconnect(&mut self, run_again: bool, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reconnect(&mut self, run_again: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.awaiting_reconnect.is_some() || self.running.is_some() {
             return;
         }
         let Some(id) = self.connection(cx) else { return };
+        self.not_run_asked = false;
+        // The connection is fine and holds no lost session of this tab's (the
+        // pool closed it): there is nothing for the connection to reconnect,
+        // so the tab opens its own.
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        let held_lost = self.own_session_key(cx).and_then(|key| connections.user_session(key)).is_some_and(|s| s.snapshot().link == jnana_db::Link::Lost);
+        if self.session_is_lost() && connections.status(id) == ConnStatus::Connected && !connections.is_lost(id) && !held_lost && !connections.reconnect_asks_first(id) {
+            return self.open_own_session(id, run_again, window, cx);
+        }
         // Where the window asks first, nothing is under way to wait for (and
         // nothing is run again by itself after the answer).
         if !ConnectionRegistry::global(cx).read(cx).reconnect_asks_first(id) {
-            self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
+            self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again, own: false, queued: false, edits: false });
         }
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, jnana_connections::Asked::ByPerson, cx));
         cx.notify();

@@ -4490,7 +4490,7 @@ dependencies = [
 
 [[package]]
 name = "jnana"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4520,7 +4520,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-activity"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-codemode"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "futures",
  "rquickjs",
@@ -4542,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-connections"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4557,7 +4557,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-db"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -4590,7 +4590,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-e2e"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "anyhow",
  "jnana-db",
@@ -4603,7 +4603,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-explorer"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -4616,7 +4616,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-mocks"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "gpui-kit",
  "image",
@@ -4628,7 +4628,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-query"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4650,7 +4650,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-report"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "chrono",
  "libc",
@@ -4663,7 +4663,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-schema"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "gpui-kit",
  "jnana-connections",
@@ -4675,7 +4675,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-scripts"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -4694,7 +4694,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-shots"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -4712,7 +4712,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-terminal"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4731,7 +4731,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-ui"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4747,7 +4747,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-update"
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 dependencies = [
  "ring",
  "semver",

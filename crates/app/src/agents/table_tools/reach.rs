@@ -167,6 +167,10 @@ pub(super) async fn cannot_load(client: ClientId, args: &Value, tab: &Entity<Que
 pub(super) async fn ensure_rows(tab: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
     if !cx.update(|cx| controls.read(cx).agent_ready()) {
+        // A tab without its session loads nothing: said, not "try again".
+        if let Some(why) = cx.update(|cx| tab.update(cx, |t, cx| t.hold_send(cx))) {
+            return Err(busy(format!("{why}, so the table's rows weren't read; call again once the tab has reconnected")));
+        }
         cx.update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_show_table(window, cx))).map_err(window_gone)?;
         wait_run(tab, cx).await;
     }

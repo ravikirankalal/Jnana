@@ -278,7 +278,10 @@ impl QueryTab {
         let cancel = stop.map(|(id, label)| {
             jnana_ui::IconButton::labelled(id, AppIcon::Stop, label)
                 .shortcut(Box::new(CancelRun), Some(QUERY_CONTEXT))
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.keyboard_from_stop(window, cx);
+                    this.cancel(cx)
+                }))
         });
         let line = div()
             .id("running-line")
@@ -607,7 +610,9 @@ impl QueryTab {
                     }))
                     // A character typed on a selected cell replaces its value.
                     .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
-                        if this.results_ui.update(cx, |c, cx| c.type_over_cell(&e.keystroke, window, cx)) {
+                        // A repeat never types over a cell: had its press
+                        // opened one, the repeats would be the field's.
+                        if !e.is_held && this.results_ui.update(cx, |c, cx| c.type_over_cell(&e.keystroke, window, cx)) {
                             cx.stop_propagation();
                         }
                     }))

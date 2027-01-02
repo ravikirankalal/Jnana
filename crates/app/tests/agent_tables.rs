@@ -103,6 +103,41 @@ fn call(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, tool: &str, ar
     finish(ui, cx, task)
 }
 
+/// A query the line holds and the rows don't: the answer gives the rows' own
+/// query, names the other and why it has not run, and the tab says so too.
+#[gpui_kit::test]
+fn rows_are_told_with_their_own_query_not_a_newer_one_that_did_not_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    ui.act(cx, |_, cx| {
+        let mut p = profile().clone();
+        p.reconnect = jnana_db::ReconnectMode::Manual;
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    let (tab, _db) = setup(&ui, cx);
+    let id = profile().id;
+    let lost = jnana_db::SessionEvent::SessionLost {
+        epoch: jnana_db::Epoch::FIRST,
+        txn: None,
+        in_flight: None,
+        settings: vec![],
+        temp_objects: vec![],
+        end: jnana_db::SessionEnd::Unknown,
+    };
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, vec![lost], cx)));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.agent_query(None, None, Some(Some(7)), window, cx).expect("set")));
+    let answer = call(&ui, cx, &tab, "table_read", json!({}));
+    let sql = answer["sql"].as_str().expect("the rows' query");
+    assert!(!sql.contains('7'), "{sql}");
+    assert!(answer["not_run_query"].as_str().is_some_and(|q| q.contains('7')), "{answer}");
+    assert!(answer["note"].as_str().is_some_and(|n| n.contains("has not run") && n.contains("Reconnect")), "{answer}");
+    assert_eq!(answer["tab_state"]["query"]["not_run"]["limit"], json!(7));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("table-older-rows").label(), Some("These rows are from before this query, which has not run."));
+    });
+}
+
 fn set_name(value: &str) -> Value {
     json!({ "cells": [{ "row": 0, "column": "name", "value": value }], "reason": "Fix the name" })
 }

@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::ConnectionRegistry;
@@ -46,9 +46,10 @@ impl QueryTab {
 
     /// Retry in place of the grid: reconnects first when the session is
     /// lost (then loads: a read, so it is safe), else runs the table query
-    /// again as the bar says now.
+    /// again as the bar says now. Where Reconnect is the user's to choose
+    /// (a Manual profile), it sends nothing and says so: Retry isn't it.
     pub fn retry_table_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table.is_none() || self.running_here() || self.awaiting_reconnect.is_some() {
+        if self.table.is_none() || self.running_here() || self.hold_send(cx).is_some() {
             return;
         }
         let lost = self.connection(cx).is_some_and(|id| ConnectionRegistry::global(cx).read(cx).is_lost(id));
@@ -129,7 +130,8 @@ impl QueryTab {
                 };
                 // Find in results (⌘F from anywhere in the tab, TT15) opens at
                 // the line's end; closed it draws nothing.
-                let end = self.rows_took().is_some().then(|| {
+                // While the rows load too, once asked for: it has the keyboard.
+                let end = (self.rows_took().is_some() || self.results_ui.read(cx).find_bar().read(cx).is_open()).then(|| {
                     let find = self.results_ui.read(cx).find_bar().clone();
                     h_flex().gap_1().items_center().child(find).children(self.copied_words(cx)).into_any_element()
                 });
@@ -151,6 +153,7 @@ impl QueryTab {
             gpui_kit::SharedString::from(why.map_or_else(|| problem.title.clone(), |why| format!("{}: {why}", problem.title)))
         });
         let last_run = self.last_run_words();
+        let older_rows = failed.is_none().then(|| self.render_older_rows(cx)).flatten();
         let query_block = self.results_ui.update(cx, |c, cx| c.render_query_block(failed, last_run, cx));
         let commands = self.front_commands(cx);
         let tabs = self.result_tabs(commands, cx);
@@ -191,6 +194,22 @@ impl QueryTab {
                     .key_context(TABLE_TAB_CONTEXT)
                     .track_focus(&self.focus_handle)
                     .size_full()
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.end_blind_typing()))
+                    .capture_key_up(cx.listener(|this, e: &gpui_kit::KeyUpEvent, _, _| this.key_released(&e.keystroke.key)))
+                    .on_modifiers_changed(cx.listener(|this, e: &gpui_kit::ModifiersChangedEvent, _, cx| this.modifiers_released(e.modifiers, cx)))
+                    // Arrows pressed while the rows load move the chosen cell
+                    // once they are here; with nothing under way the keyboard
+                    // goes back to the rows instead.
+                    .capture_key_down(cx.listener(|this, e: &gpui_kit::KeyDownEvent, window, cx| {
+                        if !this.focus_handle.is_focused(window) || e.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        if !this.rows_under_way() {
+                            this.give_rows_keyboard_back(cx);
+                        } else if this.results_ui.update(cx, |c, _| c.move_held_rows(&e.keystroke.key)) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     // ⌘F finds in results from anywhere in the tab (TT15).
                     .on_action(cx.listener(|this, _: &FindInResults, window, cx| {
                         if this.activity_front {
@@ -215,6 +234,7 @@ impl QueryTab {
                     .children(self.render_commit_strip(cx))
                     .children(trail)
                     .children(query_block)
+                    .children(older_rows)
                     .child(tabs)
                     .child(
                         v_flex()
@@ -238,6 +258,112 @@ impl QueryTab {
                 deferred(anchored().position(m.position).child(m.menu.clone())).with_priority(1)
             }))
             .into_any_element()
+    }
+
+    /// A table query is about to replace the rows: where the keyboard is in
+    /// them, the tab holds it until the new ones are drawn, with which cell
+    /// it was on (`crate::table_query`'s `held_rows`).
+    pub(super) fn hold_rows_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.focus_handle.clone();
+        let table = self.selected_table();
+        let in_rows = table.as_ref().filter(|t| {
+            t.read(cx).focus_handle(cx).is_focused(window) || (tab.is_focused(window) && t.read(cx).delegate().awaits_keys())
+        });
+        match in_rows {
+            Some(table) => {
+                self.results_ui.update(cx, |c, cx| c.hold_rows(table, tab.clone(), cx));
+                tab.focus(window, cx);
+            }
+            // Held for a run still loading, and the keyboard still there.
+            None if tab.is_focused(window) => {}
+            // Held, and the keyboard outside the tab (another tab, the
+            // palette): a run that waited for its connection comes through
+            // here again, and the rows still take it when it is back.
+            None if self.results_ui.read(cx).holds_rows() && window.focused(cx).is_some() && !tab.contains_focused(window, cx) => {}
+            // Held since a run that brought no rows, and run again by a
+            // button of the tab's (or from nowhere): held on, unless the
+            // person is in a field, or in Activity or rows kept from it.
+            None if self.results_ui.read(cx).holds_rows()
+                && (window.focused(cx).is_none() || tab.contains_focused(window, cx))
+                && window.focused_input(cx).is_none()
+                && !self.activity_front
+                && self.opened_front().is_none() =>
+            {
+                tab.focus(window, cx);
+            }
+            None => self.results_ui.update(cx, |c, _| c.drop_held_rows()),
+        }
+    }
+
+    /// A table query failed or was cancelled with its new `table` already
+    /// drawn and about to go: what came to it from the rows before (the
+    /// keyboard, the chosen cell by its key) is held again for the next ones.
+    /// The arrows pressed for this run die with it.
+    pub(super) fn hold_rows_again(
+        &mut self,
+        table: &Entity<gpui_kit::component::table::TableState<crate::grid::ResultsGrid>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.focus_handle.clone();
+        let in_grid = table.read(cx).focus_handle(cx).is_focused(window);
+        if self.table.is_none() || !(in_grid || table.read(cx).delegate().awaits_keys()) {
+            return;
+        }
+        self.results_ui.update(cx, |c, cx| {
+            c.hold_rows(table, tab.clone(), cx);
+            c.forget_arrows();
+        });
+        if in_grid {
+            tab.focus(window, cx);
+        }
+    }
+
+    /// What the held rows wait for: a run of the table on show, or its wait
+    /// for a connection.
+    pub(super) fn rows_under_way(&self) -> bool {
+        // A simulated run answering late is on no server, but under way.
+        #[cfg(any(test, feature = "test-support"))]
+        if self.simulated_due {
+            return true;
+        }
+        self.running_here() || self.pending.is_some() || self.waiting.is_some()
+    }
+
+    /// Nothing more is to come for the held rows (the run or its wait is
+    /// over, and no new grid took the keyboard): it goes back into the rows
+    /// there are once they are drawn, unless the person has put it elsewhere,
+    /// and the arrows kept go with the run.
+    pub(super) fn give_rows_keyboard_back(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else {
+            // No rows at all (a Stop, a load that failed): the next ones
+            // take the keyboard.
+            self.results_ui.update(cx, |c, _| c.forget_arrows());
+            return;
+        };
+        let Some(from) = self.results_ui.update(cx, |c, _| c.take_held_rows()) else { return };
+        // The grid looks whether `from` still has the keyboard.
+        table.update(cx, |t, cx| {
+            t.delegate_mut().take_keys_when_drawn(from);
+            cx.notify();
+        });
+    }
+
+    /// A click on Stop leaves the keyboard on a button that goes: it is the
+    /// tab's again, for the next rows.
+    pub(super) fn keyboard_from_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table.is_some() && self.results_ui.read(cx).holds_rows() {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
+    /// A run that ends before it began (no connection chosen, a connect or an
+    /// open that failed): [`Self::give_rows_keyboard_back`], unless another
+    /// is under way.
+    pub(super) fn give_rows_keyboard_back_if_idle(&mut self, cx: &mut Context<Self>) {
+        if !self.rows_under_way() {
+            self.give_rows_keyboard_back(cx);
+        }
     }
 
     /// Follows the key of the selected cell of the table's own rows.
@@ -272,6 +398,29 @@ impl QueryTab {
         }
     }
 
+    /// Under the query line when it shows a query the rows aren't of, and
+    /// none is on its way to replace them.
+    fn render_older_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let controls = self.results_ui.read(cx);
+        // Only over rows that are on show: an earlier grid is still held
+        // after its rows have left the tab.
+        if self.selected_table().is_none() || self.rows_under_way() || controls.is_read_waiting() || controls.older_rows_query(cx).is_none() {
+            return None;
+        }
+        let words = "These rows are from before this query, which has not run.";
+        Some(
+            div()
+                .id("table-older-rows")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(words)
+                .flex_none()
+                .w_full()
+                .child(jnana_ui::system::Band::sub_header("table-older-rows-band").tone(jnana_ui::Tone::Warning).as_bar().words(words, None))
+                .into_any_element(),
+        )
+    }
+
     /// What failed and when, the server's words verbatim, Retry and Copy
     /// error, where the grid was (TT7).
     fn render_load_problem(&self, problem: LoadProblem, cx: &mut Context<Self>) -> AnyElement {
@@ -282,6 +431,7 @@ impl QueryTab {
             _ => (AppIcon::Error, theme.danger),
         };
         let retry_tip = match problem.kind {
+            _ if self.waits_for_users_reconnect(cx) => "Choose Reconnect first, then try again",
             LoadProblemKind::Lost => "Reconnect and load the table again",
             LoadProblemKind::CouldntConnect => "Connect and load the table",
             _ => "Run the table query again",

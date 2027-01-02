@@ -87,6 +87,7 @@ mod delegate;
 #[cfg(test)]
 pub(crate) use delegate::drawn_parts;
 mod editing;
+pub(crate) use editing::panel_keys;
 mod edits;
 mod excerpt;
 mod field;
@@ -250,6 +251,9 @@ pub struct ResultsGrid {
     server_sort: Option<(usize, bool)>,
     /// A regular tab's local filters (and sort, mirrored in `sort`).
     local: Option<TableQuery>,
+    /// The table query these rows came from, which the query line may have
+    /// left behind (a table tab's grid only).
+    pub(crate) rows_of: Option<TableQuery>,
     /// Rows the local filter hides for a value that could not be shown.
     uncompared: usize,
     /// Display position (after the leading columns) → data column.
@@ -293,6 +297,9 @@ pub struct ResultsGrid {
     whole: Option<Box<whole::Whole>>,
     /// Whether the panel can be docked under this grid.
     paneled: bool,
+    /// The cell last seen chosen (view row, table column): arrows start there
+    /// again once none is.
+    last_place: Option<(usize, usize)>,
     /// Why the rows can't be edited, for a value read in the panel.
     value_note: Option<SharedString>,
     /// What is kept of the rows edits changed in this grid.
@@ -377,6 +384,7 @@ impl ResultsGrid {
             sort: None,
             server_sort: None,
             local: None,
+            rows_of: None,
             uncompared: 0,
             pinned: Vec::new(),
             hidden: BTreeSet::new(),
@@ -403,6 +411,7 @@ impl ResultsGrid {
             editor: None,
             whole: None,
             paneled: true,
+            last_place: None,
             value_note: None,
             saved: SavedRows::default(),
             added: NewRows::default(),

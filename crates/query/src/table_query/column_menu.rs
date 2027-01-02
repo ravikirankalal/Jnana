@@ -136,6 +136,9 @@ impl ResultsControls {
             cx.notify();
             return;
         }
+        if self.held(cx).is_some() {
+            return;
+        }
         let Some(table) = self.table.as_ref() else { return };
         let sql = jnana_db::sql::aggregate_query(table.engine, &table.target, &self.written(&self.applied, cx), agg, &column);
         let Some(Ok(acquire)) = self.acquire(cx) else {
@@ -143,6 +146,7 @@ impl ResultsControls {
             cx.notify();
             return;
         };
+        self.ran_on_server(cx);
         // The user's run, in this tab's Activity; Jnana's own SQL.
         let request = RunRequest { tab: Some(self.tab.entity_id().as_u64()), ..RunRequest::default() };
         let task_key = key.clone();

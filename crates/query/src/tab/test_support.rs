@@ -308,6 +308,40 @@ impl QueryTab {
         self.simulated = Some(runs);
     }
 
+    /// The rows of the simulated runs from here on arrive `after` the run
+    /// starts, by the test's clock, as a server that takes that long answers.
+    pub fn answer_late(&mut self, after: Duration) {
+        self.simulated_late = Some((after, false));
+    }
+
+    /// [`Self::answer_late`] by a server that names the columns at once: the
+    /// new grid is drawn, empty, until the rows come.
+    pub fn answer_rows_late(&mut self, after: Duration) {
+        self.simulated_late = Some((after, true));
+    }
+
+    /// Ends the late run under way (its columns already here, see
+    /// [`Self::answer_rows_late`]) as one the server cancelled: no rows come.
+    pub fn cancel_late(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.simulated_due) {
+            return;
+        }
+        let engine = self.engine(cx).unwrap_or(Engine::Postgres);
+        let Some(sql) = self.outputs.first().map(|o| o.sql.clone()) else { return };
+        let events = failed(0, &sql, "canceling statement due to user request");
+        // Its start has been applied.
+        self.play(engine, events.into_iter().skip(1).collect(), 1, window, cx);
+    }
+
+    /// The events of a simulated run, then its end.
+    fn play(&mut self, engine: Engine, events: Vec<StreamEvent>, total: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+        for event in events {
+            self.apply_stream_event(engine, event, row_limit, window, cx);
+        }
+        self.complete_run(total, window, cx);
+    }
+
     /// Starts a run of `kind` answered by `runs` (see [`Self::simulate`]).
     pub(super) fn start_simulated(&mut self, kind: super::RunKind, runs: SimulatedRuns, window: &mut Window, cx: &mut Context<Self>) {
         use super::RunKind;
@@ -386,13 +420,30 @@ impl QueryTab {
         self.run_base = base;
         self.file_marks = matches!(kind, super::RunKind::Script | super::RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
         match runs(&script, base, confirmed) {
-            Some(Gated::Ran(events)) => {
-                let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
-                for event in events {
-                    self.apply_stream_event(engine, event, row_limit, window, cx);
+            Some(Gated::Ran(events)) => match self.simulated_late {
+                Some((after, columns_first)) => {
+                    let mut events = events;
+                    if columns_first {
+                        let head = events.iter().position(|e| matches!(e, StreamEvent::Rows { .. })).unwrap_or(0);
+                        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+                        for event in events.drain(..head) {
+                            self.apply_stream_event(engine, event, row_limit, window, cx);
+                        }
+                    }
+                    self.simulated_due = true;
+                    cx.spawn_in(window, async move |tab, cx| {
+                        cx.background_executor().timer(after).await;
+                        _ = tab.update_in(cx, |tab, window, cx| {
+                            // Not one cancelled meanwhile.
+                            if std::mem::take(&mut tab.simulated_due) {
+                                tab.play(engine, events, total, window, cx)
+                            }
+                        });
+                    })
+                    .detach();
                 }
-                self.complete_run(total, window, cx);
-            }
+                None => self.play(engine, events, total, window, cx),
+            },
             Some(Gated::Refused(refusal)) => {
                 self.stop_at_refusal(&refusal, total, cx);
                 if kind == super::RunKind::Table {
