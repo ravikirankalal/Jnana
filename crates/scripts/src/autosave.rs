@@ -240,7 +240,7 @@ impl Autosaver {
         let path = self.path.clone();
         // Before the write, so the watcher sees the file already as ours.
         let before = watch::known(&path);
-        watch::note_contents(&path, text.as_bytes());
+        watch::note_write(&path, text.as_bytes());
         let (own, generation) = (self.own, self.generation.clone());
         let mine = generation.load(Ordering::SeqCst);
         let removals = removed().len();
@@ -338,7 +338,7 @@ impl Autosaver {
             return;
         }
         let result = if watch::is_own_contents(&self.path, text.as_bytes()) || !self.path.exists() {
-            watch::note_contents(&self.path, text.as_bytes());
+            watch::note_write(&self.path, text.as_bytes());
             std::fs::rename(old, &self.path)
         } else {
             std::fs::remove_file(old)
@@ -365,7 +365,7 @@ impl Drop for Autosaver {
             log::warn!("scripts: {} changed on disk: not written over on close", self.path.display());
             return;
         }
-        watch::note_contents(&self.path, text.as_bytes());
+        watch::note_write(&self.path, text.as_bytes());
         if let Err(e) = fsio::write_atomic(&self.path, text.as_bytes()) {
             log::warn!("scripts: couldn't save {} on close: {e}", self.path.display());
         }
@@ -391,7 +391,7 @@ pub fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, NOT_UTF8));
     }
     let before = watch::known(path);
-    watch::note_contents(path, text.as_bytes());
+    watch::note_write(path, text.as_bytes());
     fsio::write_atomic(path, text.as_bytes()).inspect_err(|_| watch::set_known(path, before))
 }
 

@@ -528,6 +528,14 @@ impl QueryTab {
         self.file_gone() && !self.sql(cx).trim().is_empty()
     }
 
+    /// Whether another program deleted the file, looked for now: Jnana then
+    /// writes nothing of its own into the text (a query's name), which would
+    /// bring the file back.
+    pub(super) fn deleted_under_it(&mut self, cx: &mut Context<Self>) -> bool {
+        self.look_for_file(cx);
+        self.file_gone()
+    }
+
     /// Notices a file gone before the watcher has said so.
     fn look_for_file(&mut self, cx: &mut Context<Self>) {
         let Some(file) = &mut self.file else { return };
@@ -709,9 +717,6 @@ impl QueryTab {
         if file.checking {
             return;
         }
-        // Noted, so that the watcher reports the next change even where it
-        // puts back what Jnana wrote.
-        jnana_scripts::note_contents(&file.path, &bytes);
         // Text typed over a file that isn't written waits in no saver: it
         // must not be taken for none and reloaded over.
         let typed = file.not_utf8.as_ref().is_some_and(|read| *read != self.editor.read(cx).value().as_ref());
@@ -802,10 +807,6 @@ impl QueryTab {
                     body.len(),
                     current.len(),
                 );
-                // The watcher must not report it again; Reload takes it.
-                if let Some(text) = &disk {
-                    jnana_scripts::note_contents(&file.path, text.as_bytes());
-                }
                 file.disk_change = Some(body);
                 cx.emit(QueryTabEvent::SaveStateChanged);
                 cx.notify();

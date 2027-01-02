@@ -173,7 +173,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F24 | Keep mine, or ⌘S and Replace | your text is written and the bar goes | F | **real**: `saving_over_a_changed_file_asks_first` |
 | F25 | The same, and the file changed once more | nothing is written, asks again | F | **real**: as F24 |
 | F26 | Another program writes yet another text | the bar is about the newest | F | **real**, not yet run: `f26_the_bar_is_about_the_newest_text` |
-| F27 | The file goes back to what this tab last saved, with newer typing in the tab | never a stale version: the bar offers what is there, or goes and the typing is saved | F | **part**, not yet run: `f27_the_file_back_at_the_last_save_is_never_offered_stale` checks Reload. Where a refused save raised the bar, that return is not reported and the bar keeps the older version until Reload reads the file |
+| F27 | The file goes back to what this tab last saved, with newer typing in the tab | never a stale version: the bar offers what is there, or goes and the typing is saved | F | **real**, not yet run: `f27_the_file_back_at_the_last_save_is_never_offered_stale` |
 | F28 | You type on; Jnana crashes | the text is in a draft | F | **real**: `held_text_is_drafted_while_typing` |
 | F29 | Close, quit | the tab asks; quitting keeps a draft that comes back with the bar | F | **real**: `a_file_changed_on_disk_is_asked_about_and_keeps_its_text`, `quitting_keeps_the_text_of_a_file_changed_on_disk` |
 
@@ -208,6 +208,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 |---|---|---|---|---|
 | F45 | One tab saves, the other has nothing typed | the other takes it, also a text it once held, also when opened through a link | F | **real**: `one_file_in_two_tabs_never_loses_either_text`, `a_text_held_once_and_written_back_by_another_tab_is_taken`, `two_spellings_of_a_file_are_one` |
 | F46 | Both have typed | the first saved has the file; the other keeps its text and asks | F | **real**: `one_file_in_two_tabs_never_loses_either_text` |
+| F52 | Another program writes the file, also back to a text a tab here wrote | both tabs see it: the saved one takes it, one with unsaved text asks; neither writes it back | W | **real**, not yet run: `f52_another_programs_write_reaches_both_tabs_of_a_file`, `f52_a_tab_with_unsaved_text_asks_while_its_twin_takes_the_write` |
 
 ### B8. An agent at the file
 
@@ -218,6 +219,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F49 | The file is gone: it edits | the file doesn't come back unless you save it, and the agent is told | F | **real**, not yet run (#280): `f49_an_agent_does_not_edit_a_deleted_file` |
 | F50 | Its delete card waits while you type, or while the file changes | your text stays; the card says that the file changed | F | **real**: `a_delete_card_does_not_take_text_typed_while_it_waited`, `a_delete_card_says_the_file_changed_on_disk` |
 | F51 | The file isn't UTF-8: it edits or saves | refused, the bytes stay | F | **real**: `an_agent_never_writes_a_file_that_isnt_utf8` |
+| F53 | The file is gone: a run, the user's or an agent's, would write the queries' names into the text | no name is written and the file stays gone; the run itself goes on | F | **real**, not yet run: `f53_a_run_writes_no_name_into_a_deleted_file` |
 
 ---
 

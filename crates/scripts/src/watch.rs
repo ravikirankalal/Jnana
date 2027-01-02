@@ -1,8 +1,9 @@
 //! Watching scripts on disk.
 //!
 //! [`watch`] follows one open file and reports changes made elsewhere. Jnana's
-//! own writes (and the contents it loaded) are remembered by fingerprint, with
-//! [`note_contents`], so they never count as an outside change.
+//! own writes are remembered by fingerprint, so they never count as an outside
+//! change; what a tab has read is that tab's own knowledge, and quiets no
+//! watcher.
 //! [`FolderWatcher`] follows the folders the Scripts tree shows.
 
 use std::collections::{HashMap, HashSet};
@@ -23,25 +24,47 @@ const SETTLE: Duration = Duration::from_millis(120);
 /// How often a folder that isn't there is looked for.
 const FOLDER_RETRY: Duration = Duration::from_secs(1);
 
-/// The fingerprint of what Jnana last wrote to or read from each file.
-static KNOWN: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+type Prints = LazyLock<Mutex<HashMap<PathBuf, u64>>>;
+
+/// The fingerprint of what Jnana last wrote to or read from each file: where
+/// a new tab's saver starts.
+static KNOWN: Prints = LazyLock::new(Default::default);
+
+/// The fingerprint of what Jnana last wrote to each file: all the watchers
+/// stay quiet about.
+static WRITTEN: Prints = LazyLock::new(Default::default);
 
 fn known_key(path: &Path) -> PathBuf {
     paths::normalize(path)
 }
 
-/// Records that the file at `path` holds `bytes` because Jnana wrote or
-/// loaded them, so the watcher does not report it as an outside change.
+/// Records that the file at `path` holds `bytes` as Jnana wrote or loaded
+/// them.
 pub fn note_contents(path: &Path, bytes: &[u8]) {
     if let Ok(mut known) = KNOWN.lock() {
         known.insert(known_key(path), fsio::fingerprint(bytes));
     }
 }
 
-/// Forgets what [`note_contents`] recorded for `path` (the tab closed).
+/// Records that Jnana writes `bytes` to `path`, so no watcher reports them as
+/// an outside change.
+pub(crate) fn note_write(path: &Path, bytes: &[u8]) {
+    note_contents(path, bytes);
+    if let Ok(mut written) = WRITTEN.lock() {
+        written.insert(known_key(path), fsio::fingerprint(bytes));
+    }
+}
+
+fn is_written(path: &Path, bytes: &[u8]) -> bool {
+    WRITTEN.lock().is_ok_and(|written| written.get(&known_key(path)) == Some(&fsio::fingerprint(bytes)))
+}
+
+/// Forgets what was recorded for `path` (the tab closed).
 pub fn forget_contents(path: &Path) {
-    if let Ok(mut known) = KNOWN.lock() {
-        known.remove(&known_key(path));
+    for prints in [&KNOWN, &WRITTEN] {
+        if let Ok(mut prints) = prints.lock() {
+            prints.remove(&known_key(path));
+        }
     }
 }
 
@@ -50,16 +73,18 @@ pub fn forget_contents(path: &Path) {
 /// still Jnana's own and the watcher of the new path must not report them.
 pub fn move_contents(from: &Path, to: &Path) {
     let (from, to) = (known_key(from), known_key(to));
-    if let Ok(mut known) = KNOWN.lock() {
-        let moved: Vec<(PathBuf, u64)> = known
-            .iter()
-            .filter_map(|(path, print)| {
-                let rest = path.strip_prefix(&from).ok()?;
-                Some((if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }, *print))
-            })
-            .collect();
-        known.retain(|path, _| !path.starts_with(&from));
-        known.extend(moved);
+    for prints in [&KNOWN, &WRITTEN] {
+        if let Ok(mut prints) = prints.lock() {
+            let moved: Vec<(PathBuf, u64)> = prints
+                .iter()
+                .filter_map(|(path, print)| {
+                    let rest = path.strip_prefix(&from).ok()?;
+                    Some((if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }, *print))
+                })
+                .collect();
+            prints.retain(|path, _| !path.starts_with(&from));
+            prints.extend(moved);
+        }
     }
 }
 
@@ -75,6 +100,9 @@ pub(crate) fn known(path: &Path) -> Option<u64> {
 
 /// Puts back what [`known`] gave, after a write that did not happen.
 pub(crate) fn set_known(path: &Path, print: Option<u64>) {
+    if let Ok(mut written) = WRITTEN.lock() {
+        written.remove(&known_key(path));
+    }
     if let Ok(mut known) = KNOWN.lock() {
         match print {
             Some(print) => known.insert(known_key(path), print),
@@ -118,8 +146,8 @@ impl FileWatch {
 }
 
 /// Watches the file at `path` and calls `on_change` on the entity for each
-/// change made outside Jnana: a different text than Jnana last wrote or
-/// loaded (see [`note_contents`]), or the file going away. Editors that save
+/// change made outside Jnana: a text Jnana did not write (or one it wrote,
+/// put back after another), or the file going away. Editors that save
 /// by replacing the file are followed, since the watch is on its folder.
 ///
 /// ```ignore
@@ -185,23 +213,30 @@ pub fn watch<T: 'static>(
                 watcher = None;
                 tried = false;
             }
+            let mut own = false;
             let change = match read {
-                // (A file put back after it went is said, whatever it holds.)
-                Ok(bytes) if is_own_contents(&file, &bytes) && last != Some(DiskChange::Removed) => {
-                    last = None;
-                    continue;
+                Ok(bytes) => {
+                    own = is_written(&file, &bytes);
+                    // Jnana's own write, unless this watcher has said
+                    // something else since: the file put back to it (a stash
+                    // popped, a file back after it went) is then a change.
+                    if own && last.is_none() {
+                        continue;
+                    }
+                    DiskChange::Changed(String::from_utf8_lossy(&bytes).into_owned())
                 }
-                Ok(bytes) => DiskChange::Changed(String::from_utf8_lossy(&bytes).into_owned()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiskChange::Removed,
                 Err(e) => {
                     log::warn!("scripts: can't read {}: {e}", file.display());
                     continue;
                 }
             };
-            if last.as_ref() == Some(&change) {
+            let said = last.as_ref() == Some(&change);
+            // Back at Jnana's own text: quiet again for its writes.
+            last = (!own).then(|| change.clone());
+            if said {
                 continue;
             }
-            last = Some(change.clone());
             if this.update(cx, |this, cx| on_change(this, change, cx)).is_err() {
                 break;
             }

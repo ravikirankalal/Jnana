@@ -5637,6 +5637,38 @@ mod query_results {
             "never the user, never the raw MCP client name: {by:?}"
         );
     }
+
+    /// A file tab's statement is run, its file there or deleted first: the
+    /// tab's text afterwards, and the file's path.
+    fn run_over_a_file(cx: &mut TestAppContext, deleted: bool) -> (String, std::path::PathBuf) {
+        let (tab, mut vcx) = connected_tab(cx, "SELECT 1;\n");
+        let path = temp_dir("gone-run").join("q.sql");
+        assert_eq!(tab.update(&mut vcx, |t, cx| t.save_as(path.clone(), cx)), crate::SaveOutcome::Saved);
+        vcx.run_until_parked();
+        if deleted {
+            std::fs::remove_file(&path).unwrap();
+        }
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
+        vcx.executor().advance_clock(std::time::Duration::from_secs(2));
+        vcx.run_until_parked();
+        (tab.read_with(&vcx, |t, cx| t.sql(cx)), path)
+    }
+
+    #[gpui_kit::test]
+    fn a_run_names_the_queries_of_a_file_that_is_there(cx: &mut TestAppContext) {
+        let (text, path) = run_over_a_file(cx, false);
+        assert!(text.starts_with("-- jnana: "), "{text:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+
+    /// F53: no name is written into a file another program deleted: writing
+    /// it would bring the file back.
+    #[gpui_kit::test]
+    fn f53_a_run_writes_no_name_into_a_deleted_file(cx: &mut TestAppContext) {
+        let (text, path) = run_over_a_file(cx, true);
+        assert_eq!(text, "SELECT 1;\n");
+        assert!(!path.exists(), "not brought back");
+    }
 }
 
 /// The grid's empty body: drawn by the grid, or left to the host.

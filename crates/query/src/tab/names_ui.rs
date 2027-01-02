@@ -143,7 +143,7 @@ impl QueryTab {
             }
             RunKind::Table => Vec::new(),
         };
-        let options = if self.names_allowed(cx) { self.name_options(cx) } else { Options { add: false, rename: false } };
+        let options = if self.names_allowed(cx) && !self.deleted_under_it(cx) { self.name_options(cx) } else { Options { add: false, rename: false } };
         let plan = self.plan_names(&which, engine, options, cx);
         let ran = which.len().max(1);
         if !plan.edits.is_empty() {
@@ -204,6 +204,10 @@ impl QueryTab {
     /// who wrote it. Another comment directly above is never touched: the
     /// name then goes nowhere.
     fn write_name(&mut self, ix: usize, name: &str, by: NamedBy, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The user's own naming is their typing; Jnana's and an agent's waits.
+        if by != NamedBy::User && self.deleted_under_it(cx) {
+            return false;
+        }
         let Some(engine) = self.engine(cx) else { return false };
         let Some(range) = self.statements.get(ix).map(|s| s.range().clone()) else { return false };
         let text = self.editor.read(cx).value().to_string();

@@ -11,6 +11,7 @@ use crate::common::*;
 use gpui_kit::{Entity, TestAppContext};
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use jnana_db::{ConnectionProfile, Engine};
 use jnana_query::QueryTab;
 use uuid::Uuid;
 
@@ -198,6 +199,64 @@ fn f19_stash_and_pop_switch_the_tab_without_asking(cx: &mut TestAppContext) {
     let typed = case.type_and_save(cx, "-- mine\n");
     case.takes(cx, "SELECT 1;");
     case.takes(cx, &typed);
+}
+
+/// The case's file open in a second tab too, under another connection; that
+/// tab (in front) and the connection to delete afterwards.
+fn twin(case: &Case, cx: &mut TestAppContext) -> (Entity<QueryTab>, Uuid) {
+    let second = Uuid::new_v4();
+    cx.update(|cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = second;
+        p.name = "second".into();
+        p.database = "shop_two".into();
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    case.ui.act(cx, |window, cx| case.ui.workspace.update(cx, |ws, cx| ws.open_script(second, &case.path, window, cx)));
+    let tab = case.ui.front(cx);
+    assert_ne!(tab, case.tab);
+    (tab, second)
+}
+
+fn delete_connection(id: Uuid, cx: &mut TestAppContext) {
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx)));
+}
+
+#[gpui_kit::test]
+fn f52_another_programs_write_reaches_both_tabs_of_a_file(cx: &mut TestAppContext) {
+    let case = Case::open(cx, b"SELECT 1;");
+    let (other, second) = twin(&case, cx);
+    // Away, back, and back again to a text a tab here wrote.
+    case.ui.type_text(cx, "-- mine\n");
+    let typed = other.read_with(cx, |t, cx| t.sql(cx));
+    case.until(cx, "saved and shown in both", |c, cx| c.file() == typed && c.sql(cx) == typed);
+    for text in ["SELECT 2;", typed.as_str(), "SELECT 1;"] {
+        case.write(text);
+        case.until(cx, "both take it", |c, cx| c.sql(cx) == text && other.read_with(cx, |t, cx| t.sql(cx)) == text);
+        assert_eq!(case.asks(cx), None);
+        assert!(other.read_with(cx, |t, cx| t.disk_version().is_none() && !t.is_unsaved(cx)));
+    }
+    // Neither writes it over again.
+    case.a_while(cx);
+    assert_eq!(case.file(), "SELECT 1;");
+    delete_connection(second, cx);
+}
+
+#[gpui_kit::test]
+fn f52_a_tab_with_unsaved_text_asks_while_its_twin_takes_the_write(cx: &mut TestAppContext) {
+    let case = Case::open(cx, b"SELECT 1;");
+    let (other, second) = twin(&case, cx);
+    // Typed in the tab in front, not yet written.
+    case.ui.type_text(cx, "-- mine\n");
+    let typed = other.read_with(cx, |t, cx| t.sql(cx));
+    case.write("SELECT 2;");
+    case.until(cx, "one takes, one asks", |c, cx| {
+        c.sql(cx) == "SELECT 2;" && other.read_with(cx, |t, _| t.disk_version() == Some("SELECT 2;"))
+    });
+    case.a_while(cx);
+    assert_eq!(other.read_with(cx, |t, cx| t.sql(cx)), typed);
+    assert_eq!(case.file(), "SELECT 2;");
+    delete_connection(second, cx);
 }
 
 /// A tab with typed text over a file another program wrote: the bar asks.

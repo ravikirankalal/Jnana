@@ -275,7 +275,7 @@ impl ScriptsView {
         }
         match action {
             NameAction::NewScript(_) => {
-                crate::watch::note_contents(&to, b"");
+                crate::watch::note_write(&to, b"");
                 cx.emit(jnana_ui::intent::Intent::OpenFile { path: to.clone(), connection: None });
             }
             NameAction::NewFolder(_) => {
