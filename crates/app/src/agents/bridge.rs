@@ -35,7 +35,7 @@ async () => {\n\
   const found = await jnana.run({ connection: \"Shop\", sql: \"select id from orders where status = 'stuck';\", reason: \"Find stuck orders\" });\n\
   const ids = found.blocks[0].rows.map(r => r.id);\n\
   if (ids.length === 0) return \"no stuck orders\";\n\
-  const lines = await jnana.run({ sql: `select order_id, count(*) as lines from order_lines where order_id in (${ids.join(\",\")}) group by order_id;`, reason: \"Count their lines\" });\n\
+  const lines = await jnana.run({ sql: `select order_id, count(*) as line_count from order_lines where order_id in (${ids.join(\",\")}) group by order_id;`, reason: \"Count their lines\" });\n\
   return { stuck: ids.length, lines: lines.blocks[0].rows };\n\
 }\n\
 Pick the tab that fits; the user watches it. \

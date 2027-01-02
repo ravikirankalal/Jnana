@@ -62,15 +62,19 @@
       const names = v.columns.filter(function (n, i) {
         return lower[i] !== n && lower.indexOf(lower[i]) === lower.lastIndexOf(lower[i]);
       });
-      for (const row of v.rows) {
+      // One prototype holds them for all of a result's rows: a pair of
+      // functions per column, not per cell.
+      if (names.length > 0) {
+        const small = Object.create(Object.prototype);
         for (const n of names) {
-          Object.defineProperty(row, String(n).toLowerCase(), {
-            get: function () { return row[n]; },
-            set: function (x) { row[n] = x; },
+          Object.defineProperty(small, String(n).toLowerCase(), {
+            get: function () { return this[n]; },
+            set: function (x) { this[n] = x; },
             enumerable: false,
             configurable: true,
           });
         }
+        for (const row of v.rows) Object.setPrototypeOf(row, small);
       }
     }
     for (const k of Object.keys(v)) {
