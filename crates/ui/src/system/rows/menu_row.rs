@@ -214,11 +214,11 @@ impl MenuRow {
         };
         h_flex()
             .id(self.id.clone())
-            .test_support()
             .map(|d| match self.in_popup {
                 true => named_in_menu(d, self.label.clone()).when_some(self.description(), |d, said| d.aria_description(said)),
                 false => d.aria_label(self.label.clone()),
             })
+            .test_support()
             .w_full()
             .min_w_0()
             .gap_4()
