@@ -791,6 +791,38 @@ fn two_spellings_of_a_file_are_one(cx: &mut TestAppContext) {
     assert_eq!(a.read_with(cx, |t, cx| t.sql(cx)), b.read_with(cx, |t, cx| t.sql(cx)));
 }
 
+/// The cursor comes back where it stood, after a quit and a new start.
+#[gpui_kit::test]
+fn the_cursor_comes_back_where_it_was(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let dir = config_dir().join(format!("place-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("place.sql");
+    std::fs::write(&path, "SELECT 1;\nSELECT 2;\nSELECT 3;\n").unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    ui.act(cx, |_, cx| {
+        let editor = tab.read(cx).editor().clone();
+        editor.update(cx, |editor, cx| editor.set_selected_range(14..14, cx));
+    });
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+
+    let again = boot_bare(next, false);
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    let back = again.tabs(next).into_iter().find(|t| t.read_with(next, |t, _| t.file_path() == Some(path.as_path()))).expect("the file's tab");
+    assert_eq!(back.read_with(next, |t, cx| t.editor().read(cx).cursor()), 14);
+    // A tab closed and reopened comes back at its place too.
+    again.press(next, "secondary-w");
+    again.press(next, "secondary-shift-t");
+    let reopened = again.front(next);
+    assert_eq!(reopened.read_with(next, |t, cx| t.editor().read(cx).cursor()), 14);
+}
+
 /// Delete connection says when text typed there goes with it, and only then.
 #[gpui_kit::test]
 fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {
@@ -967,6 +999,8 @@ fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
     assert_eq!(said(&ui, cx), "orders.sql changed on disk: not saved");
     assert_eq!(disk(&path), "SELECT 2;");
 
+    assert!(!there(&ui, cx, "status-saved"), "its file hasn't the tab's text");
+
     // The output maximized: the bar is out of sight, and comes back with
     // the question. Cancel writes nothing and gives the editor the keys.
     command(&ui, cx, ShellCommand::MaximizeOutput);
@@ -989,6 +1023,7 @@ fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
     ui.click(cx, "ok");
     assert!(disk(&path).contains("mine"), "Replace");
     assert!(!there(&ui, cx, "disk-keep"));
+    assert!(!there(&ui, cx, "save-status"), "Save all's \"not saved\" is no longer true");
 
     // The bar's own button is the answer.
     cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("SELECT 4;", cx)));

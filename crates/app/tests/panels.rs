@@ -408,7 +408,8 @@ fn an_agent_never_writes_a_file_that_isnt_utf8(cx: &mut TestAppContext) {
     let edit = answer(&ui, cx, "edit_file", json!({ "file": file, "reason": "Keep it", "start_line": 2, "text": "select 3;" }));
     assert_eq!(edit["code"], "unsaved_changes", "{edit}");
     assert!(edit.to_string().contains("UTF-8"), "{edit}");
-    let _ = answer(&ui, cx, "save_file", json!({ "file": file, "reason": "Keep it" }));
+    let save = answer(&ui, cx, "save_file", json!({ "file": file, "reason": "Keep it" }));
+    assert!(save.to_string().contains("nothing was written"), "never \"saved\": {save}");
     assert_eq!(std::fs::read(&path).unwrap(), latin);
     // A statement with letters that couldn't be read is not sent.
     let path = folder.join("latin-run.sql");

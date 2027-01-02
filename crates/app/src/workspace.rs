@@ -446,8 +446,8 @@ pub struct Workspace {
     /// Query tabs closed this session, oldest first, for ⌘⇧T (phase 21).
     closed_tabs: Vec<(Uuid, reopen_ui::Closed)>,
     /// Where each of `closed_tabs` stood in its bar (0-based): ⌘⇧T puts it
-    /// back there (board TB).
-    closed_at: Vec<usize>,
+    /// back there (board TB). With it, a query tab's cursor and scroll.
+    closed_at: Vec<(usize, Option<crate::places::Place>)>,
     /// Each connection's state and how long it has lasted, for the tabs,
     /// the sidebar header and the status bar.
     sessions: crate::session::SessionWatch,
@@ -1610,6 +1610,7 @@ impl Workspace {
             // draft that kept the text.
             if matches!(event, QueryTabEvent::SaveStateChanged) {
                 this.drop_held_draft(&tab, cx);
+                this.settle_save_status(cx);
                 // Text its file may not take is kept from here on.
                 this.draft_soon(&tab, cx);
                 // The same file open twice (two connections, or two spellings

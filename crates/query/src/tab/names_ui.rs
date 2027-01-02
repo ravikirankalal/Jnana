@@ -102,6 +102,7 @@ impl QueryTab {
         });
         // Jnana's own writing, not the user's typing.
         self.written_text = Some(self.sql(cx));
+        self.jnana_wrote(&text, cx);
         jnana_connections::acts::record(jnana_connections::acts::Subject::Tab(cx.entity_id().as_u64()), jnana_connections::acts::Did::Edited, Some(jnana_connections::acts::Who::Jnana), cx);
         // Recorded before the run: a name Jnana wrote is Jnana's even when
         // the run then fails or is cancelled.
@@ -229,6 +230,7 @@ impl QueryTab {
             // The change the replace sends is not the user's typing.
             if by != NamedBy::User {
                 self.written_text = Some(self.sql(cx));
+                self.jnana_wrote(&text, cx);
             }
             if by == NamedBy::Jnana {
                 jnana_connections::acts::record(jnana_connections::acts::Subject::Tab(cx.entity_id().as_u64()), jnana_connections::acts::Did::Edited, Some(jnana_connections::acts::Who::Jnana), cx);

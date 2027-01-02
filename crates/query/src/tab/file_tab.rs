@@ -34,7 +34,7 @@ impl QueryTab {
     /// thread, for a folder that is slow).
     pub fn open_read(path: PathBuf, read: std::io::Result<String>, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = match read {
-            Ok(text) => text,
+            Ok(text) => jnana_scripts::without_bom(&text).to_string(),
             Err(e) => {
                 let mut this = Self::new(Some(connection), String::new(), false, window, cx);
                 let name = crate::file::file_title(&path).unwrap_or_default();
@@ -132,6 +132,7 @@ impl QueryTab {
         self.file = Some(ScriptFile {
             real: jnana_scripts::canonical(&path),
             unread: false,
+            bom: jnana_scripts::has_bom(&path),
             path,
             saver,
             header,
@@ -152,7 +153,7 @@ impl QueryTab {
         if let Some(file) = self.file.as_mut() {
             file.not_utf8 = jnana_scripts::not_utf8(&file.path).then(|| loaded.clone());
             file.unread = file.not_utf8.is_some();
-            let text = file_text(file.header.as_ref(), &loaded);
+            let text = file.text_of(&loaded);
             file.note_sent(&text);
             file.note_saved();
         }
@@ -312,7 +313,7 @@ impl QueryTab {
                 cx.emit(QueryTabEvent::SaveStateChanged);
                 return;
             }
-            let text = file_text(file.header.as_ref(), &body);
+            let text = file.text_of(&body);
             file.note_sent(&text);
             file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
             return;
@@ -426,7 +427,7 @@ impl QueryTab {
                 // A pending save of the text the file already holds (an
                 // edit undone, the typo taken out again) leaves nothing
                 // unsaved.
-                let back_to_disk = *state == SaveState::Pending && f.holds(&file_text(f.header.as_ref(), &self.sql(cx)));
+                let back_to_disk = *state == SaveState::Pending && f.holds(&f.text_of(&self.sql(cx)));
                 f.disk_change.is_some() || f.checking || self.not_utf8_edited(cx) || (crate::file::is_unsaved(state) && !back_to_disk)
             }
             // A trashed script, or an edited tab that waits for its first
@@ -466,6 +467,17 @@ impl QueryTab {
     /// The file behind the tab, by the one spelling two tabs of it share.
     pub fn real_path(&self) -> Option<&Path> {
         self.file.as_ref().map(|f| f.real.as_path())
+    }
+
+    /// Jnana wrote a line of its own into `before` (a query's name): on a
+    /// file that is never written it is not text the user typed.
+    pub(super) fn jnana_wrote(&mut self, before: &str, cx: &gpui_kit::App) {
+        let now = self.sql(cx);
+        if let Some(file) = &mut self.file
+            && file.not_utf8.as_deref() == Some(before)
+        {
+            file.not_utf8 = Some(now);
+        }
     }
 
     fn not_utf8_edited(&self, cx: &gpui_kit::App) -> bool {
@@ -526,7 +538,8 @@ impl QueryTab {
     pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> SaveOutcome {
         let body = self.sql(cx);
         let header = self.file.as_ref().and_then(|f| f.header.clone());
-        let text = file_text(header.as_ref(), &body);
+        // A copy keeps the file's byte order mark.
+        let text = self.file.as_ref().map_or_else(|| body.clone(), |f| f.text_of(&body));
         match jnana_scripts::write_script(&path, &text) {
             Ok(()) => {
                 // The Scripts tree lists it at once, even in a folder that
@@ -562,7 +575,7 @@ impl QueryTab {
             cx.notify();
             return SaveOutcome::Failed(jnana_scripts::NOT_UTF8.into());
         }
-        let text = file_text(file.header.as_ref(), body);
+        let text = file.text_of(body);
         file.disk_change = None;
         file.changed_again = false;
         file.checking = false;
@@ -602,11 +615,9 @@ impl QueryTab {
         if file.was_sent(&text) {
             return;
         }
-        let body = match (&file.header, jnana_scripts::parse_header(&text)) {
-            (Some(_), Some((_, body))) => body.to_string(),
-            _ => text,
-        };
+        let body = body_of(&file.header, text);
         if body == self.editor.read(cx).value().to_string() {
+            file.bom = jnana_scripts::has_bom(&file.path);
             if !jnana_scripts::not_utf8(&file.path) {
                 file.not_utf8 = None;
                 // The file holds this very text.
@@ -686,10 +697,7 @@ impl QueryTab {
         }
         file.checking = false;
         let ours = |file: &ScriptFile, text: &str| {
-            let body = match (&file.header, jnana_scripts::parse_header(text)) {
-                (Some(_), Some((_, body))) => body.to_string(),
-                _ => text.to_string(),
-            };
+            let body = body_of(&file.header, text.to_string());
             (file.was_sent(text) || body == current).then_some(()).ok_or(body)
         };
         match disk.as_deref().map(|text| ours(file, text)) {
@@ -698,7 +706,7 @@ impl QueryTab {
                 if let Some(text) = &disk {
                     file.saver.update(cx, |saver, _| saver.holds(text.as_bytes()));
                 }
-                let text = file_text(file.header.as_ref(), &current);
+                let text = file.text_of(&current);
                 if disk.as_deref() != Some(text.as_str()) {
                     file.note_sent(&text);
                     file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
@@ -727,6 +735,13 @@ impl QueryTab {
     /// Replaces the editor's text with the file's (Reload, or a quiet
     /// reload), keeping the cursor where it was as far as the text allows.
     fn reload_with(&mut self, body: String, cx: &mut Context<Self>) {
+        self.take_file_text(body, false, cx);
+    }
+
+    /// `asked`: the user chose Reload over text of their own, so Undo brings
+    /// it back. A quiet reload has nothing of theirs to give back, and Undo
+    /// there would write an old text over the other program's.
+    fn take_file_text(&mut self, body: String, asked: bool, cx: &mut Context<Self>) {
         let window = self.window_handle;
         cx.spawn(async move |this, cx| {
             _ = cx.update_window(window, |_, window, cx| {
@@ -735,19 +750,26 @@ impl QueryTab {
                     let cursor = this.editor.read(cx).cursor().min(body.len());
                     let cursor = (0..=cursor).rev().find(|i| body.is_char_boundary(*i)).unwrap_or(0);
                     this.editor.update(cx, |editor, cx| {
-                        editor.set_value(body, window, cx);
+                        if asked {
+                            editor.replace_all(body, window, cx);
+                        } else {
+                            editor.set_value(body, window, cx);
+                        }
                         editor.set_selected_range(cursor..cursor, cx);
                     });
                     if let Some(file) = this.file.as_mut() {
                         file.disk_change = None;
                         file.changed_again = false;
                         file.checking = false;
-                        let text = file_text(file.header.as_ref(), &body_text);
+                        file.bom = jnana_scripts::has_bom(&file.path);
+                        let text = file.text_of(&body_text);
                         file.note_sent(&text);
                         file.note_saved();
                         file.saver.update(cx, |saver, cx| saver.discard(cx));
                         file.not_utf8 = jnana_scripts::not_utf8(&file.path).then(|| body_text.clone());
-                        file.unread = file.not_utf8.is_some();
+                        // Undo after Reload brings the badly read letters
+                        // back: they stay unsendable.
+                        file.unread = file.not_utf8.is_some() || (asked && file.unread);
                         // The next write compares with what was taken.
                         if let Ok(bytes) = std::fs::read(&file.path)
                             && body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned()) == body_text
@@ -766,10 +788,11 @@ impl QueryTab {
         .detach();
     }
 
-    /// Reload: the file's text replaces the unsaved edits.
+    /// Reload: the file's text replaces the unsaved edits; Undo brings them
+    /// back.
     fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
         if let Some(body) = self.file.as_mut().and_then(|f| f.disk_change.clone()) {
-            self.reload_with(body, cx);
+            self.take_file_text(body, true, cx);
         }
     }
 
@@ -1032,11 +1055,13 @@ impl QueryTab {
     }
 }
 
-/// A file's text as the editor holds it: without the header line of a tab
-/// that writes one.
+/// A file's text as the editor holds it: without its byte order mark, and
+/// without the header line of a tab that writes one.
 fn body_of(header: &Option<ScriptHeader>, text: String) -> String {
-    match (header, jnana_scripts::parse_header(&text)) {
+    let unmarked = jnana_scripts::without_bom(&text);
+    match (header, jnana_scripts::parse_header(unmarked)) {
         (Some(_), Some((_, body))) => body.to_string(),
+        _ if unmarked.len() < text.len() => unmarked.to_string(),
         _ => text,
     }
 }

@@ -35,6 +35,7 @@ pub mod merge;
 pub mod menus;
 mod nav;
 mod palette;
+mod places;
 mod preferences;
 pub mod scripts;
 pub mod restore;

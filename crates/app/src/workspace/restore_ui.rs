@@ -261,6 +261,8 @@ impl Workspace {
         let mut any = false;
         let mut front_tab: Option<Made> = None;
         let mut first: Option<Made> = None;
+        // Read before any tab is added, which keeps the places afresh.
+        let places = crate::places::load(cx);
         for (ix, tab) in saved.tabs.iter().enumerate() {
             let made = match tab {
                 // A session from an earlier version may name a scratch file:
@@ -364,6 +366,12 @@ impl Workspace {
                     Some(Made::Query(query))
                 }
             };
+            // The cursor and the scroll where they stood, now the text is in.
+            if let (Some(Made::Query(query)), SavedTab::File(path) | SavedTab::Draft(path)) = (&made, tab)
+                && let Some(place) = places.get(path)
+            {
+                place.put_back(query, cx);
+            }
             any |= made.is_some();
             if first.is_none() {
                 first = made.clone();
@@ -532,9 +540,36 @@ impl Workspace {
         Ok(())
     }
 
+    /// Keeps where the cursor and scroll stand in every open tab whose text
+    /// comes back, and what is kept of the remembered ones.
+    fn keep_places(&self, cx: &App) {
+        let mut before = crate::places::load(cx);
+        let mut places = std::collections::HashMap::new();
+        for q in self.conns.tabs().iter().flat_map(|c| c.all()) {
+            if q.read(cx).table_target().is_some() {
+                continue;
+            }
+            let key = self.held_draft(q, cx).or_else(|| scripts::tab_file(q, cx)).or_else(|| self.leave_drafts.get(&q.entity_id()).cloned());
+            let Some(key) = key else { continue };
+            let place = crate::places::Place::of(q, before.get(&key), cx);
+            places.insert(key, place);
+        }
+        for tab in self.remembered.iter().flat_map(|r| r.saved.tabs.iter()) {
+            if let SavedTab::File(path) | SavedTab::Draft(path) = tab
+                && !places.contains_key(path)
+                && let Some(place) = before.remove(path)
+            {
+                places.insert(path.clone(), place);
+            }
+        }
+        crate::places::save(&places, cx);
+    }
+
     /// Remembers `id`'s tabs as they are now, before its tab closes (14l).
     /// [`Self::keep_typed`] has run: untitled text is in its drafts.
     pub(super) fn remember_tabs(&mut self, id: Uuid, cx: &App) {
+        // While its tabs are still there to be asked.
+        self.keep_places(cx);
         // Its panels as they stand, before anything of it goes.
         let panels = self.panels_to_keep(id, cx);
         // An open connection is remembered too only after a merge brought it
@@ -789,6 +824,7 @@ impl Workspace {
             .chain(self.remembered.iter().map(|r| r.saved.id).filter(|id| self.conns.get(*id).is_none()))
             .filter_map(|id| Some((id, self.panels_to_keep(id, cx)?)))
             .collect();
+        self.keep_places(cx);
         let file = restore::SessionFile {
             session: SavedSession { connections, front: self.conns.active_id() },
             fronts,

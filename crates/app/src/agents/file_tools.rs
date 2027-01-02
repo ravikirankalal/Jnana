@@ -677,7 +677,10 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let (step, ix) = begin_step(client, &file, &format!("Saved {name}"), &reason, IN_FILE, AgentState::Idle, cx)?;
     let outcome = cx.update(|cx| file.update(cx, |f, cx| f.save_now(cx)));
+    // A file that is never written: "saved" would be untrue with no edits too.
+    let never = cx.update(|cx| file.read(cx).not_utf8());
     let (saved, error) = match outcome {
+        SaveOutcome::NothingToSave if never => (false, Some(format!("{name} isn't UTF-8 text, so Jnana never writes it: nothing was written. The user can save a UTF-8 copy with Save as…."))),
         SaveOutcome::Saved | SaveOutcome::NothingToSave => (true, None),
         SaveOutcome::NeedsLocation => (false, Some(jnana_ui::system_keys("the tab has no file yet; the user saves it with ⌘S", "the tab has no file yet; the user saves it with Ctrl+S").to_string())),
         SaveOutcome::Failed(e) => (false, Some(e)),

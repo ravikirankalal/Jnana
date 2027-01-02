@@ -14,6 +14,7 @@ use jnana_query::QueryTab;
 use uuid::Uuid;
 
 use super::Workspace;
+use crate::places::Place;
 use crate::scripts;
 
 /// The most closed tabs kept per window.
@@ -76,7 +77,11 @@ impl Workspace {
             }
             Closed::Text { text, name: t.custom_title().map(|n| n.to_string()), number: Some(t.number()) }
         };
+        let place = (!matches!(closed, Closed::Table { .. })).then(|| Place::of(tab, None, cx));
         self.push_closed(connection, tab.entity_id(), closed);
+        if let Some(kept) = self.closed_at.last_mut() {
+            kept.1 = place;
+        }
     }
 
     /// Notes schema tab `tab` as closed, before it goes.
@@ -100,7 +105,7 @@ impl Workspace {
     fn push_closed(&mut self, connection: Uuid, id: gpui_kit::EntityId, closed: Closed) {
         let at = self.bar_tabs(connection).iter().position(|t| t.entity_id() == id).unwrap_or(usize::MAX);
         self.closed_tabs.push((connection, closed));
-        self.closed_at.push(at);
+        self.closed_at.push((at, None));
         if self.closed_tabs.len() > KEPT {
             self.closed_tabs.remove(0);
             self.closed_at.remove(0);
@@ -140,12 +145,18 @@ impl Workspace {
             return;
         }
         let (connection, closed) = self.closed_tabs.remove(ix);
-        let at = if ix < self.closed_at.len() { self.closed_at.remove(ix) } else { usize::MAX };
+        let (at, place) = if ix < self.closed_at.len() { self.closed_at.remove(ix) } else { (usize::MAX, None) };
         let before: Vec<gpui_kit::EntityId> = self.bar_tabs(connection).iter().map(|t| t.entity_id()).collect();
         self.reopen_now(connection, closed, window, cx);
         // The tab it opened (a table already open is only brought forward).
         let new: Vec<gpui_kit::EntityId> = self.bar_tabs(connection).iter().map(|t| t.entity_id()).filter(|id| !before.contains(id)).collect();
         if let [id] = new.as_slice() {
+            // Its cursor and scroll where they stood.
+            if let Some(place) = place
+                && let Some(tab) = self.all_query_tabs().into_iter().find(|q| q.entity_id() == *id)
+            {
+                place.put_back(&tab, cx);
+            }
             self.place_in_bar_at(connection, *id, at);
             cx.notify();
         }

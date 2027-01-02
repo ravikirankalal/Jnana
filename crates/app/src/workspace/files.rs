@@ -254,7 +254,8 @@ impl Workspace {
                     self.ask_replace(tab, version, window, cx);
                     return;
                 }
-                self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), e.to_string()), window, cx);
+                let error = named_error(&tab, &e.to_string(), cx);
+                self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), error), window, cx);
                 return;
             }
             if tab.read(cx).needs_name() {
@@ -701,6 +702,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A save's "changed on disk: not saved" says so only while it is true:
+    /// Replace, Keep mine and Reload settle it.
+    pub(super) fn settle_save_status(&mut self, cx: &mut Context<Self>) {
+        let tabs = self.all_query_tabs();
+        let Some(status) = self.save_status.as_mut().filter(|s| !s.changed.is_empty()) else { return };
+        let before = status.changed.len();
+        status.changed.retain(|name| tabs.iter().any(|t| t.read(cx).changed_on_disk() && t.read(cx).file_path().is_some_and(|p| file_name(p) == *name)));
+        status.failed -= (before - status.changed.len()).min(status.failed);
+        if status.failed == 0 {
+            self.save_status = None;
+        }
+        cx.notify();
+    }
+
     /// A short note of the shell's in the status bar, where a save's
     /// outcome shows, for a few seconds.
     pub fn show_note(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -768,7 +783,7 @@ fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
                 status.failed += 1;
                 status.failed_tab.get_or_insert(tab.entity_id());
                 if status.error.is_empty() {
-                    status.error = e.to_string();
+                    status.error = named_error(tab, &e.to_string(), cx);
                 }
             }
         }
@@ -783,6 +798,14 @@ fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
 
 fn connection_name(connection: Uuid, cx: &gpui_kit::App) -> String {
     ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default()
+}
+
+/// Why `tab`'s file wasn't saved, with its name.
+fn named_error(tab: &Entity<QueryTab>, error: &str, cx: &App) -> String {
+    match tab.read(cx).file_path() {
+        Some(path) => format!("{}: {error}", file_name(path)),
+        None => error.to_string(),
+    }
 }
 
 fn file_name(path: &Path) -> String {

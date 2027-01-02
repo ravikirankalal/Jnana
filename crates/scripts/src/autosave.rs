@@ -99,12 +99,19 @@ fn removed() -> MutexGuard<'static, Vec<PathBuf>> {
 /// Runs `remove`, which takes `path` (a file or a folder) away, between
 /// writes: one that has started lands first, one asked for before never
 /// happens, so nothing comes back.
-pub fn removing<T>(path: &Path, remove: impl FnOnce() -> T) -> T {
+pub fn removing<T, E>(path: &Path, remove: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     let gone = fsio::canonical(path);
-    let under: Vec<_> = locks().iter().filter(|(file, _)| file.starts_with(&gone)).map(|(_, lock)| lock.clone()).collect();
-    let _held: Vec<_> = under.iter().map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner)).collect();
-    removed().push(gone);
-    remove()
+    let mut under: Vec<_> = locks().iter().filter(|(file, _)| file.starts_with(&gone)).map(|(file, lock)| (file.clone(), lock.clone())).collect();
+    // Always in path order: two removals, one inside the other, can't wait on
+    // each other.
+    under.sort_by(|a, b| a.0.cmp(&b.0));
+    let _held: Vec<_> = under.iter().map(|(_, lock)| lock.lock().unwrap_or_else(PoisonError::into_inner)).collect();
+    let done = remove();
+    // Only what really went counts as gone; else the waiting writes happen.
+    if done.is_ok() {
+        removed().push(gone);
+    }
+    done
 }
 
 impl Autosaver {
@@ -259,11 +266,12 @@ impl Autosaver {
     fn finish_write(&mut self, path: PathBuf, text: String, before: Option<u64>, mine: u64, wrote: Wrote, cx: &mut Context<Self>) {
         self.writing = false;
         self.write = None;
-        self.in_flight = None;
+        // Discarded meanwhile (Reload): the text is not to be tried again.
+        let discarded = self.in_flight.take().is_none();
         // Newer text was written around this one: what it came to no longer
         // says what the file holds.
         let overtaken = self.generation.load(Ordering::SeqCst) != mine;
-        if !overtaken && !matches!(wrote, Wrote::Done) {
+        if !overtaken && !discarded && !matches!(wrote, Wrote::Done) {
             // `text` is not in the file.
             watch::set_known(&path, before);
         }
@@ -274,7 +282,7 @@ impl Autosaver {
                 self.debounce = None;
                 cx.emit(AutosaveEvent::Changed(String::from_utf8_lossy(&found).into_owned()));
             }
-            Wrote::Failed(e) if !overtaken => {
+            Wrote::Failed(e) if !overtaken && !discarded => {
                 let reason = describe_error(&e);
                 log::warn!("scripts: couldn't save {}: {e}", path.display());
                 // Keep the text for Retry unless newer text replaced it.
@@ -387,6 +395,21 @@ pub const NOT_UTF8: &str = "it isn\u{2019}t UTF-8 text";
 /// Whether the file at `path` is there and can't be read exactly.
 pub fn not_utf8(path: &Path) -> bool {
     std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
+}
+
+/// The byte order mark some tools start a file with: never part of its text,
+/// and written back where it stood.
+pub const BOM: char = '\u{feff}';
+
+/// `text` as read from a file, without its byte order mark.
+pub fn without_bom(text: &str) -> &str {
+    text.strip_prefix(BOM).unwrap_or(text)
+}
+
+/// Whether the file at `path` starts with a byte order mark.
+pub fn has_bom(path: &Path) -> bool {
+    let mut head = [0; 3];
+    std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == [0xEF, 0xBB, 0xBF]
 }
 
 /// Reads a script and records its text as Jnana's own, so the watcher only
@@ -518,6 +541,19 @@ mod tests {
         saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
         cx.run_until_parked();
         assert!(matches!(saver.read_with(cx, |s, _| s.state().clone()), SaveState::Failed(_)));
+    }
+
+    /// A write that fails after its text was discarded (Reload) leaves
+    /// nothing to try again or to write on closing.
+    #[gpui_kit::test]
+    fn a_discarded_write_that_fails_is_not_kept(cx: &mut TestAppContext) {
+        let blocked = dir().join("not-a-folder");
+        std::fs::write(&blocked, "").unwrap();
+        let saver = cx.new(|_| Autosaver::new(blocked.join("daily.sql")));
+        saver.update(cx, |s, cx| s.save_now("v1".into(), cx));
+        saver.update(cx, |s, cx| s.discard(cx));
+        cx.run_until_parked();
+        assert_eq!(saver.read_with(cx, |s, _| s.state().clone()), SaveState::Saved);
     }
 
     #[gpui_kit::test]

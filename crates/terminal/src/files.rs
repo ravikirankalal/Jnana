@@ -22,7 +22,9 @@ pub fn resolve(path: &Path, base: Option<&Path>, cwd: &Path) -> PathBuf {
 
 /// A script file's text, for `\i`, `source`, `@`.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
-    std::fs::read_to_string(path)
+    let text = std::fs::read_to_string(path)?;
+    // A byte order mark is no part of the first statement.
+    Ok(text.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(text))
 }
 
 /// Writes `text` to `path`, replacing it (`\w`, `SAVE`).

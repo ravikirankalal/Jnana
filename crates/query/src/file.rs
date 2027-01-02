@@ -70,6 +70,8 @@ pub(crate) struct ScriptFile {
     pub(crate) not_utf8: Option<String>,
     /// The tab's text came from a read that lost letters.
     pub(crate) unread: bool,
+    /// The file starts with a byte order mark, kept out of the text.
+    pub(crate) bom: bool,
     /// `path` with links followed: how two tabs know they have one file.
     pub(crate) real: PathBuf,
     /// Jnana named the file itself (`Query 3.sql`, on a first edit or ⌘S in
@@ -128,6 +130,13 @@ impl ScriptFile {
     /// newest text it handed to it.
     pub(crate) fn last_wrote(&self, text: &str) -> bool {
         self.holds(text) || self.sent.back() == Some(&text_hash(text))
+    }
+
+    /// The file's whole text with `body` in it: the byte order mark it had,
+    /// the header line, the body.
+    pub(crate) fn text_of(&self, body: &str) -> String {
+        let text = file_text(self.header.as_ref(), body);
+        if self.bom { format!("{}{text}", jnana_scripts::BOM) } else { text }
     }
 
     /// Whether `text` is one this tab wrote recently.

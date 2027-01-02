@@ -156,6 +156,7 @@ impl QueryEntry {
 
 /// The statements of a script's `text`.
 pub fn queries_in(text: &str, engine: jnana_db::Engine) -> Vec<QueryEntry> {
+    let text = crate::autosave::without_bom(text);
     jnana_db::sql::split_with_ranges(text, engine)
         .into_iter()
         .enumerate()

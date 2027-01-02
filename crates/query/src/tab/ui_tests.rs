@@ -671,6 +671,52 @@ fn a_file_that_isnt_utf8_keeps_its_bytes(cx: &mut TestAppContext) {
     assert!(tab.read_with(cx, |t, cx| !t.not_utf8() && !t.is_unsaved(cx)));
 }
 
+/// A byte order mark is no part of the text, and a save writes it back.
+#[gpui_kit::test]
+fn a_byte_order_mark_stays_in_the_file_and_out_of_the_text(cx: &mut TestAppContext) {
+    let path = temp_dir("bom").join("windows.sql");
+    std::fs::write(&path, "\u{feff}select 1;\n").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "select 1;\n");
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- x\n");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, format!("\u{feff}{}", tab.read_with(cx, |t, cx| t.sql(cx))));
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+}
+
+/// Reload takes the file's text, and Undo gives the user's back.
+#[gpui_kit::test]
+fn undo_brings_the_text_back_after_reload(cx: &mut TestAppContext) {
+    let path = temp_dir("undo-reload").join("mine.sql");
+    std::fs::write(&path, "select 1;\n").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- mine\n");
+    cx.run_until_parked();
+    let mine = tab.read_with(cx, |t, cx| t.sql(cx));
+    std::fs::write(&path, "select 2;\n").unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("select 2;\n".into()), cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("disk-reload", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "select 2;\n");
+    focus_editor(&tab, cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), mine);
+}
+
 /// Another program makes a badly read file UTF-8 under typed text: the tab
 /// still holds the badly read letters, so they stay unsendable until Reload
 /// or Keep mine.
