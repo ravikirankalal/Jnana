@@ -9,7 +9,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::common::*;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Task, TestAppContext};
+use jnana::agent_steps::AgentSteps;
 use jnana::workspace::{ShellCommand, SidebarView};
 use jnana_connections::{ConnectionRegistry, ProfileStore};
 use jnana_db::{ConnectionProfile, Engine, Gated, Outcome, StatementKind, StatementResult};
@@ -569,6 +571,29 @@ fn a_write_with_no_terminal_waits_on_its_card_in_the_one_opened(cx: &mut TestApp
     let out = wait_for(&ui, cx, run);
     assert_eq!(out["status"], "declined", "{out}");
     assert!(out["opened_terminal"].is_object(), "{out}");
+}
+
+/// A ROLLBACK the user denied on its card never reads, in Activity, as one
+/// that happened: not in its words, its glyph's name or its outcome.
+#[gpui_kit::test]
+fn a_denied_rollback_never_reads_as_rolled_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    // With a write, so the card comes without a transaction of the user's.
+    let run = call(&ui, cx, "run", json!({ "sql": "rollback;\ndelete from t where id = 1;", "reason": "Undo", "preview_ms": 0 }));
+    let tab = stand_in_terminal(&ui, cx);
+    pump(&ui, cx, |cx| tab.read_with(cx, |t, _| t.awaits_approval()));
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.answer_approval(false, cx)));
+    let out = wait_for(&ui, cx, run);
+    assert_eq!(out["status"], "declined", "{out}");
+    let id = profile().id;
+    let ix = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().position(|e| e.outcome.as_deref() == Some("declined"))).expect("its entry");
+    command(&ui, cx, ShellCommand::ShowAgentActivity);
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find(format!("agent-entry-{ix}-kind")).label(), Some("Roll back"));
+        assert_eq!(w.find(format!("agent-entry-{ix}-outcome")).label(), Some("Not run"));
+        assert_eq!(w.find(format!("agent-entry-{ix}")).label(), Some("Roll back"));
+    });
 }
 
 #[gpui_kit::test]

@@ -2,7 +2,8 @@
 //! "agent-kinds"). The kind says what was touched (a statement, a file, a
 //! connection, a transaction, the catalog, access), never how it ended: the
 //! outcome stays with the StateMark on the row's second line, and who did it
-//! with the AgentMark / YouMark beside the clock.
+//! with the AgentMark / YouMark beside the clock. Its spoken name is in the
+//! past ("Rolled back") only for what happened.
 //!
 //! One glyph per kind, mostly in the muted icon ink (restraint: the shape is
 //! the information), in the row's fixed 1 rem column. Colour says only what
@@ -195,6 +196,35 @@ impl EntryKind {
             Self::Left => "Left",
         }
     }
+
+    /// The words where it didn't happen, or hasn't yet: what it is about,
+    /// never [`Self::label`]'s "Rolled back" or "Committed".
+    pub fn asked(self) -> &'static str {
+        match self {
+            Self::Run => "A statement",
+            Self::Explain => "A statement's plan",
+            Self::OpenFile => "Open a file",
+            Self::CreateFile => "Create a file",
+            Self::EditFile => "Edit a file",
+            Self::SaveFile => "Save a file",
+            Self::MoveFile => "Move a file",
+            Self::DeleteFile => "Delete a file",
+            Self::RunFile => "Run a file",
+            Self::ReleaseFile => "Give a file back",
+            Self::Connect => "Connect",
+            Self::Reconnect => "Reconnect",
+            Self::Disconnect => "Release a connection",
+            Self::Terminal => "Open or name a terminal",
+            Self::Commit => "Commit",
+            Self::RollBack => "Roll back",
+            Self::WaitForCommit => "Wait for your decision",
+            Self::Catalog => "Catalog look-up",
+            Self::Read => "Terminal read",
+            // These are the user's answer, the question and the leaving
+            // themselves: each happened.
+            Self::Access | Self::Deny | Self::Ask | Self::Left => self.label(),
+        }
+    }
 }
 
 /// An entry's kind glyph, in the row's 1 rem column.
@@ -204,13 +234,14 @@ pub struct KindMark {
     kind: EntryKind,
     write: bool,
     not_run: bool,
+    not_done: bool,
     deletes: bool,
 }
 
 impl KindMark {
     /// `id` is unique per mark (its row's id with a suffix).
     pub fn new(id: impl Into<SharedString>, kind: EntryKind) -> Self {
-        Self { id: id.into(), kind, write: false, not_run: false, deletes: false }
+        Self { id: id.into(), kind, write: false, not_run: false, not_done: false, deletes: false }
     }
 
     /// A run whose statement deletes rows (DELETE, TRUNCATE, DROP): the
@@ -222,9 +253,16 @@ impl KindMark {
 
     /// It never happened (denied, refused, not run): the glyph stays, in
     /// muted ink whatever its kind, so a delete that was denied never looks
-    /// like one that took something away.
+    /// like one that took something away. Its name is [`EntryKind::asked`].
     pub fn not_run(mut self, not_run: bool) -> Self {
         self.not_run = not_run;
+        self
+    }
+
+    /// It didn't do what its kind says (failed, still waiting or running, a
+    /// COMMIT that rolled back): named [`EntryKind::asked`], its ink kept.
+    pub fn not_done(mut self, not_done: bool) -> Self {
+        self.not_done = not_done;
         self
     }
 
@@ -269,10 +307,11 @@ impl KindMark {
 impl RenderOnce for KindMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let ink = self.ink(cx);
+        let words = if self.not_run || self.not_done { self.kind.asked() } else { self.kind.label() };
         h_flex()
             .id(self.id)
             .role(Role::Image)
-            .aria_label(if self.deletes { format!("{} (deletes)", self.kind.label()) } else if self.write { format!("{} (write)", self.kind.label()) } else { self.kind.label().to_string() })
+            .aria_label(if self.deletes { format!("{words} (deletes)") } else if self.write { format!("{words} (write)") } else { words.to_string() })
             .test_support()
             .flex_none()
             .w(rems(1.0))
@@ -471,6 +510,24 @@ mod tests {
             assert_eq!(KindMark::new("k", EntryKind::SaveFile).ink(cx), green);
             assert_eq!(KindMark::new("k", EntryKind::SaveFile).write(true).ink(cx), green, "green, not the write ochre");
             assert_ne!(KindMark::new("k", EntryKind::EditFile).write(true).ink(cx), green);
+        });
+    }
+
+    /// A ROLLBACK or COMMIT that was denied, or hasn't happened, is never
+    /// named as one that did.
+    #[gpui_kit::test]
+    fn a_mark_of_what_didnt_happen_names_what_was_asked(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            v_flex()
+                .child(KindMark::new("denied", EntryKind::RollBack).not_run(true))
+                .child(KindMark::new("failed", EntryKind::Commit).not_done(true))
+                .child(KindMark::new("ran", EntryKind::RollBack))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("denied").label(), Some("Roll back"));
+            assert_eq!(window.find("failed").label(), Some("Commit"));
+            assert_eq!(window.find("ran").label(), Some("Rolled back"));
         });
     }
 

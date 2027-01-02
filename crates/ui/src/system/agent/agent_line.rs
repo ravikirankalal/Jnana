@@ -241,7 +241,14 @@ impl RenderOnce for AgentLine {
             .min_w_0()
             .items_center()
             .gap_1()
-            .child(KindMark::new(format!("{id}-kind"), self.kind).write(self.write).deletes(self.deletes).not_run(matches!(self.state, Some((MarkKind::NotRun | MarkKind::Refused, _)))))
+            .child({
+                let mark = self.state.as_ref().map(|(mark, _)| *mark);
+                let not_run = matches!(mark, Some(MarkKind::NotRun | MarkKind::Refused));
+                // A COMMIT of a failed transaction rolls it back: it ran, and
+                // committed nothing.
+                let not_done = matches!(mark, Some(MarkKind::Failed | MarkKind::Waiting | MarkKind::Running)) || (self.kind == EntryKind::Commit && mark == Some(MarkKind::RolledBack));
+                KindMark::new(format!("{id}-kind"), self.kind).write(self.write).deletes(self.deletes).not_run(not_run).not_done(not_done)
+            })
             .child(
                 div()
                     .id(format!("{id}-what"))
