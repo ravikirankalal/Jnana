@@ -107,6 +107,34 @@ fn a_quit_from_outside_is_held_for_an_edit_not_applied(cx: &mut TestAppContext) 
     assert!(quitting(cx), "answered, Jnana quits by itself");
 }
 
+/// A quit from outside while the app is in the middle of something.
+fn from_outside_while_busy(ui: &Ui, cx: &mut TestAppContext) -> (bool, bool) {
+    let window = ui.window;
+    let held = cx.update(|cx| {
+        let mut app = cx.to_async();
+        (jnana::quit_events::outside_quit(&mut app, window), jnana::quit_events::outside_quit(&mut app, window))
+    });
+    cx.run_until_parked();
+    held
+}
+
+#[gpui_kit::test]
+fn a_quit_while_the_app_is_busy_is_asked_about_when_it_is_free(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    unapplied_edit(&ui, cx);
+    // Held, and a second one goes through.
+    assert_eq!(from_outside_while_busy(&ui, cx), (true, false));
+    assert!(warned(&ui, cx) && !quitting(cx), "the question, once the app was free");
+}
+
+#[gpui_kit::test]
+fn a_quit_while_the_app_is_busy_quits_when_nothing_is_at_stake(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    assert!(from_outside_while_busy(&ui, cx).0);
+    assert!(quitting(cx) && !warned(&ui, cx));
+}
+
 #[gpui_kit::test]
 fn with_nothing_at_stake_it_quits_without_asking(cx: &mut TestAppContext) {
     let ui = boot(cx);

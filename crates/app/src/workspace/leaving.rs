@@ -77,10 +77,16 @@ pub(crate) fn ours() -> bool {
     OURS.load(Ordering::SeqCst)
 }
 
+/// A quit from outside was held while an update installed.
+struct HeldForInstall;
+
+impl Global for HeldForInstall {}
+
 /// A quit that comes from outside (log out, restart, shut down, the Dock,
 /// another program). `true`: it is held, and the question ⌘Q shows is up.
 /// `false`, it goes on: nothing is at stake, there is no window to ask in, or
-/// the question is up already (asked twice, Jnana goes).
+/// it was held already for the question or the install still there (asked
+/// twice, Jnana goes).
 pub(crate) fn hold_outside_quit(cx: &mut App) -> bool {
     let Some((window, workspace)) = cx.try_global::<MainWindow>().map(|m| (m.window, m.workspace.clone())) else { return false };
     if cx.try_global::<Asking>().is_some_and(|a| a.0.upgrade().is_some()) {
@@ -93,6 +99,16 @@ pub(crate) fn hold_outside_quit(cx: &mut App) -> bool {
             let unsaved = this.save_for_leaving(cx);
             if unsaved.is_empty() && !this.would_ask(cx) {
                 return false;
+            }
+            // An install that hangs must not need Force Quit.
+            if !Self::installing(cx) {
+                if cx.has_global::<HeldForInstall>() {
+                    cx.remove_global::<HeldForInstall>();
+                }
+            } else if cx.has_global::<HeldForInstall>() {
+                return false;
+            } else {
+                cx.set_global(HeldForInstall);
             }
             this.request_quit(window, cx);
             window.activate_window();

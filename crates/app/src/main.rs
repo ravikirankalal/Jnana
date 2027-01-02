@@ -42,7 +42,6 @@ fn main() {
     application.run(move |cx: &mut App| {
             gpui_kit::init(cx);
             jnana::init(cx);
-            jnana::quit_events::attach(cx);
             // Before the window: the first launch's question needs it.
             jnana::reporting::start(cx);
 
@@ -69,6 +68,7 @@ fn main() {
                     return;
                 }
             };
+            jnana::quit_events::attach(_window.into(), cx);
             // Agents over MCP: listens while Preferences › Agents allows it.
             #[cfg(unix)]
             jnana::agents::start(_window, _startup.clone(), cx);
