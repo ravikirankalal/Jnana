@@ -1,4 +1,4 @@
-The "Follow tabs" line described below was removed in 0.1.0-alpha.38.
+The "Follow tabs" line described below was removed in 0.1.0-alpha.39.
 
 # Phase 38: Table details
 

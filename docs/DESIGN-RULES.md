@@ -1,6 +1,6 @@
 # Jnana: design rules
 
-What every new or changed screen is held against. The rules come from the decisions made while building Jnana up to alpha.38. `docs/DESIGN.md` has the details (colours, sizes, each screen) and wins on those; this page says what they are for.
+What every new or changed screen is held against. The rules come from the decisions made while building Jnana up to alpha.39. `docs/DESIGN.md` has the details (colours, sizes, each screen) and wins on those; this page says what they are for.
 
 ## The rules
 
