@@ -972,6 +972,29 @@ fn a_step_along_the_trail_is_told_and_stops_the_next_call(cx: &mut TestAppContex
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
+/// The user takes back the agent's only change: the transaction that held it
+/// is closed, and the agent's next edit asks as usual, waiting on nobody.
+#[gpui_kit::test]
+fn after_the_user_undoes_the_agents_only_change_its_next_edit_goes_on(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "delete": [{ "key": { "id": "2" } }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+    ui.click(cx, "undo-row-1");
+    pump(&ui, cx, |_| db.calls().iter().any(|c| c.starts_with("roll back")));
+    assert!(!controls.read_with(cx, |c, _| c.agent_users_hand()), "nothing open is nobody's");
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+}
+
 /// A changed row the query no longer returns is told by its key, can't be
 /// named by it until shown, and is still the agent's to undo by id.
 #[gpui_kit::test]

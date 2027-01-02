@@ -590,6 +590,12 @@ impl Journal {
         }
     }
 
+    /// The transaction is closed, however it ended: nothing of it is the
+    /// user's any more, so it holds nobody.
+    pub fn transaction_closed(&mut self) {
+        self.users_hand = false;
+    }
+
     /// The user acted on this transaction by undoing something.
     pub fn note_users_hand(&mut self) {
         self.users_hand = true;

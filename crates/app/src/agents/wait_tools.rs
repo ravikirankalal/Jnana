@@ -330,7 +330,7 @@ fn lost_json(where_: &str, handle: Option<String>, why: &str, e: &Ended, at: &st
         "at": at,
         "message": match undone_words(e.writes, e.rows_changed) {
             Some(undone) => format!("{lead}: {undone}. Nothing in it is saved; run the writes again if they are still wanted."),
-            None => format!("{lead}. It held no writes."),
+            None => format!("{lead}. No write was counted in it."),
         },
     })
 }
@@ -563,11 +563,17 @@ fn holds_nothing(key: SessionKey, cx: &App) -> Option<&'static str> {
     if t.aborted() {
         Some("it is aborted by an error, so nothing in it can be saved any more")
     } else if t.writes.is_empty() && !t.uncounted() {
-        Some("it holds no changes (0 writes)")
+        let mysql = registry.profile(key.connection).is_some_and(|p| p.engine == jnana_db::Engine::MySql);
+        Some(if mysql { WRITES_UNKNOWN } else { "it holds no changes (0 writes)" })
     } else {
         None
     }
 }
+
+/// What "0 writes" means on MySQL and MariaDB, whose server never says
+/// whether a transaction wrote: such a one is the agent's to end all the
+/// same, and is never said to have lost nothing.
+pub(super) const WRITES_UNKNOWN: &str = "no write was counted in it, but on MySQL and MariaDB a write a function makes inside a SELECT isn't counted, so whether anything was written isn't known";
 
 /// A transaction that holds nothing (explore-pg trace: the agent waited
 /// for the user's Commit on an aborted, 0-write transaction): never a wait
@@ -575,12 +581,15 @@ fn holds_nothing(key: SessionKey, cx: &App) -> Option<&'static str> {
 /// card, on a step of its own; otherwise the answer says the agent may.
 /// The answer, and the step's outcome.
 async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: bool, client: ClientId, cx: &mut AsyncApp) -> (Value, &'static str) {
+    // Whether ending it is known to lose nothing.
+    let known = why != WRITES_UNKNOWN;
     if !rollback {
         let mut v = still_open(Some(0), 0);
         v["holds_nothing"] = json!(true);
         v["why"] = json!(why);
         v["waits_for_user"] = json!(false);
-        v["message"] = json!(format!("Not waiting for the user: {why}. Nothing is lost by ending it; ROLLBACK it yourself."));
+        let lost = if known { "Nothing is lost by ending it; " } else { "" };
+        v["message"] = json!(format!("Not waiting for the user: {why}. {lost}ROLLBACK it yourself."));
         v["hint"] = json!("Call wait_transaction again with rollback: true and Jnana rolls it back now (no card; Activity shows it), or send ROLLBACK in that session.");
         v["next_args"] = json!({ "rollback": true });
         return (v, "holds nothing to save");
@@ -603,7 +612,8 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
     let done = out["status"] != "still_open";
     if done {
         out["ended_by"] = json!("agent");
-        out["message"] = json!(format!("Rolled back at your request, without a card: {why}, so nothing was lost."));
+        let lost = if known { ", so nothing was lost" } else { "" };
+        out["message"] = json!(format!("Rolled back at your request, without a card: {why}{lost}."));
     } else {
         out["message"] = json!("Jnana sent the ROLLBACK, but hasn't seen the transaction end within 5 s. Call wait_transaction again to learn how it ended.");
     }

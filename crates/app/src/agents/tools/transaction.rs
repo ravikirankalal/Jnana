@@ -115,7 +115,11 @@ pub(in crate::agents) fn transaction_of(key: Option<jnana_connections::SessionKe
     let txn = registry.txn(key?)?;
     let confirms = registry.profile(connection).is_some_and(|p| p.confirms_commits());
     let limit = registry.profile(connection).and_then(|p| p.auto_rollback);
-    let open = open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms);
+    let mut open = open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms);
+    // On MySQL a 0 counted is not a 0 written: never said to be safe.
+    if txn.writes.is_empty() && !txn.uncounted() && registry.profile(connection).is_some_and(|p| p.engine == jnana_db::Engine::MySql) {
+        open["message"] = json!(format!("A transaction is open: {}. It is yours to end (COMMIT or ROLLBACK); there's nothing for the user to commit.", crate::agents::wait_tools::WRITES_UNKNOWN));
+    }
     // A query tab's runs record who wrote: only agents' writes make it the
     // agent's own to end.
     let agents = key.is_some_and(|k| {

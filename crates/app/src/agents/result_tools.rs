@@ -168,7 +168,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     // end it.
     if let Some(mut txn) = file_txn {
         txn["message"] = json!(format!(
-            "The file's session still has a transaction open, with no writes{}: the export ran in your terminal's session, which sees the same rows. Nothing is lost by ending it: wait_transaction {{ file, rollback: true }}.",
+            "The file's session still has a transaction open, with no writes{}: the export ran in your terminal's session, which sees the same rows. To end it: wait_transaction {{ file, rollback: true }}.",
             if txn["aborted"] == json!(true) { " (aborted by an error)" } else { "" }
         ));
         out["file_transaction"] = txn;
