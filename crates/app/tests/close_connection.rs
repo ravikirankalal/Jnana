@@ -588,6 +588,70 @@ fn closing_the_connection_keeps_the_text_of_a_file_changed_on_disk(cx: &mut Test
     assert!(back.read_with(cx, |t, _| t.asks_about_disk()), "Reload or Keep mine");
 }
 
+/// [`a_script_changed_on_disk`], with nobody told: the other program wrote
+/// while the edit still waited to be saved.
+fn a_script_changed_unseen(ui: &Ui, cx: &mut TestAppContext, name: &str) -> (std::path::PathBuf, String) {
+    let id = profile().id;
+    let dir = config_dir().join(format!("unseen-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    ui.type_text(cx, " -- mine");
+    std::fs::write(&path, "SELECT 2;").unwrap();
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    (path, text)
+}
+
+/// The tab of `path`, asking, with `text`; the file left as the other
+/// program wrote it.
+fn came_back_asking(ui: &Ui, cx: &mut TestAppContext, path: &std::path::Path, text: &str) {
+    let back = ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, _| t.file_path() == Some(path))).expect("the file's tab");
+    assert_eq!(back.read_with(cx, |t, cx| t.sql(cx)), text);
+    assert!(back.read_with(cx, |t, _| t.asks_about_disk()), "Reload or Keep mine");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "SELECT 2;", "not written over");
+}
+
+/// Quit, Close connection and Close tab find a change nobody reported, and
+/// keep the text as they keep a known changed file's.
+#[gpui_kit::test]
+fn a_change_nobody_reported_keeps_the_text_through_quit(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let (path, text) = a_script_changed_unseen(&ui, cx, "quit.sql");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(!there(&ui, cx, "quit-warning"), "nothing is lost");
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+
+    let again = boot_bare(next, false);
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    came_back_asking(&again, next, &path, &text);
+}
+
+#[gpui_kit::test]
+fn a_change_nobody_reported_keeps_the_text_through_closing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+
+    let (path, text) = a_script_changed_unseen(&ui, cx, "tab.sql");
+    ui.press(cx, "secondary-w");
+    assert!(says(&ui, cx, CHANGED), "close asks");
+    ui.click(cx, "close-unsaved-primary");
+    ui.press(cx, "secondary-shift-t");
+    came_back_asking(&ui, cx, &path, &text);
+
+    let (path, text) = a_script_changed_unseen(&ui, cx, "connection.sql");
+    ask(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "closed without asking");
+    open(&ui, cx, id);
+    came_back_asking(&ui, cx, &path, &text);
+}
+
 /// Delete connection says when text typed there goes with it, and only then.
 #[gpui_kit::test]
 fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {

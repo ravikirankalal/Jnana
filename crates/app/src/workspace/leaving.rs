@@ -229,6 +229,11 @@ impl Workspace {
     /// terminals) and says what couldn't be written.
     pub(super) fn save_for_leaving(&mut self, cx: &mut Context<Self>) -> Vec<Ends> {
         let mut failed: Vec<Ends> = Vec::new();
+        // A change nobody reported is found now, so its text is drafted as
+        // any changed file's is.
+        for tab in self.every_query_tab() {
+            tab.update(cx, |t, cx| t.check_disk_now(cx));
+        }
         let mut drafts = self.keep_drafts_for_leaving(cx);
         // A draft comes back only if the session file names it.
         let named = self.persist_session(cx);

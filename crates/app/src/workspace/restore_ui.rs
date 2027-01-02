@@ -483,6 +483,7 @@ impl Workspace {
         // go of them.
         let mut replaced = Vec::new();
         for q in tabs {
+            q.update(cx, |t, cx| t.check_disk_now(cx));
             let tab = q.read(cx);
             if tab.table_target().is_some() {
                 continue;

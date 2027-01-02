@@ -732,6 +732,19 @@ impl QueryTab {
         Some(body_of(&file.header, text)).filter(|disk| disk != body)
     }
 
+    /// Reads the file now, before leaving it: where someone else wrote it
+    /// under unsaved edits and nothing has said so, the tab asks from here
+    /// on, as if the watcher had.
+    pub fn check_disk_now(&mut self, cx: &mut Context<Self>) {
+        if self.changed_on_disk() || !self.is_unsaved(cx) {
+            return;
+        }
+        let body = self.sql(cx);
+        if let Some(disk) = self.foreign_version(&body) {
+            self.ask_about(disk, cx);
+        }
+    }
+
     /// The bar asks about `disk`; nothing more is written until answered.
     fn ask_about(&mut self, disk: String, cx: &mut Context<Self>) {
         let Some(file) = self.file.as_mut() else { return };
