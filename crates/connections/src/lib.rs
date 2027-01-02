@@ -25,6 +25,7 @@ pub mod password_prompt;
 pub mod places;
 pub mod pool_ui;
 pub mod sessions;
+mod sign_in_queue;
 mod ssh_asks;
 mod start_view;
 mod status;
@@ -49,6 +50,7 @@ pub use profiles::{OpenStateHook, PassOutcome, ProfileEvent, ProfileStore, group
 pub use schema_menu::SchemaMenu;
 pub use projection::{SessionKey, SessionNotice, TxnEnding};
 pub use sessions::session_id_label;
+pub use sign_in_queue::{SignInOwner, SignInQueue};
 pub use status::StatusIndicator;
 
 /// Installs the four models (loading the saved profiles) and binds the dialog's keys.

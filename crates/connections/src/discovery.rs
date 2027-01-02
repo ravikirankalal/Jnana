@@ -31,7 +31,7 @@ mod sign_in;
 mod state;
 mod take_in;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -44,6 +44,7 @@ use uuid::Uuid;
 
 use crate::copy_log::CopyLog;
 use crate::profiles::{ProfileEvent, ProfileStore, SaveOrder};
+use crate::sign_in_queue::SignInQueue;
 use state::load_state;
 
 pub use jnana_db::found::SignIn;
@@ -205,10 +206,8 @@ pub struct Discovery {
     notes: Option<Task<()>>,
     /// The state file's writes, on this thread and off it, in their order.
     writes: Arc<SaveOrder>,
-    queue: VecDeque<Uuid>,
-    trying: HashMap<Uuid, Task<()>>,
-    /// Tests: sign-in tries wait in the queue.
-    hold: bool,
+    /// The sign-in tries, waiting and in flight.
+    tries: SignInQueue,
     /// The tries by itself already made, kept over restarts: the account,
     /// the connection tried and its mark then.
     tried: HashMap<String, (Uuid, String)>,
@@ -272,13 +271,11 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             dbeaver_workspace: state.dbeaver_workspace.clone(),
             dir,
             scan: None,
-            queue: VecDeque::new(),
-            trying: HashMap::new(),
+            tries: SignInQueue::default(),
             batch: None,
             brought_unsaved: false,
             notes: None,
             writes: Default::default(),
-            hold: false,
             tried: state.tried.clone(),
             claimed: HashSet::new(),
             asked: HashSet::new(),
@@ -321,6 +318,10 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
         cx.on_app_quit(|this, cx| {
             // No further script, and the one being copied is noted.
             this.copy_log.stop();
+            // A try that never started is not given up: the next run has it.
+            for p in this.tries.take_waiting() {
+                this.release_sign_in(&p);
+            }
             ProfileStore::global(cx).update(cx, |s, _| s.save_waiting_now());
             if this.brought_unsaved {
                 this.save_state();
@@ -571,10 +572,10 @@ impl Discovery {
         let store = ProfileStore::global(cx);
         let Some(profile) = store.read(cx).profile(id).cloned() else { return };
         self.remember_deleted(id, found::deletion_note(&profile));
-        self.queue.retain(|q| *q != id);
+        self.tries.unqueue(id);
+        self.tries.stop(id);
         self.later.retain(|q| *q != id);
         self.asked.remove(&id);
-        self.trying.remove(&id);
         self.sign_ins.remove(&id);
         self.fresh.remove(&id);
         store.update(cx, |s, cx| s.delete(id, cx));
@@ -765,7 +766,7 @@ impl Discovery {
 /// the sign-in each ask here before they start; a test plays their results by
 /// hand ([`Discovery::apply`], [`Discovery::note_reach`],
 /// [`Discovery::signed_in`]).
-fn may_contact(cx: &App) -> bool {
+pub(crate) fn may_contact(cx: &App) -> bool {
     !cx.is_test()
 }
 

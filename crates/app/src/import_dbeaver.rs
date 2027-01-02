@@ -5,7 +5,7 @@
 //! (each connection with its Often used tables and Open; Undo import until
 //! Jnana quits).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_connections::{Discovery, ProfileStore, StatementLog};
+use jnana_connections::{Discovery, ProfileStore, SignInOwner, SignInQueue, StatementLog};
 use jnana_db::found::{SignIn, SignInKind};
 use jnana_db::import::dbeaver::{self, Found, Looked, PlanRow, Workspace as DbWorkspace};
 use jnana_db::{Environment, PasswordSource};
@@ -31,9 +31,6 @@ use uuid::Uuid;
 
 use crate::dbeaver::ImportRecord;
 use crate::workspace::Workspace;
-
-/// How many sign-in tries run at once.
-const AT_ONCE: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -59,6 +56,8 @@ struct Bring {
 /// One imported connection, for step 3.
 struct Imported {
     id: Uuid,
+    /// Its row of step 2.
+    row: usize,
     /// Already saved before the import: only its scripts came, to the
     /// saved one.
     saved_before: bool,
@@ -97,8 +96,9 @@ pub struct ImportDialog {
     /// Ledger), so nothing here is keyed by it (last QA D2).
     ticked: HashSet<usize>,
     sign_ins: HashMap<usize, SignIn>,
-    queue: VecDeque<usize>,
-    trying: HashMap<usize, Task<()>>,
+    /// The tries of step 2's passwords. Closing the window gives back what
+    /// it never got to try.
+    tries: SignInQueue,
     imported: Vec<Imported>,
     undo: Option<usize>,
     undone: bool,
@@ -128,6 +128,7 @@ impl ImportDialog {
     fn new(workspace: Option<WeakEntity<Workspace>>, cx: &mut Context<Self>) -> Self {
         let mut this = Self::bare(workspace);
         Self::hold_scans(cx);
+        SignInQueue::give_back_on_release(cx);
         let task = cx.background_spawn(async move { dbeaver::locate::find(&crate::dbeaver::usual_places()) });
         this._task = Some(cx.spawn(async move |this, cx| {
             let (ws, looked) = task.await;
@@ -165,8 +166,7 @@ impl ImportDialog {
             bring: Bring { passwords: true, session: true, scripts: true, statements: true },
             ticked: HashSet::new(),
             sign_ins: HashMap::new(),
-            queue: VecDeque::new(),
-            trying: HashMap::new(),
+            tries: SignInQueue::default(),
             imported: Vec::new(),
             undo: None,
             undone: false,
@@ -199,8 +199,7 @@ impl ImportDialog {
                     sort_rows(&mut plan);
                     this.ticked = first_ticks(&plan);
                     this.sign_ins.clear();
-                    this.queue.clear();
-                    this.trying.clear();
+                    this.tries.abandon(cx);
                     this.root = Some(root);
                     this.found = Some(Arc::new(found));
                     this.plan = plan;
@@ -238,6 +237,7 @@ impl ImportDialog {
     /// Step 2: every saved password is tried, read only, 4 at a time.
     fn start_sign_ins(&mut self, cx: &mut Context<Self>) {
         if !self.bring.passwords {
+            self.tries.give_back_waiting(cx);
             self.sign_ins.clear();
             return;
         }
@@ -255,44 +255,9 @@ impl ImportDialog {
                 continue;
             }
             self.sign_ins.insert(ix, SignIn::Trying);
-            self.queue.push_back(ix);
+            self.tries.push(profile.clone(), cx);
         }
-        self.pump(cx);
-    }
-
-    fn pump(&mut self, cx: &mut Context<Self>) {
-        while self.trying.len() < AT_ONCE {
-            let Some(key) = self.queue.pop_front() else { return };
-            let Some(profile) = self.plan.get(key).map(|r| r.imported.profile.clone()) else { continue };
-            let k = key;
-            let task = cx.spawn(async move |this, cx| {
-                let tried = profile.clone();
-                let result = jnana_ui::on_tokio(&(), async move {
-                    if !jnana_db::found::may_sign_in_now(&profile).await {
-                        return None;
-                    }
-                    Some(jnana_db::found::try_sign_in(&profile).await)
-                })
-                .await;
-                _ = this.update(cx, |this, cx| {
-                    this.trying.remove(&k);
-                    match result {
-                        Some(result) => {
-                            this.sign_ins.insert(k, result);
-                        }
-                        None => {
-                            this.sign_ins.remove(&k);
-                            if let Some(d) = Discovery::try_global(cx) {
-                                d.update(cx, |d, _| d.release_sign_in(&tried));
-                            }
-                        }
-                    }
-                    this.pump(cx);
-                    cx.notify();
-                });
-            });
-            self.trying.insert(key, task);
-        }
+        SignInQueue::pump(self, cx);
     }
 
     /// Import: saves the ticked connections, copies their scripts and adds
@@ -375,6 +340,7 @@ impl ImportDialog {
             let saved_name = row.existing.and_then(|e| store.read(cx).profile(e).map(|s| s.display_name()));
             imported.push(Imported {
                 id,
+                row: ix,
                 saved_before: row.existing.is_some(),
                 added_to: row.existing.map(|_| saved_name.unwrap_or_else(|| p.display_name())),
                 name: p.display_name(),
@@ -444,6 +410,8 @@ impl ImportDialog {
                         row.added_to = name.or(row.added_to.take());
                     }
                     row.id = resolved;
+                    // A try may have ended since Import was pressed.
+                    row.sign_in = this.sign_ins.get(&row.row).cloned().unwrap_or(SignIn::Untried);
                 }
                 this.imported = imported;
                 this.page = Page::Done;
@@ -1203,6 +1171,26 @@ impl ImportDialog {
     }
 }
 
+impl SignInOwner for ImportDialog {
+    fn sign_in_queue(&mut self) -> &mut SignInQueue {
+        &mut self.tries
+    }
+
+    fn sign_in_ended(&mut self, profile: &jnana_db::ConnectionProfile, result: Option<SignIn>, cx: &mut Context<Self>) {
+        if let Some(ix) = self.plan.iter().position(|r| r.imported.profile.id == profile.id) {
+            match &result {
+                Some(result) => self.sign_ins.insert(ix, result.clone()),
+                None => self.sign_ins.remove(&ix),
+            };
+            let now = result.clone().unwrap_or(SignIn::Untried);
+            self.imported.iter_mut().filter(|r| r.row == ix).for_each(|r| r.sign_in = now.clone());
+        }
+        // Imported by now, the connection keeps the answer.
+        SignInQueue::settle(profile, result, cx);
+        cx.notify();
+    }
+}
+
 impl Render for ImportDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.page {
@@ -1231,6 +1219,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
 pub fn open_plan_for_test(plan: Vec<PlanRow>, window: &mut Window, cx: &mut App) -> Entity<ImportDialog> {
     let view = cx.new(|cx| {
         ImportDialog::hold_scans(cx);
+        SignInQueue::give_back_on_release(cx);
         let mut d = ImportDialog::bare(None);
         let mut plan = plan;
         sort_rows(&mut plan);
@@ -1257,8 +1246,9 @@ pub fn show_done_for_test(view: &Entity<ImportDialog>, cx: &mut App) {
             .iter()
             .enumerate()
             .filter(|(ix, _)| d.ticked.contains(ix))
-            .map(|(_, r)| Imported {
+            .map(|(row, r)| Imported {
                 id: r.existing.unwrap_or_else(Uuid::new_v4),
+                row,
                 saved_before: r.existing.is_some(),
                 added_to: r.existing.map(|e| {
                     ProfileStore::global(cx).read(cx).profile(e).map(|p| p.display_name()).unwrap_or_else(|| "the saved one".into())
@@ -1471,6 +1461,7 @@ mod twin_tests {
     fn step_3_says_what_happened() {
         let row = |name: &str, saved_before: bool, added_to: Option<&str>, scripts: usize| Imported {
             id: Uuid::new_v4(),
+            row: 0,
             saved_before,
             added_to: added_to.map(str::to_string),
             name: name.into(),

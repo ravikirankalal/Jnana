@@ -4,8 +4,11 @@
 //! and the counts say what is imported.
 
 use crate::common::*;
-use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Entity, TestAppContext};
+use jnana::import_dbeaver::ImportDialog;
+use jnana_connections::{Discovery, SignInQueue};
+use jnana_db::found::{Candidate, ScanEvent, SignIn, SignInKind, SourceRef};
 use jnana_db::import::dbeaver::{Imported, PlanRow, Script};
 use jnana_db::{ConnectionProfile, Engine, Environment};
 use uuid::Uuid;
@@ -159,6 +162,121 @@ fn undo_import_leaves_a_connection_with_typed_text_whole(cx: &mut TestAppContext
         let store = jnana_connections::ProfileStore::global(cx);
         assert!(store.read(cx).profile(typed).is_some() && store.read(cx).profile(untouched).is_none());
         store.update(cx, |s, cx| s.delete(typed, cx));
+    });
+}
+
+/// A step 2 row of this computer with a saved password, an account of its
+/// own: Jnana tries it.
+fn local(name: &str) -> PlanRow {
+    let mut row = row(name, name, None);
+    row.imported.profile.host = "localhost".into();
+    row.imported.profile.database = name.into();
+    row.imported.profile.user = name.into();
+    row.imported.profile.password = "made-up".into();
+    row
+}
+
+type Answers = Vec<(Uuid, futures::channel::oneshot::Sender<Option<SignIn>>)>;
+
+/// Step 2 with `plan`, its passwords being tried: 4 in flight, each answered
+/// by hand, the rest waiting.
+fn trying(ui: &Ui, cx: &mut TestAppContext, plan: Vec<PlanRow>) -> (Entity<ImportDialog>, Answers) {
+    let view = ui.look(cx, |window, cx| jnana::import_dbeaver::open_plan_for_test(plan, window, cx));
+    settle(ui, cx);
+    ui.click(cx, "import-back");
+    settle(ui, cx);
+    ui.click(cx, "import-next");
+    settle(ui, cx);
+    let answers = view.update(cx, |d, cx| SignInQueue::start_held(d, cx));
+    (view, answers)
+}
+
+fn signed_in() -> Option<SignIn> {
+    Some(SignIn::Ok { user: "jnana".into(), server: "PostgreSQL 16".into() })
+}
+
+/// A cancelled import gives back what it never got to try, and what was in
+/// flight once it ends (#274): a later scan tries them all.
+#[gpui_kit::test]
+fn a_cancelled_import_gives_its_tries_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let plan: Vec<PlanRow> = ["a", "b", "c", "d", "e", "f"].iter().map(|name| local(name)).collect();
+    let rows: Vec<ConnectionProfile> = plan.iter().map(|r| r.imported.profile.clone()).collect();
+    let (view, answers) = trying(&ui, cx, plan);
+    assert_eq!(answers.len(), 4, "4 at once, e and f wait");
+    ui.click(cx, "import-cancel");
+    let weak = view.downgrade();
+    drop(view);
+    settle(&ui, cx);
+    assert!(weak.upgrade().is_none(), "the window's dialog is gone");
+
+    let discovery = cx.update(|cx| Discovery::global(cx));
+    // Still in flight: no second try beside it.
+    cx.update(|cx| discovery.update(cx, |d, _| assert!(!d.claim_sign_in(&rows[0]))));
+    for (_, answer) in answers {
+        answer.send(signed_in()).expect("the try is still listening");
+    }
+    cx.run_until_parked();
+
+    let again: Vec<ConnectionProfile> = rows
+        .iter()
+        .map(|p| {
+            let mut found = p.clone();
+            found.id = Uuid::new_v4();
+            found
+        })
+        .collect();
+    cx.update(|cx| {
+        discovery.update(cx, |d, cx| {
+            d.hold_sign_ins(true);
+            d.begin_simulated(cx);
+            for p in &again {
+                let found = Candidate {
+                    key: jnana_db::found::key(p),
+                    profile: p.clone(),
+                    sources: vec![SourceRef { place: "pgpass", label: "~/.pgpass".into(), detail: None, has_password: true }],
+                    needs_you: Vec::new(),
+                    scripts: 0,
+                    history: 0,
+                };
+                d.apply(ScanEvent::Found(found), cx);
+            }
+            for p in &again {
+                assert_eq!(d.sign_in(p.id), SignIn::Trying, "{}", p.user);
+            }
+        })
+    });
+}
+
+/// Import pressed with tries in flight: each answer is kept on its
+/// connection, whether it comes with the window open or after it closed.
+#[gpui_kit::test]
+fn importing_in_the_middle_of_a_try_keeps_its_answer(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (view, mut answers) = trying(&ui, cx, vec![local("a"), local("b")]);
+    ui.click(cx, "import-go");
+    settle(&ui, cx);
+    let (first, answer) = answers.remove(0);
+    answer.send(signed_in()).expect("in flight");
+    cx.run_until_parked();
+
+    ui.act(cx, |window, cx| gpui_kit::component::WindowExt::close_dialog(window, cx));
+    let weak = view.downgrade();
+    drop(view);
+    settle(&ui, cx);
+    assert!(weak.upgrade().is_none(), "the window's dialog is gone");
+    let (second, answer) = answers.remove(0);
+    answer.send(signed_in()).expect("still in flight");
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        let discovery = Discovery::global(cx);
+        let store = jnana_connections::ProfileStore::global(cx);
+        for id in [first, second] {
+            assert!(matches!(discovery.read(cx).sign_in(id), SignIn::Ok { .. }));
+            let kept = store.read(cx).profile(id).and_then(|p| p.origin.as_ref()).and_then(|o| o.last_sign_in).map(|(kind, _)| kind);
+            assert_eq!(kept, Some(SignInKind::Ok));
+        }
     });
 }
 

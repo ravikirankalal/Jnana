@@ -194,7 +194,7 @@ impl Discovery {
         self.touched.remove(&id);
         self.fresh.remove(&id);
         self.sign_ins.remove(&id);
-        self.queue.retain(|q| *q != id);
+        self.tries.unqueue(id);
         self.later.retain(|q| *q != id);
         self.take(entry, Some(into), false, cx);
     }

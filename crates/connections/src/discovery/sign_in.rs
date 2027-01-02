@@ -1,8 +1,9 @@
 //! Sign-in tries and their results: the one try by itself per server and
-//! user, the queue that runs them, and what a connect says of a sign-in.
+//! user, what its answer changes, and what a connect says of a sign-in.
 //!
-//! Not here: the sign-in itself and its gate (`jnana_db::found`), whether a
-//! server answers (`super::reach`).
+//! Not here: the queue that runs the tries (`crate::sign_in_queue`), the
+//! sign-in itself and its gate (`jnana_db::found`), whether a server answers
+//! (`super::reach`).
 
 use std::collections::HashSet;
 use std::time::SystemTime;
@@ -13,8 +14,9 @@ use jnana_db::found;
 use uuid::Uuid;
 
 use crate::profiles::ProfileStore;
+use crate::sign_in_queue::{SignInOwner, SignInQueue};
 
-use super::{Discovery, DiscoveryEvent, SignIn, ends_here, is_local, may_contact};
+use super::{Discovery, DiscoveryEvent, SignIn, ends_here, is_local};
 
 /// The server and user `p` signs in as, one spelling for this computer.
 fn account_of(p: &ConnectionProfile) -> String {
@@ -34,8 +36,26 @@ fn one_field(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
-/// How many sign-in tries run at once.
-const SIGN_IN_AT_ONCE: usize = 4;
+impl SignInOwner for Discovery {
+    fn sign_in_queue(&mut self) -> &mut SignInQueue {
+        &mut self.tries
+    }
+
+    fn sign_in_asked(&mut self, id: Uuid) -> bool {
+        self.asked.remove(&id)
+    }
+
+    fn sign_in_ended(&mut self, profile: &ConnectionProfile, result: Option<SignIn>, cx: &mut Context<Self>) {
+        let Some(result) = result else { return self.left_untried(profile, cx) };
+        // Tried with no password at all, on a connection that asks each
+        // time (found with none, QA #3).
+        let tried_without = profile.password.is_empty() && profile.password_source == jnana_db::PasswordSource::AskEachTime;
+        if tried_without && matches!(result, SignIn::Ok { .. }) {
+            no_password_needed(profile.id, cx);
+        }
+        self.signed_in(profile.id, result, cx);
+    }
+}
 
 impl Discovery {
     /// The sign-in state of profile `id`: this run's result, else the
@@ -68,7 +88,7 @@ impl Discovery {
     /// sign-in…" until [`Self::signed_in`] is called by hand).
     #[doc(hidden)]
     pub fn hold_sign_ins(&mut self, hold: bool) {
-        self.hold = hold;
+        self.tries.hold(hold);
     }
 
     /// A sign-in Jnana starts on its own (a found connection, one a scan
@@ -137,55 +157,22 @@ impl Discovery {
         self.save_state();
     }
 
-    /// Queues a sign-in try for `id` (at most [`SIGN_IN_AT_ONCE`] run).
+    /// Queues a sign-in try for `id`.
     fn try_sign_in(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if self.trying.contains_key(&id) || self.queue.contains(&id) {
+        if self.tries.is_trying(id) || self.tries.is_waiting(id) {
             return;
         }
+        let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
         self.sign_ins.insert(id, SignIn::Trying);
-        self.queue.push_back(id);
-        self.pump(cx);
-    }
-
-    fn pump(&mut self, cx: &mut Context<Self>) {
-        while !self.hold && may_contact(cx) && self.trying.len() < SIGN_IN_AT_ONCE {
-            let Some(id) = self.queue.pop_front() else { return };
-            let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { continue };
-            // Tried with no password at all, on a connection that asks each
-            // time (found with none, QA #3).
-            let tried_without = profile.password.is_empty() && profile.password_source == jnana_db::PasswordSource::AskEachTime;
-            let asked = self.asked.remove(&id);
-            let tried = profile.clone();
-            let task = cx.spawn(async move |this, cx| {
-                let result = jnana_ui::on_tokio(&(), async move {
-                    // By itself: only where the port's owner is known.
-                    if !asked && !found::may_sign_in_now(&profile).await {
-                        return None;
-                    }
-                    Some(found::try_sign_in(&profile).await)
-                })
-                .await;
-                let _ = this.update(cx, |this, cx| match result {
-                    Some(result) => {
-                        if tried_without && matches!(result, SignIn::Ok { .. }) {
-                            no_password_needed(id, cx);
-                        }
-                        this.signed_in(id, result, cx)
-                    }
-                    None => this.left_untried(&tried, cx),
-                });
-            });
-            self.trying.insert(id, task);
-        }
+        self.tries.push(profile, cx);
+        SignInQueue::pump(self, cx);
     }
 
     /// A queued try by itself contacted nothing: the row is untried.
     fn left_untried(&mut self, p: &ConnectionProfile, cx: &mut Context<Self>) {
-        self.trying.remove(&p.id);
         self.fresh.remove(&p.id);
         self.sign_ins.remove(&p.id);
         self.release_sign_in(p);
-        self.pump(cx);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
     }
@@ -194,7 +181,7 @@ impl Discovery {
     /// (A try that signed in with no password first stops the prompt:
     /// see [`no_password_needed`].)
     pub fn signed_in(&mut self, id: Uuid, result: SignIn, cx: &mut Context<Self>) {
-        self.trying.remove(&id);
+        self.tries.stop(id);
         self.fresh.remove(&id);
         self.this_run.insert(id);
         let store = ProfileStore::global(cx);
@@ -205,7 +192,7 @@ impl Discovery {
             store.update(cx, |s, cx| s.save(p, cx));
         }
         self.sign_ins.insert(id, result);
-        self.pump(cx);
+        SignInQueue::pump(self, cx);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
     }
@@ -362,11 +349,11 @@ mod tests {
         cx.update(|cx| {
             let d = discovery.read(cx);
             for id in &here_ids {
-                assert!(d.queue.contains(id), "tried: {:?}", store.read(cx).profile(*id).map(|p| (p.host.clone(), p.database.clone())));
+                assert!(d.tries.is_waiting(*id), "tried: {:?}", store.read(cx).profile(*id).map(|p| (p.host.clone(), p.database.clone())));
             }
             for id in &away_ids {
                 let p = store.read(cx).profile(*id).expect("saved all the same");
-                assert!(!d.queue.contains(id) && !d.trying.contains_key(id), "not tried: {} {}", p.host, p.database);
+                assert!(!d.tries.is_waiting(*id) && !d.tries.is_trying(*id), "not tried: {} {}", p.host, p.database);
                 assert_eq!(d.sign_in(*id), SignIn::Untried);
                 assert!(!d.is_fresh(*id) && d.is_new(*id));
             }
@@ -419,7 +406,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             let d = discovery.read(cx);
-            assert!(d.queue.is_empty() && d.trying.is_empty());
+            assert!(d.tries.is_empty());
         });
     }
 
