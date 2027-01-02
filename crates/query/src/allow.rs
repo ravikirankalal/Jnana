@@ -39,8 +39,12 @@ pub(crate) fn held_commit_line(agent: &str, sql: &str, connection: &str, rest: u
         1 => " The statement after it didn’t run either.".to_string(),
         n => format!(" The {n} statements after it didn’t run either."),
     };
+    let waits = match verb.as_str() {
+        "COMMIT" | "END" => "waits for your Commit",
+        _ => "the open transaction is yours",
+    };
     (
-        format!("Not run: {agent}’s {verb} · waits for your Commit"),
+        format!("Not run: {agent}’s {verb} · {waits}"),
         format!("The transaction on {connection} also holds writes that aren’t {agent}’s, so {verb} wasn’t sent. Commit or Roll back with the bar below.{after}"),
     )
 }

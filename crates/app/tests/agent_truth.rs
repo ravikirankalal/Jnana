@@ -205,6 +205,80 @@ fn wait_for(ui: &Ui, cx: &mut TestAppContext, task: Task<Result<Value, Value>>) 
     done.borrow_mut().take().expect("answered")
 }
 
+/// While the transaction open in a terminal is the user's, nothing the agent
+/// sends may end it or take part of it back: the whole input is refused and
+/// none of it is sent, in each engine's words. With nothing open the same
+/// words, and its own BEGIN; …; ROLLBACK, run as before.
+#[gpui_kit::test]
+fn an_agent_ends_nothing_of_the_users_transaction(cx: &mut TestAppContext) {
+    use jnana_db::Engine;
+    let ui = boot(cx);
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    let cases: [(Engine, &[&str], &str); 3] = [
+        (Engine::Postgres, &["ROLLBACK;", "ABORT;", "ROLLBACK AND CHAIN;", "ROLLBACK TO SAVEPOINT a;", "SELECT 1; ROLLBACK;"], "BEGIN; UPDATE t SET a = 1; ROLLBACK;"),
+        (Engine::MySql, &["ROLLBACK;", "BEGIN;", "START TRANSACTION;", "ROLLBACK TO a;", "SET autocommit = 1;"], "BEGIN; UPDATE t SET a = 1; ROLLBACK;"),
+        (Engine::Oracle, &["ROLLBACK;", "ROLLBACK WORK;", "ROLLBACK TO SAVEPOINT a;", "SELECT 1 FROM dual; ROLLBACK;"], "UPDATE t SET a = 1; ROLLBACK;"),
+    ];
+    for (engine, refused, own) in cases {
+        let mut p = jnana_db::ConnectionProfile::new(engine);
+        p.name = format!("users {}", engine.label());
+        let id = p.id;
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+        cx.update(|cx| {
+            jnana::agents::hold_for_test(AGENT, id, cx);
+            jnana::agents::register_name_for_test("RaviBot", cx);
+        });
+        let workspace = ui.workspace.clone();
+        let mut opened = None;
+        ui.act(cx, |window, cx| opened = workspace.update(cx, |w, cx| w.open_agent_terminal_for_test(id, AGENT, true, window, cx)));
+        cx.run_until_parked();
+        let terminal = opened.expect("the agent's terminal");
+        let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+        let seen = sent.clone();
+        cx.update(|cx| {
+            jnana::agents::give_terminal_for_test(&terminal, cx);
+            terminal.update(cx, |t, _| {
+                t.force_session_key_for_test(jnana_connections::SessionKey::first(id));
+                t.simulate(Rc::new(move |sql: &str| {
+                    seen.borrow_mut().push(sql.to_string());
+                    Some(Gated::Ran(StatementResult { sql: sql.to_string(), outcome: Outcome::Affected(0), elapsed: Duration::from_millis(3), error_kind: None, note: None, kind: StatementKind::Write, warnings: 0, sent: None }))
+                }));
+            });
+        });
+        let run = |sql: &str| json!({ "sql": sql, "terminal": terminal.entity_id().as_u64(), "reason": "Tidy up" });
+        // Nothing open: they run.
+        let out = answer(&ui, cx, "run", run("ROLLBACK;"));
+        assert_eq!(sent.borrow().len(), 1, "{engine:?}: {out}");
+        let out = answer(&ui, cx, "run", run(own));
+        assert!(sent.borrow().len() > 1, "{engine:?}: {out}");
+        // The user's transaction.
+        let txn = jnana_db::TxnId::for_test(9);
+        let now = std::time::Instant::now();
+        let info = jnana_db::TxnInfo {
+            id: txn,
+            epoch: jnana_db::Epoch::FIRST,
+            opened_by: jnana_db::TxnOrigin::User,
+            opened_at: now,
+            last_activity: now,
+            deadline: None,
+            writes: jnana_db::Writes::for_test(vec!["UPDATE t SET a = 2".into()]),
+            rows_changed: 1,
+        };
+        let snapshot = jnana_db::SessionSnapshot { rev: 1, link: jnana_db::Link::Connected, txn: Some(info), running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+        let events = vec![jnana_db::SessionEvent::TxnOpened(txn), jnana_db::SessionEvent::State(snapshot)];
+        cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+        cx.run_until_parked();
+        let before = sent.borrow().len();
+        for sql in refused {
+            let out = answer(&ui, cx, "run", run(sql));
+            assert!(out["message"].as_str().is_some_and(|m| m.contains("nothing was run")), "{engine:?} {sql}: {out}");
+            assert_eq!(sent.borrow().len(), before, "{engine:?} {sql}: {:?}", sent.borrow());
+        }
+    }
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
 /// The user edits the file while its write card waits, then Allows (or
 /// chooses Always allow): nothing is sent, and both are told why.
 fn allowed_after_an_edit(cx: &mut TestAppContext, path: &str, always: bool) {

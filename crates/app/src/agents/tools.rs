@@ -1050,6 +1050,9 @@ enum Kept {
     Stopped(&'static str),
     /// The agent's earlier writes were rolled back behind it.
     Lost(AgentError),
+    /// The user opened a transaction while the call was held, and it would
+    /// end it.
+    Users(AgentError),
 }
 
 /// An agent's input is whole by definition: `args` with the engine's
@@ -1263,6 +1266,14 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
                 });
                 return Err(Kept::Lost(e));
             }
+            // And a transaction of the user's opened since.
+            if let Some(e) = commit::users_txn_refusal(&tab, &sql, true, cx) {
+                tab.update(cx, |tab, cx| {
+                    tab.agent_send_ended();
+                    tab.record_users_txn(guest.as_deref(), &sql, &reason, Some(step), cx);
+                });
+                return Err(Kept::Users(e));
+            }
             let (key, engine) = (tab.read(cx).session_key(), tab.read(cx).engine());
             // The session holds it to what it builds on, as it takes it.
             if writes {
@@ -1294,7 +1305,7 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         .map_err(window_gone)?;
     let started = match started {
         Ok(started) => started,
-        Err(Kept::Lost(e)) => {
+        Err(Kept::Lost(e) | Kept::Users(e)) => {
             super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
             return Err(e);
         }

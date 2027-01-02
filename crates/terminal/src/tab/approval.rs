@@ -294,6 +294,17 @@ impl TerminalTab {
         WriteCheck { writes }
     }
 
+    /// The SQL statements `text`, typed here as one input, would send: as
+    /// the console reads it, so a client command's terminator (`\g`) hides
+    /// none.
+    pub fn sql_of(&self, text: &str) -> Vec<String> {
+        let sent = |step: &Step| match step {
+            Step::Sql { text, .. } | Step::Watch { text, .. } => Some(text.to_string()),
+            _ => None,
+        };
+        self.console.clone().parse(text).iter().filter_map(sent).collect()
+    }
+
     /// Shows the agent's `text` on its line with a card under it, asking to
     /// run it. `confirm_name`: Production, where the run needs the name typed.
     #[allow(clippy::too_many_arguments)]

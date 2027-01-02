@@ -727,6 +727,18 @@ pub fn ends_txn(stmt: &str, engine: Engine) -> bool {
         || prepares(stmt, engine)
 }
 
+/// Whether `stmt` would end the transaction open before it or take part of
+/// it back: what an agent never sends into one that isn't its own. Besides
+/// [`ends_txn`]: `ROLLBACK TO [SAVEPOINT]`, and MySQL turning autocommit on,
+/// which commits.
+pub fn ends_or_takes_back(stmt: &str, engine: Engine) -> bool {
+    let words = sql::leading_keywords(stmt, 3);
+    let word = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
+    ends_txn(stmt, engine)
+        || (word(0) == "ROLLBACK" && (word(1) == "TO" || (matches!(word(1), "WORK" | "TRANSACTION") && word(2) == "TO")))
+        || (engine == Engine::MySql && matches!(crate::engine::mysql::dialect::autocommit_set(stmt), Some(Some(true) | None)))
+}
+
 /// PostgreSQL's `PREPARE TRANSACTION`: the open one is set aside.
 fn prepares(stmt: &str, engine: Engine) -> bool {
     engine == Engine::Postgres && sql::prepared_as(stmt).is_some()
@@ -1195,6 +1207,45 @@ mod tests {
 
     fn idle() -> GateState {
         GateState::idle(Epoch::FIRST)
+    }
+
+    /// What an agent never sends into a transaction that isn't its own, in
+    /// each engine's words.
+    #[test]
+    fn what_ends_or_takes_back_a_transaction() {
+        for (engine, stmt) in [
+            (Postgres, "COMMIT"),
+            (Postgres, "END"),
+            (Postgres, "ABORT"),
+            (Postgres, "ROLLBACK AND CHAIN"),
+            (Postgres, "rollback work to savepoint a"),
+            (Postgres, "PREPARE TRANSACTION 'x'"),
+            (MySql, "BEGIN"),
+            (MySql, "START TRANSACTION"),
+            (MySql, "ROLLBACK TO a"),
+            (MySql, "SET autocommit = 1"),
+            (MySql, "SET PASSWORD = 'x'"),
+            (MySql, "RESET MASTER"),
+            (MySql, "START REPLICA"),
+            (MySql, "DROP TABLE t"),
+            (Oracle, "ROLLBACK"),
+            (Oracle, "ROLLBACK TO SAVEPOINT a"),
+            (Oracle, "TRUNCATE TABLE t"),
+        ] {
+            assert!(ends_or_takes_back(stmt, engine), "{engine:?} {stmt}");
+        }
+        for (engine, stmt) in [
+            (Postgres, "BEGIN"),
+            (Postgres, "SAVEPOINT a"),
+            (Postgres, "RELEASE SAVEPOINT a"),
+            (Postgres, "DROP TABLE t"),
+            (Postgres, "SELECT 'rollback'"),
+            (MySql, "SET autocommit = 0"),
+            (MySql, "UPDATE t SET a = 1"),
+            (Oracle, "ALTER SESSION SET nls_date_format = 'YYYY'"),
+        ] {
+            assert!(!ends_or_takes_back(stmt, engine), "{engine:?} {stmt}");
+        }
     }
 
     /// Every write waits for COMMIT: a plain connection (no environment,

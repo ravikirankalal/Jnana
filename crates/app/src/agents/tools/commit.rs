@@ -109,6 +109,11 @@ pub(in crate::agents) fn split_held_commit(
     cx: &mut AsyncApp,
 ) -> Result<(String, Option<String>, Option<(String, String)>), AgentError> {
     let engine = cx.update(|cx| tab.read(cx).engine());
+    // A write or DDL among it waits on its card for the user's transaction
+    // to end; what would end it without one is refused, the whole input.
+    if let Some(e) = cx.update(|cx| users_txn_refusal(tab, &sql, false, cx)) {
+        return Err(e);
+    }
     let rule = cx.update(|cx| {
         let agent = Hub::global(cx).read(cx).client_name(client)?;
         // The user's decision (13 Dec, C8): a transaction the agent
@@ -134,6 +139,25 @@ pub(in crate::agents) fn split_held_commit(
         }
         _ => (sql, None, None),
     })
+}
+
+/// The refusal of `sql` while the transaction open in `tab` isn't the
+/// agent's own (the user's, or both wrote): some statement of it would end
+/// that transaction or take part of it back. A COMMIT is held instead
+/// ([`split_held_commit`]). `writes_too`: also a write or DDL that commits,
+/// for the moment of the send, where nothing waits any more.
+pub(in crate::agents) fn users_txn_refusal(tab: &Entity<TerminalTab>, sql: &str, writes_too: bool, cx: &App) -> Option<AgentError> {
+    let t = tab.read(cx);
+    if t.txn(cx).is_none() || t.agent_own_txn().is_some() {
+        return None;
+    }
+    let engine = t.engine();
+    let ends = t.sql_of(sql).into_iter().chain(jnana_db::sql::split_statements(sql, engine)).any(|s| {
+        !jnana_db::AllowKind::is_commit(&s, engine)
+            && (writes_too || !jnana_db::safety::is_write(&s, engine))
+            && jnana_db::gate::ends_or_takes_back(&s, engine)
+    });
+    ends.then(|| err(Code::NeedsUser, "The open transaction is the user's: nothing was run. Call wait_transaction."))
 }
 
 /// A run whose whole input was the agent's COMMIT, held by Confirm commits
