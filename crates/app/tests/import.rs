@@ -108,6 +108,60 @@ fn what_a_bringing_had_copied_is_not_copied_again(cx: &mut TestAppContext) {
     });
 }
 
+/// Undo import leaves a connection with typed text whole, its copied scripts
+/// and statements too, and takes back the rest.
+#[gpui_kit::test]
+fn undo_import_leaves_a_connection_with_typed_text_whole(cx: &mut TestAppContext) {
+    let _ui = boot(cx);
+    let from = std::env::temp_dir().join(format!("jnana-undo-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&from).expect("DBeaver's folder");
+    std::fs::write(from.join("a.sql"), "select 1;").expect("a script");
+    // A connection as the import made it, with a script it brought.
+    let made = |cx: &mut TestAppContext, name: &str| {
+        let mut p = profile().clone();
+        p.id = Uuid::new_v4();
+        p.name = name.into();
+        p.database = format!("undo_{}", p.id.simple());
+        let id = p.id;
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+        let script = Script { path: from.join("a.sql"), relative: "a.sql".into(), connection: None, modified: None, bytes: 9 };
+        let brought: std::rc::Rc<std::cell::RefCell<jnana::dbeaver::Brought>> = Default::default();
+        let out = brought.clone();
+        cx.update(|cx| {
+            let task = jnana::dbeaver::bring(id, Engine::Postgres, vec![script], cx);
+            cx.spawn(async move |_| *out.borrow_mut() = task.await).detach();
+        });
+        cx.run_until_parked();
+        (id, brought.take())
+    };
+    let (typed, its) = made(cx, "Typed in");
+    let (untouched, other) = made(cx, "Untouched");
+    cx.update(|cx| jnana::restore::drafts::write(typed, "select 'typed';", None, cx)).expect("a draft");
+
+    let lines = cx.update(|cx| {
+        let mut record = jnana::dbeaver::ImportRecord { profiles: vec![typed, untouched], connections: vec![typed, untouched], ..Default::default() };
+        for (id, brought) in [(typed, &its), (untouched, &other)] {
+            record.files.extend(brought.files.iter().map(|f| (id, f.clone())));
+            record.roots.extend(brought.root.clone());
+        }
+        let ix = jnana::dbeaver::remember(record, cx);
+        jnana::dbeaver::undo(ix, cx)
+    });
+    cx.run_until_parked();
+
+    assert!(lines.len() == 1 && lines[0].starts_with("Typed in stays"), "{lines:?}");
+    assert!(its.files.iter().all(|f| f.is_file()), "its scripts stay");
+    assert!(other.files.iter().all(|f| !f.exists()), "the other's go");
+    let history = cx.update(|cx| jnana_connections::StatementLog::global(cx).read(cx).history()).expect("a history");
+    assert!(history.remove_imported(jnana::dbeaver::FROM, typed).expect("counted") > 0, "its statements stay");
+    assert_eq!(history.remove_imported(jnana::dbeaver::FROM, untouched).expect("counted"), 0);
+    cx.update(|cx| {
+        let store = jnana_connections::ProfileStore::global(cx);
+        assert!(store.read(cx).profile(typed).is_some() && store.read(cx).profile(untouched).is_none());
+        store.update(cx, |s, cx| s.delete(typed, cx));
+    });
+}
+
 #[gpui_kit::test]
 fn two_rows_for_one_saved_connection_keep_their_own_ticks_and_ids(cx: &mut TestAppContext) {
     let ui = boot(cx);

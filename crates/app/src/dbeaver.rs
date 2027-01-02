@@ -67,7 +67,8 @@ pub struct ImportRecord {
     pub profiles: Vec<Uuid>,
     /// Connections whose imported statements go (made or already there).
     pub connections: Vec<Uuid>,
-    pub files: Vec<PathBuf>,
+    /// The files copied, each with the connection it was brought to.
+    pub files: Vec<(Uuid, PathBuf)>,
     /// The connections' folders the files went into.
     pub roots: Vec<PathBuf>,
 }
@@ -94,13 +95,15 @@ pub fn remember(record: ImportRecord, cx: &mut App) -> usize {
 /// (the copy comes back as it was, then goes); when that merge can't be
 /// undone (the kept connection changed since), the copy stays merged and
 /// the returned lines say so, one per copy ("X stays merged into Y"). A
-/// connection with typed text in no file stays too, and is said.
+/// connection with typed text in no file stays too, and is said. One that
+/// stays keeps its copied files and its statements: it is left whole.
 pub fn undo(ix: usize, cx: &mut App) -> Vec<String> {
     let Some(record) = cx.try_global::<Undo>().and_then(|u| u.records.get(ix).cloned()) else { return Vec::new() };
     cx.default_global::<Undo>().records[ix] = ImportRecord::default();
     let store = ProfileStore::global(cx);
     let stayed = unmerge_imported(&store, &record.profiles, cx);
     let mut lines: Vec<String> = stayed.iter().map(|(_, line)| line.clone()).collect();
+    let mut stays: HashSet<Uuid> = stayed.iter().map(|(id, _)| *id).collect();
     for id in &record.profiles {
         if stayed.iter().any(|(gone, _)| gone == id) {
             continue;
@@ -109,19 +112,20 @@ pub fn undo(ix: usize, cx: &mut App) -> Vec<String> {
         if cx.try_global::<TypedTextKept>().is_some_and(|kept| (kept.0)(*id, cx)) {
             let name = store.read(cx).profile(*id).map(ConnectionProfile::display_name).unwrap_or_else(|| "An imported connection".into());
             lines.push(format!("{name} stays: text typed there is not saved to a file, so Undo import left it."));
+            stays.insert(*id);
             continue;
         }
         store.update(cx, |s, cx| s.take_back(*id, cx));
     }
-    // The statements of a copy that stays merged went to the kept one.
-    let record = ImportRecord {
-        connections: record.connections.iter().map(|id| store.read(cx).resolve(*id)).collect(),
-        ..record
-    };
-    let history = StatementLog::global(cx).read(cx).history();
-    let files = record.files.clone();
+    // A copy that stays merged has its statements in the kept one, so that
+    // one's stay with it.
+    let resolved = |id: &Uuid| store.read(cx).resolve(*id);
+    let kept: HashSet<Uuid> = stays.iter().flat_map(|id| [*id, resolved(id)]).collect();
+    let connections: Vec<Uuid> = record.connections.iter().map(resolved).filter(|id| !kept.contains(id)).collect();
+    let files: Vec<PathBuf> = record.files.iter().filter(|(id, _)| !stays.contains(id)).map(|(_, file)| file.clone()).collect();
     let roots = record.roots.clone();
-    let connections = record.connections.clone();
+    let history = StatementLog::global(cx).read(cx).history();
+    let refreshed = connections.clone();
     cx.background_spawn(async move {
         for file in &files {
             let _ = std::fs::remove_file(file);
@@ -142,7 +146,7 @@ pub fn undo(ix: usize, cx: &mut App) -> Vec<String> {
     })
     .detach();
     if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
-        for id in &record.connections {
+        for id in &refreshed {
             scripts.update(cx, |s, cx| s.refresh(*id, cx));
         }
     }

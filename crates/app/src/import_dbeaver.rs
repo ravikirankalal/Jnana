@@ -396,9 +396,9 @@ impl ImportDialog {
         self._task = Some(cx.spawn(async move |this, cx| {
             for (ix, brought) in tasks {
                 let brought = brought.await.unwrap_or_default();
-                record.files.extend(brought.files.iter().cloned());
                 record.roots.extend(brought.root.clone());
                 if let Some(row) = imported.get_mut(ix) {
+                    record.files.extend(brought.files.iter().map(|file| (row.id, file.clone())));
                     row.scripts = brought.scripts;
                     row.statements = brought.statements;
                 }
