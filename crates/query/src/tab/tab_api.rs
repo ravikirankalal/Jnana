@@ -267,6 +267,7 @@ impl QueryTab {
     pub fn end_agent_press(&mut self) {
         if std::mem::take(&mut self.reason_is_new) {
             self.next_run_reason = None;
+            self.preconfirmed = None;
         }
     }
 

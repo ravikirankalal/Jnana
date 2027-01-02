@@ -1850,7 +1850,6 @@ mod pending_edits {
     use super::*;
     use crate::PendingState;
     use crate::table_query::ResultsControls;
-    use gpui_kit::AppContext as _;
 
     const SQL: &str = "SELECT * FROM public.users LIMIT 100;";
 
@@ -2029,7 +2028,6 @@ fn receipts_carry_the_error_and_the_grid(cx: &mut TestAppContext) {
 mod confirmation_stop {
     use super::*;
     use crate::{ConfirmAnswer, QueryTabEvent};
-    use gpui_kit::AppContext as _;
     use jnana_db::{Confirmation, Gated, Reason};
 
     const FILE: &str = "SELECT 1;\nSELECT 2;\nUPDATE orders SET status = 'x';\nSELECT 4;\nSELECT 5;\n";
@@ -2656,7 +2654,6 @@ mod confirmation_stop {
 mod table_tab_states {
     use super::*;
     use crate::table_load::LoadProblemKind;
-    use gpui_kit::AppContext as _;
     use jnana_db::{Gated, RefuseReason, Refusal};
 
     const REFUSED: &str = "This connection is read only: the table query was not sent.";
@@ -2931,8 +2928,7 @@ mod table_tab_states {
 
 mod query_results {
     use super::*;
-    // `cx.new(…)` in the window builders below.
-    use gpui_kit::{AppContext as _, SharedString};
+    use gpui_kit::SharedString;
 
     const FILE: &str = "SELECT 1;\n";
 
@@ -5237,6 +5233,25 @@ mod query_results {
         vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
     }
 
+    /// The agent's answered questions don't answer yours: you take its
+    /// waiting run's place on the same statement and are still asked.
+    #[gpui_kit::test]
+    fn your_press_on_the_agents_answered_statement_still_asks(cx: &mut TestAppContext) {
+        let (_, tab, mut vcx) = connecting_tab(cx, "update orders set a = 1;\n");
+        tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
+        let unbounded = || jnana_db::Reason::UnboundedWrite { verb: "UPDATE".into(), table: Some("orders".into()) };
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Fix".into()));
+            t.run_statement_confirmed(1, vec![unbounded()], window, cx);
+            t.end_agent_press();
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
+        let jnana_db::Gated::NeedsConfirmation(asks) = jnana_db::Gated::<()>::confirm_for_test(vec![unbounded()], 7) else { unreachable!() };
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_confirmation(Engine::Postgres, asks, Some(0), Vec::new(), window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()), "you are asked");
+    }
+
     /// A reason whose press reached no start marks no later run.
     #[gpui_kit::test]
     fn an_agents_unused_reason_marks_no_run(cx: &mut TestAppContext) {
@@ -5424,9 +5439,6 @@ mod query_results {
 /// The grid's empty body: drawn by the grid, or left to the host.
 mod empty_body {
     use gpui_kit::component::table::{DataTable, TableState};
-    // A glob from the parent does not carry a sibling module's trait
-    // imports, and `cx.new` lives on this one.
-    use gpui_kit::AppContext as _;
     use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window};
 
     use super::*;
@@ -5493,7 +5505,7 @@ mod empty_body {
 mod still_grid {
     use gpui_kit::component::table::TableState;
     use gpui_kit::{
-        AppContext as _, Bounds, Context, ElementId, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render,
+        Bounds, Context, ElementId, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render,
         ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _, TouchPhase, Window, point, px, rems,
     };
 
@@ -6267,7 +6279,7 @@ mod still_grid {
 /// A temporal column shows its whole value, however late a longer one comes.
 mod temporal_widths {
     use gpui_kit::component::table::TableState;
-    use gpui_kit::{AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Window, point, px};
+    use gpui_kit::{Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Window, point, px};
 
     use super::*;
     use crate::grid::ResultsGrid;

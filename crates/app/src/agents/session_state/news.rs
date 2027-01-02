@@ -14,7 +14,7 @@
 //! `transaction`, `app_state`), and writing acts down (the parts that act).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::hash::{DefaultHasher, Hasher as _};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};

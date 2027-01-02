@@ -7,7 +7,7 @@
 //! `foreign_keys`) through the metadata lane, like `list_objects`.
 
 use gpui_kit::AsyncApp;
-use jnana_connections::{ConnStatus, ConnectionRegistry, MetaSource};
+use jnana_connections::{ConnStatus, ConnectionRegistry};
 use jnana_db::{ForeignKey, MetaRequest};
 use serde_json::{Value, json};
 

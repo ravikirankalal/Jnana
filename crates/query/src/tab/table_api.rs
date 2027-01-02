@@ -139,7 +139,7 @@ impl QueryTab {
         // An agent's load already on its way (waiting for its connection, or
         // queued) stays its starter's.
         if let Some(yours) = yours
-            && self.pending.is_none()
+            && !self.is_waiting_for_connection()
             && !(self.table_run_queued && self.agent_table_run.is_some())
         {
             self.table_run_yours = yours;

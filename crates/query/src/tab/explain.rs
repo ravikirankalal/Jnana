@@ -34,6 +34,12 @@ impl QueryTab {
         if self.is_table_tab() {
             return;
         }
+        // Nor does its wait stand under the last run's agent (one of the
+        // agent's going or waiting keeps its name).
+        if !self.is_running() && !self.is_waiting_for_connection() && self.confirming.is_none() {
+            self.run_by = None;
+            self.run_by_you = true;
+        }
         // Explain is yours alone: never tagged with an agent's step here.
         let req = RunRequest { agent: None, ..self.run_request(cx) };
         self.explain_with(analyze, req, window, cx);

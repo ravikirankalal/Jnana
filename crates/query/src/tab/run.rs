@@ -103,6 +103,9 @@ impl QueryTab {
             if !by_agent && self.run_by.is_some() {
                 self.end_wait(cx);
                 self.pending = None;
+                // Nor its answered questions: on the same statement, you
+                // are still asked yours.
+                self.preconfirmed = None;
                 self.agent_wait_replaced = true;
             }
         }

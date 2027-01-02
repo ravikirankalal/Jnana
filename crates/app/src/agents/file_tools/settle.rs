@@ -27,7 +27,8 @@ pub(super) fn settle_when_ended(file: &Entity<QueryTab>, ix: usize, after: u64, 
     cx.update(|cx| {
         let Some(connection) = file.read(cx).connection(cx) else { return };
         let end = Settle { tab: file.entity_id().as_u64(), connection, ix, after, slow };
-        let busy = |f: &QueryTab| f.is_running() || f.is_waiting_for_connection();
+        // Replaced by the user's press: over, whatever the tab does for them.
+        let busy = |f: &QueryTab| !f.agent_wait_replaced() && (f.is_running() || f.is_waiting_for_connection());
         if !busy(file.read(cx)) {
             end.settle(never_sent(file.read(cx)), cx);
             return;
@@ -64,10 +65,16 @@ pub(super) fn settle_when_ended(file: &Entity<QueryTab>, ix: usize, after: u64, 
     });
 }
 
+/// The user's press took the place of the run while it waited.
+const REPLACED: &str = "not run: the user ran something here";
+
 /// Why the tab says nothing was sent, when it does: the file changed under
 /// the card, or Jnana couldn't connect (its connect row with the driver's
 /// error, `show_driver_problem`, not "Reconnecting…").
 fn never_sent(f: &QueryTab) -> Option<&'static str> {
+    if f.agent_wait_replaced() {
+        return Some(REPLACED);
+    }
     if f.off_card() {
         return Some("not run: the file changed");
     }
@@ -112,7 +119,10 @@ impl Settle {
             .map(|s| s.trim().trim_end_matches(';').trim())
             .filter(|s| !s.is_empty())
             .is_some_and(|s| ended.iter().any(|e| e.sql.contains(s)));
-        let outcome = if ended.iter().any(|e| e.cancelled_by.is_some() || jnana_activity::groups::cancelled(e)) {
+        // Replaced: what is logged since is the user's own.
+        let outcome = if never_sent == Some(REPLACED) {
+            REPLACED
+        } else if ended.iter().any(|e| e.cancelled_by.is_some() || jnana_activity::groups::cancelled(e)) {
             "stopped"
         } else if ended.iter().any(|e| e.status.is_err()) {
             "failed"
