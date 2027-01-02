@@ -41,6 +41,20 @@ impl RanBy {
     }
 }
 
+/// Terminal `tab` closed: its blocks go with it.
+pub(crate) fn forget_tab_rows(tab: EntityId, cx: &mut App) {
+    if cx.try_global::<RanBy>().is_some() {
+        cx.global_mut::<RanBy>().0.retain(|(of, _), _| *of != tab);
+    }
+}
+
+/// Session `token` ended for good: nobody asks for its blocks' rows again.
+pub(crate) fn forget_session_rows(token: &str, cx: &mut App) {
+    if cx.try_global::<RanBy>().is_some() {
+        cx.global_mut::<RanBy>().0.retain(|_, by| by != token);
+    }
+}
+
 /// The table to type for `b`, asked for by the session that ran it or not
 /// (`its_own`): only of a run of the agent's, never of what the user ran.
 fn typed_table(b: &Block, its_own: bool) -> Option<&Table> {

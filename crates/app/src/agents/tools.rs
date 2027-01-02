@@ -48,6 +48,7 @@ mod rows_json;
 pub(super) use rows_json::{MAX_BYTES, add_rows, without_rows};
 mod block_rows;
 use block_rows::attach_rows;
+pub(crate) use block_rows::{forget_session_rows, forget_tab_rows};
 mod open;
 pub(super) use open::open_terminal;
 #[cfg(test)]

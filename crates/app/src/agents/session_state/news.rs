@@ -621,14 +621,6 @@ pub(in crate::agents) fn released(token: &str, connection: Uuid, cx: &mut App) {
     seen.connections.remove(&connection);
 }
 
-/// The agent itself ends the open transaction on `connection` (a rollback
-/// Jnana sends at its request): written down as its own, for whoever hears
-/// how it ended.
-pub(in crate::agents) fn agent_ended(client: ClientId, connection: Uuid, cx: &mut App) {
-    let Some(token) = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client)) else { return };
-    acts::record(Subject::Connection(connection), Did::Ended, Some(Who::Agent(token.into())), cx);
-}
-
 /// The agent's own `release_file`: the tab is the user's again, which the
 /// call's answer says.
 pub(in crate::agents) fn gave_back(client: ClientId, tab: EntityId, cx: &mut App) {
@@ -672,14 +664,10 @@ pub(in crate::agents) fn transaction_ended(key: SessionKey, e: &Ended, t: &Targe
             "jnana" if server => By::Server,
             "jnana" => By::Jnana,
             _ => {
-                // What was written down for this end, each press once: the
-                // agent's own rollback for the connection, the user's press
-                // in the tab.
+                // What was written down in the tab for this end (the user's
+                // press, an agent's rollback), each once.
                 let mut explained = cx.default_global::<News>().sessions.get_mut(&who.token).map(|s| std::mem::take(&mut s.explained)).unwrap_or_default();
-                let mut said = explain(&written, &mut explained, Subject::Connection(key.connection), Did::Ended, &who.token);
-                if said == By::Unknown {
-                    said = explain(&written, &mut explained, Subject::Tab(id), Did::Ended, &who.token);
-                }
+                let said = explain(&written, &mut explained, Subject::Tab(id), Did::Ended, &who.token);
                 if let Some(session) = cx.default_global::<News>().sessions.get_mut(&who.token) {
                     session.explained = explained;
                 }

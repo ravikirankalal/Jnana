@@ -507,7 +507,7 @@ fn holds_nothing(key: SessionKey, cx: &App) -> Option<&'static str> {
 /// on the user. With `rollback: true` Jnana rolls it back now, without a
 /// card, on a step of its own; otherwise the answer says the agent may.
 /// The answer, and the step's outcome.
-async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: bool, client: ClientId, cx: &mut AsyncApp) -> (Value, &'static str) {
+async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: bool, client: ClientId, cx: &mut AsyncApp) -> (Value, &'static str) {
     if !rollback {
         let mut v = still_open(Some(0), 0);
         v["holds_nothing"] = json!(true);
@@ -519,10 +519,17 @@ async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: b
         return (v, "holds nothing to save");
     }
     cx.update(|cx| {
-        // The agent's rollback, written down as its own before it goes.
-        super::session_state::news::agent_ended(client, key.connection, cx);
         let txns = jnana_query::txn::Transactions::ensure(cx);
-        txns.update(cx, |t, cx| t.rollback(key, txn, cx));
+        let sent = txns.update(cx, |t, cx| {
+            let free = !t.is_busy(key);
+            t.rollback(key, txn, cx);
+            free && t.is_busy(key)
+        });
+        // Written down as the agent's only when it went: a session busy
+        // with another end takes nothing, and its end isn't the agent's.
+        if sent {
+            super::session_state::news::agent_did(client, jnana_connections::acts::Did::Ended, tab, cx);
+        }
     });
     let mut out = watch_transaction(client, key, txn, Duration::from_secs(5), cx).await;
     let done = out["status"] != "still_open";
@@ -576,7 +583,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::file_tools::begin_step(client, &file, what, reason, "is working in this file with you.", AgentState::Idle, cx)?;
         super::record::claim_file(args, &file, ix, cx);
-        let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
+        let (mut out, outcome) = end_empty(file.entity_id(), key, txn, why, rollback, client, cx).await;
         super::file_tools::finish(&file, ix, Some(outcome.into()), cx);
         out["step"] = json!(step);
         out["file"] = json!(id.as_u64());
@@ -656,7 +663,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, what, &reason, AgentState::Idle, cx);
         super::record::claim_tab(args, &tab, ix, cx);
-        let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
+        let (mut out, outcome) = end_empty(tab.entity_id(), key, txn, why, rollback, client, cx).await;
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(outcome.into()), cx)));
         out["step"] = json!(step);
         return Ok(out);

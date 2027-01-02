@@ -626,9 +626,6 @@ impl Transactions {
         self.book.pending(connection)
     }
 
-    /// `connection`'s open transaction with writes in it, whether or not
-    /// the connection confirms commits: what a query tab's Commit bar
-    /// shows (see [`OpenTxn::has_writes`]).
     /// Writes down that the user pressed Commit or Roll back (the bar, its
     /// question) for `connection`'s open transaction. Said by whoever is the
     /// user's own control: [`Self::commit`] and [`Self::rollback`] are also
@@ -639,6 +636,9 @@ impl Transactions {
         }
     }
 
+    /// `connection`'s open transaction with writes in it, whether or not
+    /// the connection confirms commits: what a query tab's Commit bar
+    /// shows (see [`OpenTxn::has_writes`]).
     pub fn uncommitted(&self, connection: SessionKey) -> Option<&PendingCommit> {
         self.book.open(connection).filter(|p| p.has_writes())
     }

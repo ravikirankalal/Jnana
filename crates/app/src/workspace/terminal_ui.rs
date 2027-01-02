@@ -400,6 +400,7 @@ impl Workspace {
             super::record_users(jnana_connections::acts::Did::Closed, tab.entity_id(), cx);
         }
         self.remember_agent_blocks(tab, cx);
+        crate::agents::tools::forget_tab_rows(tab.entity_id(), cx);
         let next = self.next_front_after_close(tab.entity_id());
         let (connection, _) = self.terminals.remove(ix);
         self.forget_in_bar(tab.entity_id());
@@ -524,6 +525,7 @@ impl Workspace {
         self.terminals.retain(|(c, _)| *c != connection);
         for tab in tabs {
             crate::agents::tab_return::note_closed_terminal(tab.entity_id(), connection, cx);
+            crate::agents::tools::forget_tab_rows(tab.entity_id(), cx);
             self.terminal_subscriptions.remove(&tab.entity_id());
             self.terminal_numbers.remove(&tab.entity_id());
             self.conns.clear_other(tab.entity_id().as_u64());
