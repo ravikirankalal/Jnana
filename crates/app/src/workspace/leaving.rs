@@ -232,6 +232,12 @@ impl Workspace {
             failed.push((format!("The text of {drafts} untitled tab(s) couldn\u{2019}t be saved"), "It is lost."));
         }
         for tab in self.every_query_tab() {
+            // Never written over unasked: the question says so.
+            if tab.read(cx).changed_on_disk() {
+                let words = jnana_query::NotWritten::ChangedOnDisk.words(&tab.read(cx).title());
+                failed.push((words, "Its latest edits are lost."));
+                continue;
+            }
             if let Err(e) = crate::scripts::save_now(&tab, cx) {
                 log::warn!("couldn\u{2019}t save before leaving: {e:#}");
                 failed.push((format!("{} couldn\u{2019}t be saved: {e}", tab.read(cx).title()), "Its latest edits are lost."));

@@ -649,6 +649,15 @@ impl Transactions {
         self.book.open(connection)
     }
 
+    /// For headless tests: a COMMIT of `connection` is in flight, and the
+    /// server never answers.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_commit_under_way(&mut self, connection: SessionKey, cx: &mut Context<Self>) {
+        let ending = Ending { _work: Task::ready(()), _clock: Task::ready(()), esc: Default::default(), commit: true, told: None };
+        self.busy.insert(connection, ending);
+        cx.notify();
+    }
+
     /// Whether a commit or rollback of `connection` is in flight.
     pub fn is_busy(&self, connection: SessionKey) -> bool {
         self.busy.contains_key(&connection)

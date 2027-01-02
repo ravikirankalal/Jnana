@@ -23,7 +23,7 @@ use gpui_kit::{
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems, transparent_black,
 };
 use jnana_connections::ConnectionRegistry;
-use jnana_query::QueryTab;
+use jnana_query::{NotWritten, QueryTab};
 use jnana_ui::system::{ActionCard, Answers, DialogWords, Question as _};
 use uuid::Uuid;
 
@@ -541,14 +541,14 @@ impl Workspace {
     pub(super) fn ask_over_failed_save(
         &mut self,
         tab: &Entity<QueryTab>,
-        reason: &str,
+        reason: &NotWritten,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let name = tab.read(cx).title();
         let title: SharedString = format!("Close {name}?").into();
-        let what = format!("{name} couldn\u{2019}t be saved: {reason}");
+        let what = reason.words(&name);
         let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>>>> =
             Rc::new(RefCell::new(Some(Box::new(then))));
         let this = cx.entity().downgrade();

@@ -297,6 +297,25 @@ fn close_other_tabs_asks_about_an_open_change_first(cx: &mut TestAppContext) {
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids()), vec![schema], "the schema tab alone");
 }
 
+/// A COMMIT under way is asked about first, as closing its tab alone does:
+/// no Roll back is offered for it.
+#[gpui_kit::test]
+fn close_other_tabs_asks_about_a_commit_under_way(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
+    ui.press(cx, "secondary-t");
+    cx.update(|cx| Transactions::ensure(cx).update(cx, |t, cx| t.simulate_commit_under_way(SessionKey::first(id), cx)));
+    let before = ui.tabs(cx);
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::CloseOtherTabs, window, cx)));
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(body.contains("unknown") && !shown(window, "tx-guard-rollback"), "{body}");
+    });
+    ui.click(cx, "tx-guard-cancel");
+    assert_eq!(ui.tabs(cx), before);
+}
+
 #[gpui_kit::test]
 fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext) {
     let ui = boot(cx);

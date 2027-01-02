@@ -6,12 +6,11 @@
 //! Close tabs to the right and session.txt all read this order.
 //!
 //! The tabs themselves stay where they are kept (`ConnTabs` for query tabs,
-//! `terminals`); this keeps only their order, by entity id, and closes the
-//! tabs right of one. A tab it hasn't seen (none should be) goes last, in the
-//! old order.
+//! `terminals`); this keeps only their order, by entity id. A tab it hasn't
+//! seen (none should be) goes last, in the old order.
 //!
-//! Not here: the menus that ask (tab_chrome.rs, terminal_ui.rs), how a tab of
-//! each kind closes (files.rs, terminal_ui.rs, schema_ui.rs, edit_ui.rs).
+//! Not here: closing several at once (close_others.rs), how a tab of each
+//! kind closes (files.rs, terminal_ui.rs, schema_ui.rs, edit_ui.rs).
 
 use gpui_kit::{Entity, EntityId};
 use jnana_query::QueryTab;
@@ -191,25 +190,6 @@ impl Workspace {
             Some(ix) => bar.split_off(ix + 1),
             None => Vec::new(),
         }
-    }
-
-    /// A tab's menu, "Close tabs to the right": each tab after tab `id`, as
-    /// its own close (a transaction or unsaved text still asks).
-    pub(super) fn close_tabs_right_of(&mut self, id: EntityId, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) {
-        let Some(connection) = self.conns.active_id() else { return };
-        let right = self.tabs_right_of(connection, id);
-        // Edit schema tabs go last: one with a draft asks.
-        let edits: Vec<_> = right.iter().filter_map(|t| if let BarTab::Edit(t) = t { Some(t.clone()) } else { None }).collect();
-        for tab in right {
-            log::info!("tab close asked: Close tabs to the right");
-            match tab {
-                BarTab::Query(q) => self.request_close_query_tab(&q, window, cx),
-                BarTab::Terminal(t) => self.request_close_terminal(&t, window, cx),
-                BarTab::Schema(t) => self.close_schema(&t, window, cx),
-                BarTab::Edit(_) => {}
-            }
-        }
-        self.close_edit_tabs(edits, window, cx);
     }
 
     /// The tab in front of `connection` among [`Self::bar_tabs`]; `None`

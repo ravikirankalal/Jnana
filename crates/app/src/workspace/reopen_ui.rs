@@ -24,8 +24,9 @@ const KEPT: usize = 20;
 pub(crate) enum Closed {
     /// A file tab, and the name its tab had.
     File { path: PathBuf, title: String },
-    /// A file tab closed with text its file never got (the save failed).
-    Unsaved { path: PathBuf, title: String, text: String },
+    /// A file tab closed with text its file never got: the save failed, or
+    /// the file had changed on disk.
+    Unsaved { path: PathBuf, title: String, text: String, changed_on_disk: bool },
     /// An untitled tab's text, the name the user gave it and the number it
     /// had ("Query 6").
     Text { text: String, name: Option<String>, number: Option<usize> },
@@ -65,7 +66,7 @@ impl Workspace {
         } else if let Some(path) = t.file_path() {
             let (path, title) = (path.to_path_buf(), t.title().to_string());
             match t.unwritten_text(cx) {
-                Some(text) => Closed::Unsaved { path, title, text },
+                Some(text) => Closed::Unsaved { path, title, text, changed_on_disk: t.changed_on_disk() },
                 None => Closed::File { path, title },
             }
         } else {
@@ -162,10 +163,10 @@ impl Workspace {
             Closed::File { path, .. } => {
                 self.show_note(&format!("{} is no longer there.", path.display()), window, cx);
             }
-            Closed::Unsaved { path, text, .. } if path.is_file() => {
+            Closed::Unsaved { path, text, changed_on_disk, .. } if path.is_file() => {
                 let tab = scripts::open_file_tab(&path, connection, window, cx);
                 self.add_tab(connection, tab.clone(), window, cx);
-                tab.update(cx, |tab, cx| tab.restore_unwritten(text, window, cx));
+                tab.update(cx, |tab, cx| tab.restore_unwritten(text, changed_on_disk, window, cx));
             }
             // The file itself is gone or unreadable: the text still comes
             // back, in an untitled tab.

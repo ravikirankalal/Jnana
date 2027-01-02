@@ -11,9 +11,14 @@
 //! connection. With nothing at stake it closes at once, and the status bar
 //! offers Reopen.
 //!
+//! The same dialog, with only what would stop, asks before several tabs close
+//! together ("Close 3 tabs to the right?"; `close_others.rs`).
+//!
 //! Not here: what is written and remembered (`restore_ui.rs`), the close
 //! itself (`workspace.rs`), ending a session with the tabs kept
 //! (`connection.rs`), the status bar's note (`status_bar.rs`).
+
+use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -31,8 +36,12 @@ use jnana_query::QueryTab;
 use jnana_ui::system::{AgentMark, Answers, DialogWords, MarkColumn, MarkKind, Question as _, StateMark};
 use uuid::Uuid;
 
+use super::bar_order::BarTab;
 use super::{Workspace, connection};
 use crate::agents::closing::Gone;
+
+/// What the question's go button runs.
+type Then = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 /// One thing closing would cost.
 struct Stake {
@@ -115,15 +124,29 @@ impl Workspace {
         // Edits that can't reach their file.
         for tab in &queries {
             // Tried once more first: a save that works now loses nothing.
-            let failed = tab.update(cx, |t, cx| t.save_for_close(cx));
-            let title = self.query_tab_title(id, tab, cx);
-            let words = match failed {
-                Some(reason) => format!("{title} couldn\u{2019}t be saved: {reason}. Its latest edits are lost"),
-                None if tab.read(cx).edits_unsavable(cx) => format!("Your edits to {title} are lost"),
-                None => continue,
-            };
+            let Some(why) = tab.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
+            let words = format!("{}. Its latest edits are lost", why.words(&self.query_tab_title(id, tab, cx)));
             stakes.push(Stake { mark: Mark::State(MarkKind::Failed), words: words.into(), show: Some(Review::Query(tab.clone())) });
         }
+        stakes.extend(self.stop_stakes(id, &queries, &terminals, cx));
+        // One that has left is not connected: closing takes nothing from it.
+        if let Some(hold) = crate::agents::hold_of(id, cx).filter(|h| h.left.is_none()) {
+            let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
+            stakes.push(Stake { words: format!("{agent} loses the connection").into(), mark: Mark::Agent(agent), show: None });
+        }
+        stakes
+    }
+
+    /// What closing these tabs of `id` would stop: statements running, and
+    /// what an agent waits for the user to answer.
+    fn stop_stakes(
+        &self,
+        id: Uuid,
+        queries: &[Entity<QueryTab>],
+        terminals: &[Entity<jnana_terminal::TerminalTab>],
+        cx: &mut Context<Self>,
+    ) -> Vec<Stake> {
+        let mut stakes = Vec::new();
         // What runs stops.
         let mut running: Vec<(SharedString, Review)> =
             queries.iter().filter(|q| q.read(cx).is_running()).map(|q| (self.query_tab_title(id, q, cx), Review::Query(q.clone()))).collect();
@@ -141,14 +164,14 @@ impl Workspace {
             program.or_else(|| holder.clone()).map_or_else(|| "The agent".to_string(), |p| crate::agents::shown_name(Some(id), &p, cx))
         };
         let mut waiting: Vec<(String, &str, Review)> = Vec::new();
-        for t in &terminals {
+        for t in terminals {
             let tab = t.read(cx);
             if tab.awaits_approval() || tab.ask().is_some() {
                 let program = tab.agent_name().map(str::to_string);
                 waiting.push((named(program, cx), "statement", Review::Terminal(t.clone())));
             }
         }
-        for q in &queries {
+        for q in queries {
             let tab = q.read(cx);
             if let Some(agent) = tab.delete_asking() {
                 waiting.push((named(Some(agent.to_string()), cx), "deletion", Review::Query(q.clone())));
@@ -160,12 +183,30 @@ impl Workspace {
             let words = format!("{agent}\u{2019}s {what} waiting for your answer won\u{2019}t run");
             stakes.push(Stake { mark: Mark::State(MarkKind::Waiting), words: words.into(), show: Some(review) });
         }
-        // One that has left is not connected: closing takes nothing from it.
-        if let Some(hold) = crate::agents::hold_of(id, cx).filter(|h| h.left.is_none()) {
-            let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
-            stakes.push(Stake { words: format!("{agent} loses the connection").into(), mark: Mark::Agent(agent), show: None });
-        }
         stakes
+    }
+
+    /// Before several tabs of `id` close together: where that would stop
+    /// something, one question naming each, then `then`; at once otherwise.
+    /// Open changes and unsaved text are asked about tab by tab afterwards.
+    pub(super) fn ask_before_stopping(
+        &mut self,
+        id: Uuid,
+        closing: &[BarTab],
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let queries: Vec<Entity<QueryTab>> = closing.iter().filter_map(|t| if let BarTab::Query(q) = t { Some(q.clone()) } else { None }).collect();
+        let terminals: Vec<_> = closing.iter().filter_map(|t| if let BarTab::Terminal(t) = t { Some(t.clone()) } else { None }).collect();
+        let stakes = self.stop_stakes(id, &queries, &terminals, cx);
+        if stakes.is_empty() {
+            then(self, window, cx);
+            return;
+        }
+        let go = if closing.len() == 1 { "Close tab" } else { "Close tabs" };
+        self.ask_over_stakes(id, title.into(), stakes, go, Rc::new(then), window, cx);
     }
 
     /// Close connection, from anywhere: at once with nothing at stake, else
@@ -181,8 +222,29 @@ impl Workspace {
         }
         let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
         let title: SharedString = format!("Close {name}?").into();
+        let close = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            // Said above: not asked about, and not rolled back.
+            ws.let_go_of_commits(Some(id), cx);
+            let applying = ws.applying_edits(Some(id), cx);
+            ws.stop_applying_then(applying, window, cx, move |ws, window, cx| ws.close_rolling_back(id, window, cx));
+        };
+        self.ask_over_stakes(id, title, stakes, "Close connection", Rc::new(close), window, cx);
+    }
+
+    /// The dialog of `stakes` on `id`: a line each with its Show, then Cancel
+    /// and `go_label`, which runs `then`.
+    fn ask_over_stakes(
+        &mut self,
+        id: Uuid,
+        title: SharedString,
+        stakes: Vec<Stake>,
+        go_label: &'static str,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let said: SharedString = stakes.iter().map(|s| format!("{}.", s.words)).collect::<Vec<_>>().join(" ").into();
-        let stakes = std::rc::Rc::new(stakes);
+        let stakes = Rc::new(stakes);
         let this = cx.entity().downgrade();
         // 440px as drawn (at Jnana's 15px rem), as the transaction guard.
         let width = rems(29.3333).to_pixels(window.rem_size());
@@ -227,15 +289,10 @@ impl Workspace {
                 })
                 .collect();
             let go = {
-                let this = this.clone();
+                let (this, then) = (this.clone(), then.clone());
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
                     window.close_dialog(cx);
-                    _ = this.update(cx, |ws, cx| {
-                        // Said above: not asked about, and not rolled back.
-                        ws.let_go_of_commits(Some(id), cx);
-                        let applying = ws.applying_edits(Some(id), cx);
-                        ws.stop_applying_then(applying, window, cx, move |ws, window, cx| ws.close_rolling_back(id, window, cx));
-                    });
+                    _ = this.update(cx, |ws, cx| then(ws, window, cx));
                 }
             };
             dialog
@@ -259,7 +316,7 @@ impl Workspace {
                         .w_full()
                         .child(div().flex_1())
                         .child(Button::new("close-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("close-go").danger().label("Close connection").on_click(go)),
+                        .child(Button::new("close-go").danger().label(go_label).on_click(go)),
                 )
         });
     }

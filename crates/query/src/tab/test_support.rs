@@ -88,6 +88,17 @@ impl QueryTab {
         self.say_past_limit(Some(words.into()), cx);
     }
 
+    /// The tab's file was written elsewhere with `disk` while its own edits
+    /// waited: what the watcher and its check end in, without either.
+    pub fn simulate_changed_on_disk(&mut self, disk: &str, cx: &mut Context<Self>) {
+        let Some(file) = self.file.as_mut() else { return };
+        file.saver.update(cx, |saver, cx| saver.discard(cx));
+        std::fs::write(&file.path, disk).expect("the file takes the other text");
+        file.note_sent(disk);
+        file.disk_change = Some(disk.to_string());
+        cx.notify();
+    }
+
     /// Puts `handle` in the tab as its running run (no server): closing the
     /// tab, or Cancel, reaches it. (The flag is kept for callers: Stop is
     /// never off, also where the server can't be told.)

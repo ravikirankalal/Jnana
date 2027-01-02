@@ -1,14 +1,15 @@
-//! "Close other tabs": keeps the tab in front, whatever its kind, and closes
-//! the connection's others of every kind, asking first what closing each one
-//! by one would ask (a change open, edits not committed, a save that fails,
-//! unsaved text, an Edit schema draft). Cancel stops there.
+//! "Close other tabs" and "Close tabs to the right": closes several tabs of
+//! the connection at once, keeping the tab in front, whatever its kind. First
+//! one question where something would stop, then what closing each one by one
+//! would ask (a COMMIT under way, edits not committed, a change open, a save
+//! that fails, unsaved text, an Edit schema draft). Cancel stops there.
 //!
 //! Not here: the menu items and the ⌘K entry that ask for it (tab_chrome.rs,
-//! palette), how one tab of each kind closes (workspace.rs, files.rs,
-//! terminal_ui.rs, schema_ui.rs, edit_ui.rs), Close tabs to the right
-//! (bar_order.rs).
+//! palette), the question's dialog (disconnect_ui.rs), how one tab of each
+//! kind closes (workspace.rs, files.rs, terminal_ui.rs, schema_ui.rs,
+//! edit_ui.rs).
 
-use gpui_kit::{Context, Entity, Window};
+use gpui_kit::{Context, Entity, EntityId, Window};
 use jnana_query::QueryTab;
 use uuid::Uuid;
 
@@ -25,7 +26,35 @@ impl Workspace {
         let mut others = self.bar_tabs(connection);
         let Some(front) = self.bar_front(connection, &others) else { return };
         let keep = others.remove(front);
-        self.close_others(connection, keep, others, window, cx);
+        let title = match others.len() {
+            0 => return,
+            1 => "Close 1 other tab?".to_string(),
+            n => format!("Close {n} other tabs?"),
+        };
+        self.close_several(connection, keep, others, title, window, cx);
+    }
+
+    /// A tab's menu, "Close tabs to the right": the tabs after tab `id`, the
+    /// one in front.
+    pub(super) fn close_tabs_right_of(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.conns.active_id() else { return };
+        let Some(keep) = self.bar_tabs(connection).into_iter().find(|t| t.entity_id() == id) else { return };
+        let right = self.tabs_right_of(connection, id);
+        let title = match right.len() {
+            0 => return,
+            1 => "Close 1 tab to the right?".to_string(),
+            n => format!("Close {n} tabs to the right?"),
+        };
+        self.close_several(connection, keep, right, title, window, cx);
+    }
+
+    /// Asks once where closing `closing` would stop something, then asks tab
+    /// by tab and closes them.
+    fn close_several(&mut self, connection: Uuid, keep: BarTab, closing: Vec<BarTab>, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = closing.clone();
+        self.ask_before_stopping(connection, &tabs, title, window, cx, move |this, window, cx| {
+            this.close_others(connection, keep.clone(), closing.clone(), window, cx)
+        });
     }
 
     /// `closing` is fixed when the person asks: a tab opened while a question
@@ -55,9 +84,9 @@ impl Workspace {
         self.close_others_after_unsaved(connection, keep, closing, unsaved, window, cx);
     }
 
-    /// Asks about the first tab of `closing` with edits not committed or a
-    /// change open on a session `keep` doesn't share, with that tab in front;
-    /// whether it asked. The answer starts over; Cancel stops.
+    /// Asks about the first tab of `closing` with a COMMIT under way, edits
+    /// not committed or a change open on a session `keep` doesn't share, with
+    /// that tab in front; whether it asked. The answer starts over; Cancel stops.
     fn ask_about_a_change(
         &mut self,
         connection: Uuid,
@@ -79,13 +108,16 @@ impl Workspace {
         for tab in closing {
             let key = match tab {
                 BarTab::Query(q) => {
-                    let let_go = q.read(cx).session_key(cx).is_some_and(|key| jnana_query::txn::is_let_go(key, cx));
-                    if q.read(cx).has_unapplied_edits(cx) && !let_go {
+                    let own = q.read(cx).session_key(cx);
+                    let let_go = own.is_some_and(|key| jnana_query::txn::is_let_go(key, cx));
+                    // It can't be taken back: asked first, with no Roll back.
+                    let committing = own.filter(|key| !let_go && jnana_query::txn::commit_under_way(*key, cx));
+                    if committing.is_none() && q.read(cx).has_unapplied_edits(cx) && !let_go {
                         self.bring_tab_forward(tab, window, cx);
                         q.update(cx, |t, cx| t.ask_before_closing(again, window, cx));
                         return true;
                     }
-                    closing_ends_transaction(q, cx)
+                    committing.or_else(|| closing_ends_transaction(q, cx))
                 }
                 BarTab::Terminal(t) => terminal_close_asks(t, cx),
                 BarTab::Schema(_) | BarTab::Edit(_) => None,
@@ -140,7 +172,7 @@ impl Workspace {
         let mut edits = Vec::new();
         // Each as its own close, so ⌘⇧T brings it back and an agent is told.
         for tab in closing {
-            log::info!("tab close asked: Close other tabs");
+            log::info!("tab close asked: with others (Close other tabs, or to the right)");
             match tab {
                 BarTab::Query(q) => self.close_query_tab(&q, window, cx),
                 BarTab::Terminal(t) => self.close_terminal(&t, window, cx),

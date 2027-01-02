@@ -489,6 +489,124 @@ fn closing_a_tab_whose_save_fails_asks_and_loses_nothing(cx: &mut TestAppContext
     assert_eq!(back.read_with(cx, |t, cx| t.sql(cx)), text, "reopened with what was typed");
 }
 
+/// Whether some words drawn now contain `text`.
+fn says(ui: &Ui, cx: &mut TestAppContext, text: &str) -> bool {
+    ui.look(cx, |w, _| w.find_all_by_role(gpui_kit::Role::Label).iter().any(|e| e.value().is_some_and(|v| v.contains(text))))
+}
+
+const CHANGED: &str = "changed on disk; your edits aren’t saved";
+
+/// A script open in a tab with an edit of the tab's own, its file written
+/// elsewhere meanwhile; the tab, the file and the tab's text.
+fn a_script_changed_on_disk(ui: &Ui, cx: &mut TestAppContext, name: &str) -> (gpui_kit::Entity<jnana_query::QueryTab>, std::path::PathBuf, String) {
+    let id = profile().id;
+    let dir = config_dir().join(format!("changed-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    ui.type_text(cx, " -- mine");
+    cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("SELECT 2;", cx)));
+    cx.run_until_parked();
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    (tab, path, text)
+}
+
+#[gpui_kit::test]
+fn a_file_changed_on_disk_is_asked_about_and_keeps_its_text(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let (tab, path, text) = a_script_changed_on_disk(&ui, cx, "daily.sql");
+    let disk = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+
+    // The connection and quitting say it, and write over nothing.
+    ask(&ui, cx, id);
+    assert!(says(&ui, cx, CHANGED) || ui.look(cx, |w, _| w.find("close-line-0").value().is_some_and(|v| v.contains(CHANGED))));
+    ui.click(cx, "close-cancel");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(says(&ui, cx, CHANGED), "quit asks");
+    ui.click(cx, "quit-warning-quiet");
+    assert_eq!(disk(&path), "SELECT 2;", "not written over");
+
+    // Closing the tab asks; Cancel keeps it.
+    ui.press(cx, "secondary-w");
+    assert!(says(&ui, cx, CHANGED), "close asks");
+    ui.click(cx, "close-unsaved-quiet");
+    assert!(ui.tabs(cx).contains(&tab));
+    ui.press(cx, "secondary-w");
+    ui.click(cx, "close-unsaved-primary");
+    assert!(!ui.tabs(cx).contains(&tab), "closed");
+
+    // It comes back with what was typed, still asking, the file as it was.
+    ui.press(cx, "secondary-shift-t");
+    let back = ui.front(cx);
+    assert_eq!(back.read_with(cx, |t, cx| t.sql(cx)), text);
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(back.read_with(cx, |t, _| t.changed_on_disk()), "Reload or Keep mine");
+    assert_eq!(disk(&path), "SELECT 2;");
+}
+
+/// "Close tabs to the right" and "Close other tabs" ask one tab after
+/// another: Cancel at the first leaves the rest.
+#[gpui_kit::test]
+fn closing_several_asks_about_a_changed_file_and_cancel_stops_there(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let first = ui.front(cx);
+    let (changed, path, _) = a_script_changed_on_disk(&ui, cx, "nightly.sql");
+    ui.press(cx, "secondary-t");
+    let last = ui.front(cx);
+    command(&ui, cx, ShellCommand::PrevQueryTab);
+    command(&ui, cx, ShellCommand::PrevQueryTab);
+    assert_eq!(ui.front(cx), first);
+
+    ui.click(cx, ElementId::from(("tab-menu", first.entity_id().as_u64())));
+    ui.click_label(cx, "Close tabs to the right");
+    assert!(says(&ui, cx, CHANGED));
+    ui.click(cx, "close-unsaved-quiet");
+    assert!(ui.tabs(cx).contains(&changed) && ui.tabs(cx).contains(&last), "nothing closed");
+
+    command(&ui, cx, ShellCommand::PrevQueryTab);
+    assert_eq!(ui.front(cx), first, "the tab before the asked one");
+    command(&ui, cx, ShellCommand::CloseOtherTabs);
+    ui.click(cx, "close-unsaved-primary");
+    assert_eq!(ui.tabs(cx), vec![first]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;");
+}
+
+/// Where closing several would stop something, one question first, as Close
+/// connection's; with nothing to stop there is none.
+#[gpui_kit::test]
+fn closing_several_asks_once_about_what_would_stop(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let first = ui.front(cx);
+    ui.press(cx, "secondary-t");
+    let running = ui.front(cx);
+    let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+    cx.update(|cx| running.update(cx, |t, cx| t.simulate_running(handle, false, cx)));
+    ui.press(cx, "secondary-t");
+
+    let title = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find("close-title").value().map(str::to_string));
+    command(&ui, cx, ShellCommand::CloseOtherTabs);
+    assert_eq!(title(&ui, cx).as_deref(), Some("Close 2 other tabs?"));
+    ui.click(cx, "close-cancel");
+    assert_eq!(ui.tabs(cx).len(), 3);
+    command(&ui, cx, ShellCommand::CloseOtherTabs);
+    ui.click(cx, "close-go");
+    assert_eq!(ui.tabs(cx).len(), 1);
+    assert!(!ui.tabs(cx).contains(&running) && !ui.tabs(cx).contains(&first));
+
+    // Nothing to stop: no question.
+    ui.press(cx, "secondary-t");
+    command(&ui, cx, ShellCommand::CloseOtherTabs);
+    assert!(!there(&ui, cx, "close-title"));
+    assert_eq!(ui.tabs(cx).len(), 1);
+}
+
 /// An agent's run that is going on when the user closes the connection ends
 /// saying so, and never as done.
 #[cfg(unix)]
