@@ -584,6 +584,113 @@ fn a_change_on_disk_under_pending_edits_asks_and_keep_mine_writes(cx: &mut TestA
     assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
 }
 
+/// A draft put back over a longer file: the statements are the draft's, and
+/// the gutter settles (it looped for ever, at every start). The count is
+/// what fails it, not a hang.
+#[gpui_kit::test]
+fn a_draft_shorter_than_its_file_does_not_loop(cx: &mut TestAppContext) {
+    let path = temp_dir("draft").join("orders.sql");
+    std::fs::write(&path, "SELECT id, total FROM orders o;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    let editor = tab.read_with(cx, |t, _| t.editor.clone());
+    let mut told = 0;
+    cx.update(|_, cx| {
+        cx.observe(&editor, move |_, _| {
+            told += 1;
+            assert!(told < 100, "the editor is told of itself for ever");
+        })
+        .detach();
+    });
+    // Shorter, as long, longer.
+    for draft in ["SELECT id, total FROM orders", "SELECT id, total FROM others o;", "SELECT id, total FROM orders o LIMIT 5;"] {
+        tab.update_in(cx, |t, window, cx| t.restore_unwritten(draft.into(), true, window, cx));
+        cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), draft);
+        assert_eq!(tab.read_with(cx, |t, _| t.cursor_statement_number()), Some(1));
+    }
+}
+
+/// Neither the autosave nor ⌘S writes over a version the watcher never
+/// reported (no watcher runs here): the bar comes, nothing is written.
+#[gpui_kit::test]
+fn a_write_never_replaces_a_version_nobody_reported(cx: &mut TestAppContext) {
+    for plain_save in [false, true] {
+        let path = temp_dir("unseen").join("unseen.sql");
+        std::fs::write(&path, "select 1;").unwrap();
+        let conn = Uuid::new_v4();
+        let file = path.clone();
+        let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+        focus_editor(&tab, cx);
+        cx.simulate_input("-- mine\n");
+        cx.run_until_parked();
+        std::fs::write(&path, "select 99;").unwrap();
+        if plain_save {
+            assert!(matches!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::Failed(_)));
+        }
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 99;", "plain ⌘S: {plain_save}");
+        tab.read_with(cx, |t, cx| {
+            assert_eq!(t.disk_version(), Some("select 99;"), "the bar asks");
+            assert!(t.is_unsaved(cx));
+        });
+        // The answer writes.
+        tab.update(cx, |t, cx| t.keep_mine(cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), tab.read_with(cx, |t, cx| t.sql(cx)));
+    }
+}
+
+/// A script that isn't UTF-8 keeps its bytes: neither the autosave, ⌘S,
+/// closing nor Save as onto itself writes it; Save as elsewhere writes UTF-8.
+#[gpui_kit::test]
+fn a_file_that_isnt_utf8_keeps_its_bytes(cx: &mut TestAppContext) {
+    const LATIN_1: &[u8] = b"-- Ums\xe4tze f\xfcr M\xe4rz\nselect 1;\n";
+    let dir = temp_dir("latin");
+    let path = dir.join("umsatz.sql");
+    std::fs::write(&path, LATIN_1).unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    assert!(tab.read_with(cx, |t, cx| t.not_utf8() && !t.is_unsaved(cx)));
+    focus_editor(&tab, cx);
+    cx.simulate_input("x");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1, "autosave");
+    assert!(tab.read_with(cx, |t, cx| t.is_unsaved(cx) && t.holds_text(cx)));
+    assert!(matches!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::Failed(_)));
+    assert_eq!(tab.update(cx, |t, cx| t.save_for_close(cx)), Some(crate::NotWritten::NotUtf8));
+    assert!(matches!(tab.update(cx, |t, cx| t.save_as(path.clone(), cx)), SaveOutcome::Failed(_)));
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1);
+    let copy = dir.join("umsatz-utf8.sql");
+    assert_eq!(tab.update(cx, |t, cx| t.save_as(copy.clone(), cx)), SaveOutcome::Saved);
+    assert!(std::fs::read_to_string(&copy).is_ok());
+    assert!(tab.read_with(cx, |t, cx| !t.not_utf8() && !t.is_unsaved(cx)));
+}
+
+/// Another tab of the same file writes back a text this one once held: it is
+/// the other's change, not this tab's own.
+#[gpui_kit::test]
+fn a_text_held_once_and_written_back_by_another_tab_is_taken(cx: &mut TestAppContext) {
+    let path = temp_dir("back").join("back.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- newer\n");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    // The other tab goes back and saves.
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    tab.update(cx, |t, cx| t.written_by_another_tab(cx));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "SELECT 1;");
+}
+
 /// QA round 3: an edit, then a run straight away (its name written above
 /// the statement before the first autosave lands). The watcher can read the
 /// file between Jnana's own writes: the text the tab opened with, or one it
@@ -1942,6 +2049,21 @@ mod confirmation_stop {
         assert_eq!(statements_run(&tab, &vcx), [Some(0), Some(1), Some(2)]);
         assert!(titles(&tab, &vcx).contains(&"Script stopped after statement 3 of 5".to_string()), "{:?}", titles(&tab, &vcx));
         assert_eq!(tab.read_with(&vcx, |t, _| t.not_run_numbers_for_test()), [4, 5]);
+    }
+
+    /// From a file that isn't UTF-8, a file run stops before the first
+    /// statement with a letter that couldn't be read, and says so.
+    #[gpui_kit::test]
+    fn a_statement_with_unread_letters_is_never_sent(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab_with(cx, "SELECT 1;\nSELECT 'M\u{FFFD}ller';\nSELECT 3;", false);
+        let path = super::temp_dir("unread").join("names.sql");
+        std::fs::write(&path, b"SELECT 1;\nSELECT 'M\xfcller';\nSELECT 3;").unwrap();
+        tab.update(&mut vcx, |t, cx| t.attach_file(path.clone(), None, cx));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        assert!(!sent.borrow().is_empty() && sent.borrow().iter().all(|s| s.0.contains("SELECT 1") && !s.0.contains('\u{FFFD}') && !s.0.contains("SELECT 3")), "{:?}", sent.borrow());
+        assert!(titles(&tab, &vcx).contains(&"Statement 2 wasn’t sent".to_string()), "{:?}", titles(&tab, &vcx));
+        assert!(tab.read_with(&vcx, |t, _| t.not_run_numbers_for_test().contains(&3)));
     }
 
     #[gpui_kit::test]

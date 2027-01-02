@@ -89,6 +89,12 @@ impl QueryTab {
         if stmt.is_empty() {
             return;
         }
+        if self.unreadable(&stmt) {
+            self.messages = vec![Message::new(Tone::Error, "Not sent", Some(crate::UNREADABLE_STATEMENT.into()))];
+            self.push_not_sent(super::not_sent::jnana_problem("Not sent", Some(crate::UNREADABLE_STATEMENT)), cx);
+            cx.notify();
+            return;
+        }
         match range {
             Some(range) => {
                 let color = cx.theme().primary.opacity(0.1);

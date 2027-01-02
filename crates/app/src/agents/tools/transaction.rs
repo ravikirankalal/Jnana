@@ -136,16 +136,34 @@ pub(in crate::agents) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &Ap
     Some(if t.agent_own_txn().is_some() {
         let limit = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).and_then(|p| p.auto_rollback);
         agents_own_transaction(txn, limit)
+    } else if t.took_agents_txn() {
+        taken_transaction(txn)
     } else {
         users_transaction(txn)
     })
+}
+
+/// Said of the agent's own transaction once the user has run a statement in
+/// it.
+pub(in crate::agents) const TAKEN: &str = "The user ran a statement in this transaction: it is theirs to commit or roll back now";
+
+fn taken_transaction(open: Value) -> Value {
+    let mut open = users_transaction(open);
+    open["message"] = json!(format!("{TAKEN}. Call wait_transaction to learn how it ended."));
+    open
 }
 
 /// The open transaction in file tab `f`'s own session, for a tool's answer,
 /// told as the user's when it isn't the agent's own.
 pub(in crate::agents) fn transaction_of_file(f: &jnana_query::QueryTab, cx: &App) -> Option<Value> {
     let txn = transaction_of(f.session_key(cx), f.connection(cx)?, cx)?;
-    Some(if f.users_txn_open(cx) { users_transaction(txn) } else { txn })
+    Some(if f.users_ran_in_agents_txn() && f.users_txn_open(cx) {
+        taken_transaction(txn)
+    } else if f.users_txn_open(cx) {
+        users_transaction(txn)
+    } else {
+        txn
+    })
 }
 
 /// A transaction the agent began itself (its BEGIN; none of the user's

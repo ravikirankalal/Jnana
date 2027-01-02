@@ -85,6 +85,7 @@ impl QueryTab {
             self.confirm_answer = None;
             self.held_commit = None;
             self.sqlplus_stop = None;
+            self.unread_rest = None;
             self.left = None;
             self.commit_allowed_for = None;
         }
@@ -130,6 +131,57 @@ impl QueryTab {
             _ => format!("{kind:?}"),
         });
         self.start_checked(kind, window, cx);
+    }
+
+    /// From a file that couldn't be read exactly, no statement holding such
+    /// letters is sent. A file run stops before the first one; `None`:
+    /// nothing is sent, and the tab says why.
+    fn before_unreadable(&mut self, kind: RunKind, cx: &mut Context<Self>) -> Option<RunKind> {
+        if kind == RunKind::Table || !self.not_utf8() {
+            return Some(kind);
+        }
+        let file = match kind {
+            RunKind::Script => self.statements.len().checked_sub(1).map(|last| (0, last)),
+            RunKind::Range(first, last) => Some((first, last)),
+            RunKind::Numbered(ix) => Some((ix, ix)),
+            _ => None,
+        };
+        let (first, texts) = match file {
+            Some((first, last)) => (first, self.statement_texts(first, last, cx)),
+            None => {
+                let editor = self.editor.read(cx);
+                let (text, selection) = (editor.value(), editor.selected_range());
+                let at = self.cursor_statement.unwrap_or(0);
+                match text.get(selection.clone()).filter(|_| !selection.is_empty()) {
+                    Some(selected) => (at, vec![selected.to_string()]),
+                    None => (at, self.statement_texts(at, at, cx)),
+                }
+            }
+        };
+        let Some(unread) = texts.iter().position(|sql| self.unreadable(sql)) else { return Some(kind) };
+        self.unread_rest = Some((first + unread, texts[unread..].to_vec()));
+        if unread > 0 {
+            let last = first + unread - 1;
+            return Some(if last == first { RunKind::Numbered(first) } else { RunKind::Range(first, last) });
+        }
+        self.next_run_reason = None;
+        self.next_run_source = None;
+        self.preconfirmed = None;
+        self.messages.clear();
+        self.say_unreadable(cx);
+        cx.emit(QueryTabEvent::RunningChanged);
+        None
+    }
+
+    /// Says which statements of a file that couldn't be read weren't sent.
+    fn say_unreadable(&mut self, cx: &mut Context<Self>) {
+        let Some((at, texts)) = self.unread_rest.take() else { return };
+        let title = format!("Statement {} wasn\u{2019}t sent", at + 1);
+        self.messages.push(Message::new(Tone::Error, title.clone(), Some(crate::UNREADABLE_STATEMENT.into())));
+        let sql = texts.first().map(|sql| sql.trim().to_string());
+        self.push_not_sent(not_sent::jnana_problem(&title, Some(crate::UNREADABLE_STATEMENT)).statement(sql).not_run(), cx);
+        self.push_not_run((at + 1..).zip(texts.into_iter().skip(1)).collect(), not_sent::Unsent::Refused, cx);
+        cx.notify();
     }
 
     /// Starts a run. What needs a yes or is refused, the session's gate
@@ -190,6 +242,8 @@ impl QueryTab {
             cx.notify();
             return;
         };
+        // A statement with letters that couldn't be read is not sent.
+        let Some(kind) = self.before_unreadable(kind, cx) else { return };
         // A SQL*Plus command is not SQL: the run stops before it.
         if self.stop_at_sqlplus(kind, window, cx) {
             return;
@@ -291,7 +345,7 @@ impl QueryTab {
         };
         // A part of a file run that asks keeps its place through a wait.
         let Some(lease) = self.lease_or_wait(id, statement, window, cx, move |this, window, cx| {
-            if this.confirm_stop.is_some() || this.sqlplus_stop.is_some() { this.start_checked(kind, window, cx) } else { this.start(kind, window, cx) }
+            if this.confirm_stop.is_some() || this.sqlplus_stop.is_some() || this.unread_rest.is_some() { this.start_checked(kind, window, cx) } else { this.start(kind, window, cx) }
         }) else {
             return;
         };
@@ -1022,6 +1076,8 @@ impl QueryTab {
         // After the front is settled: its row brings Activity forward.
         if self.confirm_stop.is_none() {
             self.end_sqlplus(before_it, cx);
+            // What the run stopped short of, its letters unread.
+            self.say_unreadable(cx);
         }
         self.after_run(cx);
         if next.is_none() {

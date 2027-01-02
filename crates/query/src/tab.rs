@@ -543,6 +543,8 @@ pub struct QueryTab {
     statements: Statements,
     /// The statement ⌘↵ runs: the one at the cursor.
     cursor_statement: Option<usize>,
+    /// The stretch the gutter band was last set to.
+    band_set: Option<std::ops::Range<usize>>,
     /// The tint down the gutter beside the cursor's statement.
     gutter_band: GutterDecorationCollection,
     /// The statement whose gutter badge is under the pointer.
@@ -626,6 +628,9 @@ pub struct QueryTab {
     held_commit: Option<HeldCommit>,
     /// The SQL*Plus command the current run stops at ([`sqlplus`]).
     sqlplus_stop: Option<SqlPlusStop>,
+    /// The statements from the first that couldn't be read from the file
+    /// (its number, their texts), left out of the current run.
+    unread_rest: Option<(usize, Vec<String>)>,
     /// What the user did that cut the last run short with the tab
     /// ([`lease`]).
     left: Option<Left>,
@@ -1007,6 +1012,7 @@ impl QueryTab {
             came_back: false,
             statements: Statements::default(),
             cursor_statement: None,
+            band_set: None,
             gutter_band,
             gutter_hover: None,
             run_kind: None,
@@ -1073,6 +1079,7 @@ impl QueryTab {
             run_by: None,
             held_commit: None,
             sqlplus_stop: None,
+            unread_rest: None,
             left: None,
             commit_allowed_for: None,
             agents_txn: false,

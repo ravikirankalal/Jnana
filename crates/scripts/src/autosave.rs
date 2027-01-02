@@ -25,6 +25,9 @@ pub enum SaveState {
 pub enum AutosaveEvent {
     Saved,
     Failed(String),
+    /// Nothing was written: the file holds this, which Jnana neither read nor
+    /// wrote. The owner asks, and drops the waiting text.
+    Changed(String),
 }
 
 /// Debounced, atomic writes of one file. Create it with `cx.new`, feed it
@@ -122,6 +125,16 @@ impl Autosaver {
         }
     }
 
+    /// `text` has just been written by other means (⌘S): nothing waits,
+    /// except that a write under way would land over it, so it goes again
+    /// after that one.
+    pub fn written(&mut self, text: String, cx: &mut Context<Self>) {
+        self.discard(cx);
+        if self.writing {
+            self.pending = Some(text);
+        }
+    }
+
     fn set_state(&mut self, state: SaveState, cx: &mut Context<Self>) {
         if self.state != state {
             self.state = state;
@@ -138,29 +151,50 @@ impl Autosaver {
         self.writing = true;
         let path = self.path.clone();
         // Before the write, so the watcher sees the file already as ours.
+        let before = watch::known(&path);
         watch::note_contents(&path, text.as_bytes());
         let write = cx.background_spawn({
             let path = path.clone();
             let text = text.clone();
-            async move { fsio::write_atomic(&path, text.as_bytes()) }
+            // The file is read first: one changed elsewhere is left alone,
+            // whether or not a watcher saw it.
+            async move {
+                match watch::changed_elsewhere(&path, before, text.as_bytes()) {
+                    Some(found) => Ok(Some(found)),
+                    None => fsio::write_atomic(&path, text.as_bytes()).map(|()| None),
+                }
+            }
         });
         self.write = Some(cx.spawn(async move |this, cx| {
             let result = write.await;
-            _ = this.update(cx, |this, cx| this.finish_write(path, text, result, cx));
+            _ = this.update(cx, |this, cx| this.finish_write(path, text, before, result, cx));
         }));
     }
 
-    fn finish_write(&mut self, path: PathBuf, text: String, result: std::io::Result<()>, cx: &mut Context<Self>) {
+    fn finish_write(&mut self, path: PathBuf, text: String, before: Option<u64>, result: std::io::Result<Option<Vec<u8>>>, cx: &mut Context<Self>) {
         self.writing = false;
         self.write = None;
+        if !matches!(result, Ok(None)) {
+            // `text` is not in the file.
+            watch::set_known(&path, before);
+        }
         match result {
-            Ok(()) => {
+            Ok(Some(found)) => {
+                log::warn!("scripts: {} changed on disk: not written over", path.display());
+                self.pending = None;
+                self.debounce = None;
+                cx.emit(AutosaveEvent::Changed(String::from_utf8_lossy(&found).into_owned()));
+            }
+            Ok(None) => {
                 if path != self.path {
                     self.settle_moved_write(&path, &text);
                 }
                 let written = self.path.clone();
                 crate::note_written(&written, cx);
                 if self.pending.is_some() {
+                    // The file holds this write's text, also where a ⌘S wrote
+                    // newer text before it landed.
+                    watch::note_contents(&written, text.as_bytes());
                     // Newer text arrived meanwhile: write it unless its
                     // debounce is still running.
                     if self.debounce.is_none() {
@@ -211,6 +245,12 @@ impl Drop for Autosaver {
     fn drop(&mut self) {
         // Closing a tab must not lose its last edit.
         if let Some(text) = self.pending.take() {
+            // Not over another program's text. (While a write is landing the
+            // file still holds the one before it.)
+            if !self.writing && watch::changed_elsewhere(&self.path, watch::known(&self.path), text.as_bytes()).is_some() {
+                log::warn!("scripts: {} changed on disk: not written over on close", self.path.display());
+                return;
+            }
             watch::note_contents(&self.path, text.as_bytes());
             if let Err(e) = fsio::write_atomic(&self.path, text.as_bytes()) {
                 log::warn!("scripts: couldn't save {} on close: {e}", self.path.display());
@@ -234,8 +274,21 @@ fn describe_error(e: &std::io::Error) -> String {
 /// Writes `text` to `path` now, atomically, as Jnana's own change (for a
 /// first save or Save As outside an [`Autosaver`]).
 pub fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
+    if not_utf8(path) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, NOT_UTF8));
+    }
+    let before = watch::known(path);
     watch::note_contents(path, text.as_bytes());
-    fsio::write_atomic(path, text.as_bytes())
+    fsio::write_atomic(path, text.as_bytes()).inspect_err(|_| watch::set_known(path, before))
+}
+
+/// Why a file that isn't UTF-8 text is never written over: read as text, its
+/// other letters are lost.
+pub const NOT_UTF8: &str = "it isn\u{2019}t UTF-8 text";
+
+/// Whether the file at `path` is there and can't be read exactly.
+pub fn not_utf8(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
 }
 
 /// Reads a script and records its text as Jnana's own, so the watcher only
@@ -295,6 +348,24 @@ mod tests {
         cx.run_until_parked();
         assert!(!old.exists(), "no second copy under the old name");
         assert_eq!(read(&new), "v3");
+    }
+
+    #[gpui_kit::test]
+    fn a_save_by_hand_during_a_write_lands_last(cx: &mut TestAppContext) {
+        let path = dir().join("daily.sql");
+        std::fs::write(&path, "v1").unwrap();
+        read_script(&path).unwrap();
+        let saver = cx.new(|_| Autosaver::new(path.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        // ⌘S while that write is under way.
+        write_script(&path, "v3").unwrap();
+        saver.update(cx, |s, cx| s.written("v3".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(read(&path), "v3");
+        // And the next autosave sees no other program's text.
+        saver.update(cx, |s, cx| s.save_now("v4".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(read(&path), "v4");
     }
 
     #[gpui_kit::test]

@@ -43,7 +43,7 @@ pub use export::{ExportFormat, abandon_exports, running_exports};
 pub use formats::{FormatOptions, ResultRows, TextFormat, not_shown_note};
 pub use grid::{EmptyNote, EmptyText, Follow, FollowEvent, FollowHandler, FollowKey, GridRequest, RequestHandler, ResultsGrid};
 pub use plan::{PlanGrid, PlanNode};
-pub use file::{NotWritten, SaveOutcome};
+pub use file::{NotWritten, SaveOutcome, UNREADABLE_STATEMENT};
 pub use jnana_scripts::SaveState;
 pub use statements::StatementKind;
 pub use messages::{Detail, Message, Problem, Tone};

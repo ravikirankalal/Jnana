@@ -217,6 +217,7 @@ impl Workspace {
                 NotWritten::ChangedOnDisk => format!("Edits not saved: {file} changed on disk"),
                 NotWritten::BeingChecked => format!("Edits not saved: {file} is being checked for changes on disk"),
                 NotWritten::Failed(reason) => format!("Edits not saved: {file} couldn\u{2019}t be saved: {reason}"),
+                NotWritten::NotUtf8 => format!("Edits not saved: {file} isn\u{2019}t UTF-8 text"),
             };
             stakes.push(Stake { mark: Mark::State(MarkKind::Failed), words: words.into(), show: Some(Review::Query(tab.clone())) });
         }

@@ -155,6 +155,39 @@ pub fn near_lines(message: &str, sql: &str) -> Vec<Line> {
     vec![mk(line, Look::ErrorStatement { prefix: 0 }), mk(format!("{}^", " ".repeat(col)), Look::Caret)]
 }
 
+/// The line of `input` (from 0) that the error of statement `sql` names;
+/// `earlier`: the statements sent before it from the same input. PostgreSQL
+/// (and a MariaDB syntax error found by its "near '…'") says a position in
+/// the statement; MySQL otherwise "at line N", Oracle only in "ORA-06550:
+/// line N" of a PL/SQL block. `None` where the server names no line.
+pub fn failed_line(input: &str, earlier: &[String], sql: &str, error: &jnana_db::DbError, engine: Engine) -> Option<usize> {
+    let mut from = 0;
+    for done in earlier {
+        if let Some(at) = input[from..].find(done.trim()) {
+            from += at + done.trim().len();
+        }
+    }
+    let whole = sql.trim();
+    let first = whole.lines().next().filter(|line| !line.is_empty())?;
+    let start = from + input[from..].find(whole).or_else(|| input[from..].find(first))?;
+    let number = |after: &str| -> Option<usize> {
+        let text = [Some(&error.message), error.detail.as_ref()].into_iter().flatten().find_map(|t| Some(&t[t.find(after)? + after.len()..]))?;
+        let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<usize>().ok()?.checked_sub(1)
+    };
+    let within = match (error.position, engine) {
+        (Some(position), _) => {
+            let leading = sql[..sql.len() - sql.trim_start().len()].matches('\n').count();
+            sql.chars().take(position).filter(|c| *c == '\n').count().saturating_sub(leading)
+        }
+        (None, Engine::MySql) => number(" at line ")?,
+        // Its code is taken off the message: "line 3, column 5:".
+        (None, Engine::Oracle) if error.code.as_deref() == Some("ORA-06550") => number("line ")?,
+        (None, Engine::Oracle | Engine::Postgres) => return None,
+    };
+    Some(input[..start].matches('\n').count() + within)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

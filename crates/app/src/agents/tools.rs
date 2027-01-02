@@ -63,7 +63,7 @@ use terminals::{Pick, adoptable, pick_terminal};
 use terminals::{Left, may_adopt, terminal_key};
 mod transaction;
 pub(crate) use transaction::since_clock;
-pub(super) use transaction::{ABORTED, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
+pub(super) use transaction::{ABORTED, TAKEN, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
 #[cfg(test)]
 use transaction::{aborted_transaction, agents_own_transaction, ended_transaction, open_transaction, users_transaction};
 use block_json::INCOMPLETE_NEXT;
@@ -447,7 +447,7 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
                 tab.update(cx, |t, cx| {
                     // The user's statement is theirs to cancel: on PostgreSQL
                     // a cancel aborts their transaction.
-                    if t.persons_run_under_way() {
+                    if t.persons_statement_running() {
                         return (false, None, false, true);
                     }
                     let running = t.is_running();
@@ -1054,6 +1054,10 @@ fn sql_and_reason(args: &Value) -> Result<(String, String), AgentError> {
     Ok((sql, reason))
 }
 
+/// The outcome of a run not sent because the transaction open there is the
+/// user's: a terminal's and a file's alike.
+pub(super) const USERS_TXN_OPEN: &str = "not run: you have a transaction open in this tab";
+
 /// Why a statement was kept back at the last moment.
 enum Kept {
     /// A stop.
@@ -1315,7 +1319,15 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         .map_err(window_gone)?;
     let started = match started {
         Ok(started) => started,
-        Err(Kept::Lost(e) | Kept::Users(e)) => {
+        Err(Kept::Lost(e)) => {
+            super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
+            return Err(e);
+        }
+        Err(Kept::Users(e)) => {
+            cx.update(|cx| {
+                let connection = tab.read(cx).connection();
+                crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(USERS_TXN_OPEN.into()), cx));
+            });
             super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
             return Err(e);
         }

@@ -20,7 +20,8 @@
 //! (its note, input line, strip and rolled-back line); `view/block_head.rs`
 //! draws a block's head (who, name, times, outcome); `view/result_grid.rs`
 //! draws a result's bar and the app's grid, edge to edge (the printed
-//! result, "Raw", stays on its surface here); `view/ui_tests.rs`
+//! result, "Raw", stays on its surface here); `view/statement.rs` draws a
+//! block's query and folds a long one; `view/ui_tests.rs`
 //! owns the headless UI tests of this drawing.
 //!
 //! Not here: the tab's state and run logic (`tab.rs` and its children such as
@@ -35,13 +36,14 @@
 mod agent;
 mod block_head;
 mod result_grid;
+mod statement;
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
+use gpui_kit::base::{ElementExt as _, TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, Input};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -274,7 +276,7 @@ impl TerminalTab {
     pub(super) fn open_copy_menu(&mut self, ix: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.blocks.get(ix) else { return };
         let (format, has_table) = (self.copy_format, block.table.is_some());
-        let shown = (Some(block.id), Some(block.show_as), self.fold_offer(block));
+        let shown = (Some(block.id), Some(block.show_as), self.fold_offer(block), self.statement_offer(block));
         let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let tab = cx.weak_entity();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, shown, rename, window, cx));
@@ -517,60 +519,9 @@ impl TerminalTab {
         // Canvas P11: every block of a rolled-back transaction fades, not
         // only its writes (BEGIN, reads, the ROLLBACK itself).
         let rolled_back = block::fades(block, write_bar);
-        // The query: mono 14/22 in the SQL palette, a faint ❯ before its
-        // first line, further lines indented two characters.
-        // Canvas P8, P12–P14, P25, TX4, WR4: a line that isn't one of the
-        // statements as typed (a joined BEGIN or end, a line Jnana added for
-        // an agent: the COMMIT after an allowed write) ends with a
-        // `-- who · when` comment. Sent on purpose (typed, the Commit bar,
-        // the agent's own): highlighted SQL, the comment italic. Sent by
-        // Jnana on its own: the whole line faded.
+        // The query, folded when it is long (`view/statement.rs`).
         let lap_statement = lap_start();
-        let notes: Vec<Option<block::LineNote>> = block.input.split('\n').map(|text| block.line_note(text)).collect();
-        let shown = block.input_with_notes();
-        let lines: Vec<&str> = shown.split('\n').collect();
-        let styles = self.sql_styles(&shown, theme);
-        let mut offset = 0;
-        let comment = HighlightStyle { color: Some(syntax(theme, "comment", theme.muted_foreground)), font_style: Some(FontStyle::Italic), ..Default::default() };
-        let mut rows: Vec<StatementRow> = lines
-            .iter()
-            .enumerate()
-            .map(|(li, text)| {
-                let range = offset..offset + text.len();
-                offset = range.end + 1;
-                let note = notes.get(li).cloned().flatten();
-                if note.as_ref().is_some_and(block::LineNote::faded) {
-                    return StatementRow::Faded(text.to_string());
-                }
-                let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
-                // A denied statement (never sent): struck through, muted.
-                if block.denied {
-                    return StatementRow::Struck(text);
-                }
-                let mut highlights = highlight::slice(&styles, range);
-                if let Some(n) = &note {
-                    let tail = block::line_comment(&n.note).len();
-                    let at = text.len().saturating_sub(tail);
-                    highlights = highlight::overlay(&highlights, &[at..text.len()], comment);
-                }
-                // Each line wraps at the body's edge, hanging under its own
-                // text after its lead (QA pass 2 narrow; pass 4 N2 at every
-                // width).
-                StatementRow::Typed { text, highlights }
-            })
-            .collect();
-        // Board AN8: a statement the agent asked you to run says so, faded,
-        // above its Autocommit line. Not in its SQL either.
-        if let Some(note) = block.assisted_note() {
-            rows.push(StatementRow::Comment { id: ("terminal-assisted-note", block.id as usize).into(), said: Some(note.clone().into()), text: note.into() });
-        }
-        // C2 (the user's call): a write the session autocommitted ends with
-        // a faded comment-only line where a joined COMMIT would be: no
-        // COMMIT was sent, so only the comment shows. Not in its SQL.
-        if let Some(note) = block.autocommit_note(txn, self.block_writes(block)) {
-            rows.push(StatementRow::Comment { id: ("terminal-autocommit-note", block.id as usize).into(), said: None, text: note.into() });
-        }
-        let input_rows = StatementLines::new(rows);
+        let input_rows = self.statement_lines(block, txn, cx);
         lap(LAP_STATEMENT, lap_statement);
         // Past 1 s a running block adds one quiet line under the query: how
         // to stop it (ER5). The motion stays in the head: no second
@@ -680,7 +631,7 @@ impl TerminalTab {
         // outcome icon says it, and the result shows the count.
         let block_id = block.id;
         let (format, has_table) = (self.copy_format, block.table.is_some());
-        let menu_block = (Some(block.id), Some(block.show_as), self.fold_offer(block));
+        let menu_block = (Some(block.id), Some(block.show_as), self.fold_offer(block), self.statement_offer(block));
         let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let menu_tab = cx.weak_entity();
         // The result surface (6, style A): the client's output on the
@@ -1262,8 +1213,9 @@ fn copy_menu(
     has_table: bool,
     // The block's id and how it shows: read by the caller, as the tab may
     // be the one opening this menu (Run 8: reading it here panicked).
-    // And what its result offers ([`TerminalTab::fold_offer`]).
-    (block_id, shown_as, fold): (Option<u64>, Option<block::ShowAs>, Option<bool>),
+    // And what its result and its query offer ([`TerminalTab::fold_offer`],
+    // [`TerminalTab::statement_offer`]).
+    (block_id, shown_as, fold, query): (Option<u64>, Option<block::ShowAs>, Option<bool>, Option<bool>),
     rename: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
@@ -1273,8 +1225,20 @@ fn copy_menu(
     let fold_tab = tab.clone();
     // A query's block can be renamed (phase 12d); commands can't.
     let rename_id = block_id.filter(|_| rename);
+    let query_tab = tab.clone();
     copy_items(menu, tab, ix, format, has_table, window, cx)
-        .when_some(block_id.zip(fold), |menu, (id, opened)| {
+        .when_some(block_id.zip(query), |menu, (id, opened)| {
+            menu.item(PopupMenuItem::new(if opened { "Show fewer lines" } else { "Show all lines" }).on_click(move |_, window, cx| {
+                _ = query_tab.update(cx, |t, cx| {
+                    if opened {
+                        t.fold_statement(id, true, window, cx);
+                    } else {
+                        t.open_statement(id, cx);
+                    }
+                });
+            }))
+        })
+        .when_some(block_id.zip(fold),|menu, (id, opened)| {
             menu.item(PopupMenuItem::new(if opened { "Show less" } else { "Show all rows" }).on_click(move |_, window, cx| {
                 _ = fold_tab.update(cx, |t, cx| {
                     if opened {
@@ -1715,6 +1679,12 @@ impl TerminalTab {
         self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
+        // A query folds by the rows it takes at the transcript's width (as
+        // last laid out): less the block's padding, its lead and a scroll bar.
+        let width = self.scroll.bounds().size.width;
+        self.statement_width = width;
+        let width = if width > gpui_kit::px(0.) { width } else { area };
+        self.statement_room = ((width - rem * 3.5) / (jnana_ui::system::sql_type(cx).0 * CHAR_WIDTH)).max(8.) as usize;
         self.sync_offline_placeholder(window, cx);
         // The settings sheet first: it syncs its fields with the console.
         let sheet = self.render_settings_sheet(window, cx);
@@ -1879,6 +1849,16 @@ impl TerminalTab {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            // The pane got narrower or wider: one more frame,
+                            // which folds the queries at this width.
+                            .on_prepaint({
+                                let (used, tab) = (self.statement_width, cx.entity_id());
+                                move |bounds, window, _| {
+                                    if (bounds.size.width - used).abs() > gpui_kit::px(0.5) {
+                                        window.on_next_frame(move |_, cx| cx.notify(tab));
+                                    }
+                                }
+                            })
                             .child(
                                 v_flex()
                                     .id("terminal-body")

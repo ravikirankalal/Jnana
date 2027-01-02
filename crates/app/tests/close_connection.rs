@@ -588,6 +588,160 @@ fn closing_the_connection_keeps_the_text_of_a_file_changed_on_disk(cx: &mut Test
     assert!(back.read_with(cx, |t, _| t.asks_about_disk()), "Reload or Keep mine");
 }
 
+/// [`a_script_changed_on_disk`], with nobody told: the other program wrote
+/// while the edit still waited to be saved.
+fn a_script_changed_unseen(ui: &Ui, cx: &mut TestAppContext, name: &str) -> (std::path::PathBuf, String) {
+    let id = profile().id;
+    let dir = config_dir().join(format!("unseen-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    ui.type_text(cx, " -- mine");
+    std::fs::write(&path, "SELECT 2;").unwrap();
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    (path, text)
+}
+
+/// The tab of `path`, asking, with `text`; the file left as the other
+/// program wrote it.
+fn came_back_asking(ui: &Ui, cx: &mut TestAppContext, path: &std::path::Path, text: &str) {
+    let back = ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, _| t.file_path() == Some(path))).expect("the file's tab");
+    assert_eq!(back.read_with(cx, |t, cx| t.sql(cx)), text);
+    assert!(back.read_with(cx, |t, _| t.asks_about_disk()), "Reload or Keep mine");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "SELECT 2;", "not written over");
+}
+
+/// Quit, Close connection and Close tab find a change nobody reported, and
+/// keep the text as they keep a known changed file's.
+#[gpui_kit::test]
+fn a_change_nobody_reported_keeps_the_text_through_quit(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let (path, text) = a_script_changed_unseen(&ui, cx, "quit.sql");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(!there(&ui, cx, "quit-warning"), "nothing is lost");
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+
+    let again = boot_bare(next, false);
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    came_back_asking(&again, next, &path, &text);
+}
+
+#[gpui_kit::test]
+fn a_change_nobody_reported_keeps_the_text_through_closing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+
+    let (path, text) = a_script_changed_unseen(&ui, cx, "tab.sql");
+    ui.press(cx, "secondary-w");
+    assert!(says(&ui, cx, CHANGED), "close asks");
+    ui.click(cx, "close-unsaved-primary");
+    ui.press(cx, "secondary-shift-t");
+    came_back_asking(&ui, cx, &path, &text);
+
+    let (path, text) = a_script_changed_unseen(&ui, cx, "connection.sql");
+    ask(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "closed without asking");
+    open(&ui, cx, id);
+    came_back_asking(&ui, cx, &path, &text);
+}
+
+/// `-- Umsätze für März` as Latin-1 writes it.
+const LATIN_1: &[u8] = b"-- Ums\xe4tze f\xfcr M\xe4rz\nselect 1;\n";
+
+/// A script that isn't UTF-8 keeps its bytes through typing and quitting,
+/// and what was typed comes back.
+#[gpui_kit::test]
+fn a_file_that_isnt_utf8_is_never_written(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let dir = config_dir().join(format!("latin-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("umsatz.sql");
+    std::fs::write(&path, LATIN_1).unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    assert!(there(&ui, cx, "not-utf8-save-as"), "the bar says so");
+    ui.type_text(cx, " -- mine");
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1, "autosave");
+
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(!there(&ui, cx, "quit-warning"), "the text is kept");
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1, "quit");
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+
+    let again = boot_bare(next, false);
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    let back = again.tabs(next).into_iter().find(|t| t.read_with(next, |t, _| t.file_path() == Some(path.as_path()))).expect("the file's tab");
+    assert_eq!(back.read_with(next, |t, cx| t.sql(cx)), text);
+    assert!(back.read_with(next, |t, _| t.not_utf8() && !t.asks_about_disk()));
+    assert_eq!(std::fs::read(&path).unwrap(), LATIN_1);
+}
+
+/// One file open under two connections: what one tab writes reaches the
+/// other, and neither writes over the other's unsaved text.
+#[gpui_kit::test]
+fn one_file_in_two_tabs_never_loses_either_text(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let first = profile().id;
+    let second = Uuid::new_v4();
+    cx.update(|cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = second;
+        p.name = "second".into();
+        p.database = "shop_two".into();
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    let dir = config_dir().join(format!("twice-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shared.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let open = |ui: &Ui, cx: &mut TestAppContext, id: Uuid| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+        ui.front(cx)
+    };
+    let a = open(&ui, cx, first);
+    let b = open(&ui, cx, second);
+    assert_ne!(a, b);
+    let later = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+    };
+    let sql = |cx: &mut TestAppContext, t: &gpui_kit::Entity<jnana_query::QueryTab>| t.read_with(cx, |t, cx| t.sql(cx));
+
+    ui.type_text(cx, " -- from b");
+    later(cx);
+    assert_eq!(sql(cx, &a), sql(cx, &b), "the other tab takes it");
+
+    // Both with text not yet written: the first saved wins the file, the
+    // other keeps its text and asks.
+    ui.type_text(cx, " -- b again");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    ui.act(cx, |window, cx| a.update(cx, |t, cx| t.insert_at_cursor("-- a\n", window, cx)));
+    let (mine_a, mine_b) = (sql(cx, &a), sql(cx, &b));
+    cx.executor().advance_clock(std::time::Duration::from_millis(450));
+    cx.run_until_parked();
+    later(cx);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), mine_b);
+    assert!(a.read_with(cx, |t, _| t.asks_about_disk()));
+    assert_eq!(sql(cx, &a), mine_a);
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx)));
+}
+
 /// Delete connection says when text typed there goes with it, and only then.
 #[gpui_kit::test]
 fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {
@@ -750,10 +904,10 @@ fn a_statement_started_during_the_question_is_asked_about_too(cx: &mut TestAppCo
     assert_eq!(ui.tabs(cx).len(), 1);
 }
 
-/// Save all leaves a file changed on disk alone and says which; ⌘S keeps
-/// the tab's text only with that question on screen.
+/// Save all leaves a file changed on disk alone and says which; ⌘S asks
+/// before the tab's text takes its place, and the bar's Keep mine does not.
 #[gpui_kit::test]
-fn saving_writes_over_a_changed_file_only_in_sight_of_the_question(cx: &mut TestAppContext) {
+fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
     let (tab, path, _) = a_script_changed_on_disk(&ui, cx, "orders.sql");
@@ -764,15 +918,38 @@ fn saving_writes_over_a_changed_file_only_in_sight_of_the_question(cx: &mut Test
     assert_eq!(said(&ui, cx), "orders.sql changed on disk: not saved");
     assert_eq!(disk(&path), "SELECT 2;");
 
-    // The output maximized: the question is out of sight.
+    // The output maximized: the bar is out of sight, and comes back with
+    // the question. Cancel writes nothing and gives the editor the keys.
     command(&ui, cx, ShellCommand::MaximizeOutput);
     assert!(!there(&ui, cx, "disk-keep"));
     command(&ui, cx, ShellCommand::SaveScript);
-    assert_eq!(disk(&path), "SELECT 2;", "not written");
-    assert_eq!(ui.front(cx), tab);
+    assert!(there(&ui, cx, "replace-title"));
     assert!(there(&ui, cx, "disk-keep"), "the editor came back with it");
+    ui.click(cx, "cancel");
+    assert_eq!(disk(&path), "SELECT 2;", "not written");
+    assert!(there(&ui, cx, "disk-keep"));
+    ui.type_text(cx, " kept");
+    assert!(tab.read_with(cx, |t, cx| t.sql(cx)).contains("kept"), "the keys are the editor's");
 
+    // The file changes while the question stands, and no watcher says so:
+    // it is read before writing, and asked about.
     command(&ui, cx, ShellCommand::SaveScript);
+    std::fs::write(&path, "SELECT 3;").unwrap();
+    ui.click(cx, "ok");
+    assert_eq!(disk(&path), "SELECT 3;", "the answer was about another version");
+    ui.click(cx, "ok");
+    assert!(disk(&path).contains("mine"), "Replace");
+    assert!(!there(&ui, cx, "disk-keep"));
+
+    // The bar's own button is the answer.
+    cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("SELECT 4;", cx)));
+    cx.run_until_parked();
+    std::fs::write(&path, "SELECT 5;").unwrap();
+    ui.click(cx, "disk-keep");
+    assert_eq!(disk(&path), "SELECT 5;", "a version the bar wasn't about is left");
+    assert!(there(&ui, cx, "disk-keep"));
+    ui.click(cx, "disk-keep");
+    assert!(!there(&ui, cx, "replace-title"));
     assert!(disk(&path).contains("mine"), "Keep mine");
 }
 

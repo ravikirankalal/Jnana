@@ -41,7 +41,7 @@ pub(crate) fn held_commit_line(agent: &str, sql: &str, connection: &str, rest: u
     };
     (
         format!("Not run: {agent}’s {verb} · waits for your Commit"),
-        format!("The transaction on {connection} also holds writes that aren’t {agent}’s, so {verb} wasn’t sent. Commit or Roll back with the bar below.{after}"),
+        format!("You ran something in the transaction on {connection}, so it is yours to end and {verb} wasn’t sent. Commit or Roll back with the bar below.{after}"),
     )
 }
 
@@ -60,7 +60,7 @@ mod tests {
         assert_eq!(title, "Not run: Claude Code’s COMMIT · waits for your Commit");
         assert_eq!(
             body,
-            "The transaction on shop also holds writes that aren’t Claude Code’s, so COMMIT wasn’t sent. Commit or Roll back with the bar below. The 2 statements after it didn’t run either."
+            "You ran something in the transaction on shop, so it is yours to end and COMMIT wasn’t sent. Commit or Roll back with the bar below. The 2 statements after it didn’t run either."
         );
         assert!(held_commit_line("Claude Code", "END", "shop", 0).1.ends_with("bar below."));
     }

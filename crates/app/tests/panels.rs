@@ -392,6 +392,32 @@ fn an_agent_leaves_a_file_changed_on_disk_to_the_user(cx: &mut TestAppContext) {
     assert!(read.to_string().contains("select 1;") && !read.to_string().contains("select 2;"), "the tab's text: {read}");
 }
 
+/// A script that isn't UTF-8: an agent reads it, and neither edits nor saves
+/// over its bytes.
+#[gpui_kit::test]
+fn an_agent_never_writes_a_file_that_isnt_utf8(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    let latin: &[u8] = b"-- Ums\xe4tze\nselect 1;\n";
+    let folder = cx.update(|cx| jnana::scripts::jnana_folder(profile().id, cx));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("latin-agent.sql");
+    std::fs::write(&path, latin).unwrap();
+    open_file(&ui, cx, "latin-agent.sql");
+    let file = "latin-agent.sql";
+    let edit = answer(&ui, cx, "edit_file", json!({ "file": file, "reason": "Keep it", "start_line": 2, "text": "select 3;" }));
+    assert_eq!(edit["code"], "unsaved_changes", "{edit}");
+    assert!(edit.to_string().contains("UTF-8"), "{edit}");
+    let _ = answer(&ui, cx, "save_file", json!({ "file": file, "reason": "Keep it" }));
+    assert_eq!(std::fs::read(&path).unwrap(), latin);
+    // A statement with letters that couldn't be read is not sent.
+    let path = folder.join("latin-run.sql");
+    std::fs::write(&path, b"select 'M\xfcller';\n").unwrap();
+    open_file(&ui, cx, "latin-run.sql");
+    let run = answer(&ui, cx, "run_file", json!({ "file": "latin-run.sql", "reason": "Find them" }));
+    assert!(run.to_string().contains("Nothing was sent"), "{run}");
+}
+
 #[gpui_kit::test]
 fn connections_chosen_by_hand_stays_while_on_the_tab(cx: &mut TestAppContext) {
     let ui = boot(cx);

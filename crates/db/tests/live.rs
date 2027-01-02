@@ -4484,6 +4484,17 @@ async fn server_txn_state(engine: Engine) {
             assert!(error(&r).contains(jnana_db::gate::READ_ONLY_READ_HINT), "{r:?}");
             assert_eq!(txn_shown(&conn), None, "{what}: nothing open");
             assert_eq!(count(&admin, &rows_of(20)).await, "0", "{what}: nothing written");
+            // A rollback to a savepoint takes the counts back to none, and
+            // the server keeps its transaction id: a function that writes
+            // after it is still never told as "0 writes".
+            one(&conn, "BEGIN", 0).await;
+            one(&conn, "SAVEPOINT s", 0).await;
+            one(&conn, "INSERT INTO jnana_srv (id, v) VALUES (30, 30)", 0).await;
+            one(&conn, "ROLLBACK TO SAVEPOINT s", 0).await;
+            assert_eq!(txn_shown(&conn), Some((0, false)), "{what}: all of it undone");
+            one(&conn, "SELECT jnana_srv_f()", 0).await;
+            assert_eq!(txn_shown(&conn), Some((0, true)), "{what}: the function's write is not known to be none");
+            one(&conn, "rollback;", 0).await;
             apply(&admin, "DROP FUNCTION jnana_srv_f()").await;
         }
         Engine::MySql => {

@@ -169,11 +169,14 @@ impl QueryTab {
         let cursor = self.editor.read(cx).cursor();
         let current = self.statements.at_cursor(cursor);
         let range = current.and_then(|ix| self.statements.get(ix)).map(|s| s.range().clone());
-        let band = self.gutter_band.get_ranges(cx);
-        if current == self.cursor_statement && band.first() == range.as_ref() {
+        // Compared with what was set last, never with what the editor holds:
+        // it clips a range to its text, and setting notifies the editor,
+        // which calls this again, for ever where the two can't match.
+        if current == self.cursor_statement && range == self.band_set {
             return;
         }
         self.cursor_statement = current;
+        self.band_set = range.clone();
         let color = gutter::band_color(cx);
         self.gutter_band.set(range.into_iter().map(|r| GutterDecoration::new(r).with_color(color)).collect(), cx);
         cx.notify();

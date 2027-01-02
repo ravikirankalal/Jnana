@@ -22,6 +22,9 @@ pub enum SaveOutcome {
     Failed(String),
 }
 
+/// Why a statement of a file that couldn't be read exactly isn't sent.
+pub const UNREADABLE_STATEMENT: &str = "This statement has letters Jnana couldn\u{2019}t read, because the file isn\u{2019}t UTF-8 text. Nothing was sent.";
+
 /// Why closing a file tab would lose its edits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotWritten {
@@ -31,6 +34,8 @@ pub enum NotWritten {
     BeingChecked,
     /// The write failed, and why.
     Failed(String),
+    /// The file isn't UTF-8 text: never written over.
+    NotUtf8,
 }
 
 impl NotWritten {
@@ -41,6 +46,7 @@ impl NotWritten {
             Self::ChangedOnDisk => format!("{name} changed on disk; your edits aren\u{2019}t saved"),
             Self::BeingChecked => format!("{name} is being checked for changes on disk; your edits aren\u{2019}t saved yet"),
             Self::Failed(reason) => format!("{name} couldn\u{2019}t be saved: {reason}"),
+            Self::NotUtf8 => format!("{name} isn\u{2019}t UTF-8 text; your edits aren\u{2019}t saved"),
         }
     }
 }
@@ -57,6 +63,11 @@ pub(crate) struct ScriptFile {
     /// The file changed on disk while an edit was waiting to be saved: its
     /// new text, until Reload or Keep mine.
     pub(crate) disk_change: Option<String>,
+    /// A Keep mine or Replace found yet another version and wrote nothing.
+    pub(crate) changed_again: bool,
+    /// The file isn't UTF-8 text, so it is never written: the text it was
+    /// read as (empty where that isn't known), to tell what was typed since.
+    pub(crate) not_utf8: Option<String>,
     /// Jnana named the file itself (`Query 3.sql`, on a first edit or ⌘S in
     /// "Save to the Jnana folder" mode): the first ⌘S asks the user to
     /// confirm or change the name.
@@ -107,6 +118,12 @@ impl ScriptFile {
     /// Whether the file holds `text` already, as far as the tab knows.
     pub(crate) fn holds(&self, text: &str) -> bool {
         self.on_disk == Some(text_hash(text))
+    }
+
+    /// Whether `text` is what the file holds as far as the tab knows, or the
+    /// newest text it handed to it.
+    pub(crate) fn last_wrote(&self, text: &str) -> bool {
+        self.holds(text) || self.sent.back() == Some(&text_hash(text))
     }
 
     /// Whether `text` is one this tab wrote recently.

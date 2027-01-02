@@ -429,6 +429,14 @@ pub struct TerminalTab {
     /// The blocks whose "Show all N rows" line was clicked (every row shows
     /// in place). Per result, in memory only.
     expanded_blocks: std::collections::HashSet<u64>,
+    /// The blocks whose long query is open (`statement_fold`), in memory
+    /// only; each folded query's line has the keyboard focus kept here.
+    open_statements: std::collections::HashSet<u64>,
+    statement_focus: RefCell<HashMap<u64, FocusHandle>>,
+    /// The characters a drawn row of a query has, and the transcript's width
+    /// they were counted from.
+    statement_room: usize,
+    statement_width: Pixels,
     /// The block whose result was last folded back, and the focus of its
     /// "Show all" line.
     folded: Option<u64>,
@@ -732,6 +740,10 @@ impl TerminalTab {
             finished_at: std::cell::Cell::new(None),
             build_parts: std::cell::Cell::new((Duration::ZERO, Duration::ZERO)),
             expanded_blocks: std::collections::HashSet::new(),
+            open_statements: std::collections::HashSet::new(),
+            statement_focus: RefCell::default(),
+            statement_room: 0,
+            statement_width: gpui_kit::px(0.),
             folded: None,
             fold_focus: cx.focus_handle(),
             refit: std::cell::Cell::new(false),
@@ -890,6 +902,19 @@ impl TerminalTab {
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_stop_refusal(&mut self, words: &str) {
         self.simulated_stop_refusal = Some(words.to_string());
+    }
+
+    /// Whether the statement running now is the person's: an agent's `stop`
+    /// cancels no other. What only waits behind an agent's is not it.
+    pub fn persons_statement_running(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| self.blocks.iter().any(|b| b.id == r.block && b.run_by != block::RunBy::Agent))
+    }
+
+    /// Headless tests: a command of the settings sheet's, run as a press on
+    /// it does (after the run in progress).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn run_setting_for_test(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_setting(command.to_string(), window, cx);
     }
 
     /// Whether a statement of the person's (not an agent's) is under way

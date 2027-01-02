@@ -1349,6 +1349,37 @@ fn only_the_agents_own_transaction_is_its_hold(cx: &mut TestAppContext) {
     assert!(!agents.is_empty(), "the agent's own transaction is its hold");
 }
 
+/// A file the agent made, with the user's change open in it: the
+/// transaction is the user's, not the agent's hold. Live, as above.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_users_transaction_in_the_agents_file_is_not_its_hold(cx: &mut TestAppContext) {
+    let Some((ui, terminal)) = live_agent_terminal(cx, "Shop live file hold") else { return };
+    cx.update(|cx| jnana::agents::register_name_for_test("RaviBot", cx));
+    let connection = terminal.read_with(cx, |t, _| t.connection());
+    let name = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name())).expect("saved");
+    let open = serde_json::json!({ "path": "held.sql", "text": "update customers set full_name = full_name where id = 1;", "connection": name, "reason": "Bump row 1" });
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "open_file", open, cx));
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let told = done.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let _ = task.await;
+            told.set(true);
+        })
+        .detach()
+    });
+    assert!(pump_until(cx, 20, |_| done.get()), "the file opens");
+    // The user runs it: what it writes waits for their Commit.
+    ui.press(cx, "secondary-shift-enter");
+    let file = ui.front(cx);
+    let t = file.clone();
+    assert!(pump_until(cx, 20, move |cx| t.read_with(cx, |t, cx| !t.is_running() && t.users_txn_open(cx))), "the user's transaction is open");
+    let holds = ui.look(cx, |w, _| labels(w).into_iter().filter(|l| l.contains("Holds a transaction open")).collect::<Vec<_>>());
+    assert!(holds.is_empty(), "{holds:?}");
+}
+
 /// Live tests (`JNANA_LIVE_TESTS=1`, postgres/jnana@localhost:5432/shop):
 /// a new connection `name` to the local Postgres, connected and current,
 /// with a terminal on its own session that `AGENT` holds as its own;

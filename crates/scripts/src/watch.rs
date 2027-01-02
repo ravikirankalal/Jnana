@@ -20,6 +20,9 @@ use crate::{fsio, paths};
 /// How long a burst of file-system events is gathered before acting on it.
 const SETTLE: Duration = Duration::from_millis(120);
 
+/// How often a folder that isn't there is looked for.
+const FOLDER_RETRY: Duration = Duration::from_secs(1);
+
 /// The fingerprint of what Jnana last wrote to or read from each file.
 static KNOWN: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
 
@@ -65,6 +68,34 @@ pub fn is_own_contents(path: &Path, bytes: &[u8]) -> bool {
     KNOWN.lock().is_ok_and(|known| known.get(&known_key(path)) == Some(&fsio::fingerprint(bytes)))
 }
 
+/// The fingerprint [`note_contents`] holds for `path`.
+pub(crate) fn known(path: &Path) -> Option<u64> {
+    KNOWN.lock().ok()?.get(&known_key(path)).copied()
+}
+
+/// Puts back what [`known`] gave, after a write that did not happen.
+pub(crate) fn set_known(path: &Path, print: Option<u64>) {
+    if let Ok(mut known) = KNOWN.lock() {
+        match print {
+            Some(print) => known.insert(known_key(path), print),
+            None => known.remove(&known_key(path)),
+        };
+    }
+}
+
+/// What the file holds, where `text` may not be written over it: something
+/// other than `before` (what Jnana last read or wrote), than what it notes
+/// now and than `text` itself. Reads the file; a file gone is no change.
+pub(crate) fn changed_elsewhere(path: &Path, before: Option<u64>, text: &[u8]) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    // A file that isn't UTF-8 is never written over, whoever read it.
+    if std::str::from_utf8(&bytes).is_err() {
+        return Some(bytes);
+    }
+    before?;
+    (bytes != text && Some(fsio::fingerprint(&bytes)) != before && !is_own_contents(path, &bytes)).then_some(bytes)
+}
+
 /// A change to a watched file that Jnana did not make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskChange {
@@ -77,7 +108,7 @@ pub enum DiskChange {
 /// A live watch on one file; dropping it stops watching.
 pub struct FileWatch {
     path: PathBuf,
-    _watcher: Option<notify::RecommendedWatcher>,
+    /// Holds the OS watcher.
     _task: Task<()>,
 }
 
@@ -102,30 +133,59 @@ pub fn watch<T: 'static>(
 ) -> FileWatch {
     let (tx, mut rx) = mpsc::unbounded::<()>();
     let name = path.file_name().map(|n| n.to_os_string());
-    let watcher = path.parent().and_then(|dir| {
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if let Ok(event) = event
-                && event.paths.iter().any(|p| p.file_name() == name.as_deref())
-            {
-                let _ = tx.unbounded_send(());
-            }
-        })
-        .map_err(|e| log::warn!("scripts: can't watch {}: {e}", dir.display()))
-        .ok()?;
-        watcher
-            .watch(dir, notify::RecursiveMode::NonRecursive)
-            .map_err(|e| log::warn!("scripts: can't watch {}: {e}", dir.display()))
-            .ok()?;
-        Some(watcher)
-    });
+    let dir = path.parent().map(Path::to_path_buf);
+    // A new connection's folder is made by its first file's first write: until
+    // then there is nothing to watch.
+    // Not tried yet where the folder is missing now; it may be there by the
+    // time the task runs (the first write makes it).
+    let there = dir.as_deref().is_some_and(Path::is_dir);
+    let watcher = dir.as_deref().filter(|_| there).and_then(|dir| attach(dir, name.clone(), tx.clone()));
     let file = path.clone();
     let task = cx.spawn(async move |this, cx| {
+        let mut watcher = watcher;
+        let mut tried = there;
         let mut last: Option<DiskChange> = None;
-        while rx.next().await.is_some() {
+        loop {
+            if watcher.is_none()
+                && !tried
+                && let Some(dir) = dir.as_deref()
+            {
+                // Looked for off the window's thread: a hung network folder
+                // must not freeze it.
+                loop {
+                    let look = dir.to_path_buf();
+                    if cx.background_executor().spawn(async move { look.is_dir() }).await {
+                        break;
+                    }
+                    cx.background_executor().timer(FOLDER_RETRY).await;
+                    if this.upgrade().is_none() {
+                        return;
+                    }
+                }
+                watcher = attach(dir, name.clone(), tx.clone());
+                tried = true;
+                // Look once at what happened before the watch stood.
+                let _ = tx.unbounded_send(());
+            }
+            if rx.next().await.is_none() {
+                break;
+            }
             cx.background_executor().timer(SETTLE).await;
             while rx.try_recv().is_ok() {}
             let read_path = file.clone();
-            let read = cx.background_executor().spawn(async move { std::fs::read(&read_path) }).await;
+            let (read, folder_gone) = cx
+                .background_executor()
+                .spawn(async move {
+                    let read = std::fs::read(&read_path);
+                    let gone = read.is_err() && read_path.parent().is_some_and(|dir| !dir.is_dir());
+                    (read, gone)
+                })
+                .await;
+            // The folder went with the file: watch it again when it is back.
+            if folder_gone {
+                watcher = None;
+                tried = false;
+            }
             let change = match read {
                 Ok(bytes) if is_own_contents(&file, &bytes) => {
                     last = None;
@@ -147,7 +207,25 @@ pub fn watch<T: 'static>(
             }
         }
     });
-    FileWatch { path, _watcher: watcher, _task: task }
+    FileWatch { path, _task: task }
+}
+
+/// Watches `dir` for the entry called `name`.
+fn attach(dir: &Path, name: Option<std::ffi::OsString>, tx: mpsc::UnboundedSender<()>) -> Option<notify::RecommendedWatcher> {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event
+            && event.paths.iter().any(|p| p.file_name() == name.as_deref())
+        {
+            let _ = tx.unbounded_send(());
+        }
+    })
+    .map_err(|e| log::warn!("scripts: can't watch {}: {e}", dir.display()))
+    .ok()?;
+    watcher
+        .watch(dir, notify::RecursiveMode::NonRecursive)
+        .map_err(|e| log::warn!("scripts: can't watch {}: {e}", dir.display()))
+        .ok()?;
+    Some(watcher)
 }
 
 /// Follows a set of folders (not their subfolders) and reports which of them
@@ -220,6 +298,39 @@ impl FolderWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn a_folder_made_later_is_watched(cx: &mut gpui_kit::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        use gpui_kit::AppContext as _;
+
+        struct Tab;
+        // The OS watcher has its own thread.
+        cx.executor().allow_parking();
+        // The folder made before the watch's task first runs (the first
+        // write's own step), and after it.
+        for made_at_once in [true, false] {
+            let dir = std::env::temp_dir().join(format!("jnana-watch-{}", uuid::Uuid::new_v4()));
+            let path = dir.join("Query 1.sql");
+            let seen: Rc<RefCell<Vec<DiskChange>>> = Rc::default();
+            let tab = cx.new(|_| Tab);
+            let heard = seen.clone();
+            let file = path.clone();
+            let _watch = tab.update(cx, |_, cx| watch(file, cx, move |_, change, _| heard.borrow_mut().push(change)));
+            if !made_at_once {
+                cx.run_until_parked();
+            }
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, "select 2;").unwrap();
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.executor().advance_clock(FOLDER_RETRY);
+            }
+            cx.run_until_parked();
+            assert_eq!(*seen.borrow(), [DiskChange::Changed("select 2;".into())], "made at once: {made_at_once}");
+        }
+    }
 
     #[test]
     fn own_contents_are_recognised_by_fingerprint() {

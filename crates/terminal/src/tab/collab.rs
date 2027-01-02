@@ -893,7 +893,9 @@ impl Collab {
             return (one_line(&a.asked) == one_line(sql)).then_some(a.step);
         }
         match (&self.last_ask, &self.last_ask_for) {
-            (Some(_), Some((asked, step))) if one_line(asked) == one_line(sql) => Some(*step),
+            // One that ended with no answer leaves nothing to collect: the
+            // same statement asked again is a new ask.
+            (Some(o), Some((asked, step))) if !matches!(o, AskOutcome::NoAnswer) && one_line(asked) == one_line(sql) => Some(*step),
             _ => None,
         }
     }

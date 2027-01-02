@@ -128,6 +128,12 @@ pub(super) fn writers<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine
     (agent, you)
 }
 
+/// Whether you ran a statement in one of `blocks`, whatever it says (one
+/// from the agent's ask too; not a settings command of the sheet's).
+pub(super) fn you_ran<'a>(mut blocks: impl Iterator<Item = &'a crate::Block>) -> bool {
+    blocks.any(|b| matches!(b.run_by, block::RunBy::You | block::RunBy::Assisted) && !b.from_settings && !b.statements.is_empty())
+}
+
 /// The note on a joined end (canvas P12–P14): the agent's own "sent by
 /// Qa19Bot · 16:31:00", the Commit bar's "your Commit · …" / "your Roll
 /// back · …", else "typed by you · …".
@@ -151,13 +157,17 @@ pub(super) fn waiter_name(waiter: &str, client: Option<&str>, display: Option<&s
 }
 
 /// [`TerminalTab::agent_own_txn`] over the blocks since the transaction
-/// opened: the first one that begins it on purpose, or that wrote in it
-/// (every write waits for COMMIT), is an agent's, and none of yours wrote
-/// in it.
+/// opened: an agent's ([`agent_opened`]) in which you have run nothing.
 pub(super) fn agent_began<'a>(blocks: impl Iterator<Item = &'a crate::Block> + Clone, engine: jnana_db::Engine) -> Option<String> {
-    if writers(blocks.clone(), engine).1 {
+    if you_ran(blocks.clone()) {
         return None;
     }
+    agent_opened(blocks, engine)
+}
+
+/// The agent whose transaction `blocks` opened: the first one that begins it
+/// on purpose, or that wrote in it (every write waits for COMMIT), is its.
+pub(super) fn agent_opened<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db::Engine) -> Option<String> {
     let begins = |b: &crate::Block| engine != jnana_db::Engine::Oracle && b.statements.iter().any(|s| begins_txn(s.trim()));
     let writes = |b: &crate::Block| b.run_by == block::RunBy::Agent && b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine));
     let mut blocks = blocks;

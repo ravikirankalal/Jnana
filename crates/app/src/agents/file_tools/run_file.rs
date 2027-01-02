@@ -17,6 +17,7 @@ use super::answer::{file_transaction, run_file_answer};
 use super::left::{closed_before_the_run, say_left, tab_closed};
 use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
 use super::naming::{name_statements, names_json, names_landed};
+use super::file_run::Which;
 use super::segments::{CARD_CHANGED, KEPT_OUT, plan_segments, run_segments};
 use super::settle::settle_when_ended;
 use super::unsent::{WAITING_OUTCOME, connecting_answer, list_unsent_in_tab, still_to_run, unsent_cause, unsent_json};
@@ -26,7 +27,7 @@ use super::{LOOK, RUN_WAIT, begin_step, calm_strip, changed_by_user, changed_lin
 use crate::agent_steps::{AgentState, AgentSteps};
 use crate::agents::access::AgentAccess;
 use crate::agents::errors::{Code, bad_args, busy, client_gone, err, window_gone};
-use crate::agents::tools::{Res, last_ending, say_nothing_ended, sleep, str_arg, uncommitted_elsewhere};
+use crate::agents::tools::{Res, USERS_TXN_OPEN, last_ending, say_nothing_ended, sleep, str_arg, uncommitted_elsewhere};
 use crate::agents::{ClientId, Hub, Target};
 
 /// Says on `out` that the file no longer holds what the card showed (`shown`
@@ -82,6 +83,22 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         Some((crate::agents::access::access_of(&profile), profile.engine))
     });
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
+    // From a file that couldn't be read exactly, no statement holding such
+    // letters is sent: a script stops before the first one.
+    let unread = access.and_then(|(_, engine)| {
+        cx.update(|cx| {
+            let f = file.read(cx);
+            let all = jnana_db::sql::split_statements_in(&f.sql(cx), engine, f.server_settings(cx));
+            let chosen = match statement {
+                Some(n) => n.checked_sub(1).filter(|k| all.get(*k).is_some_and(|sql| f.unreadable(sql))),
+                None => all.iter().position(|sql| f.unreadable(sql)),
+            };
+            chosen.map(|k| (k, statement.is_some() || k == 0))
+        })
+    });
+    if let Some((_, true)) = unread {
+        return Err(err(Code::UnsavedChanges, jnana_query::UNREADABLE_STATEMENT));
+    }
     // The user's Always allow for these writes, said in the answer.
     let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
     // Approved on the card: the writes' kind and the card's Always allow.
@@ -222,7 +239,11 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // An agent sends nothing into your transaction, reads too.
     let (first, last) = statement.map_or((1, count), |n| (n, n));
     if cx.update(|cx| file.read(cx).agent_kept_out(first, last, cx)) {
-        return Err(err(Code::NeedsUser, format!("{KEPT_OUT}: nothing was run. Run it in a terminal of your own (run with connection), or call wait_transaction.")));
+        let why = if cx.update(|cx| file.read(cx).users_ran_in_agents_txn()) { crate::agents::tools::TAKEN } else { KEPT_OUT };
+        // Seen as a refused run in a terminal is: its own line, not run.
+        let (_, ix) = begin_step(client, &file, &format!("Run {name}"), &reason, super::IN_FILE, AgentState::Idle, cx)?;
+        finish(&file, ix, Some(USERS_TXN_OPEN.into()), cx);
+        return Err(err(Code::NeedsUser, format!("{why}: nothing was run. Run it in a terminal of your own (run with connection), or call wait_transaction.")));
     }
     // Closed while the card waited: nothing is written into it or sent.
     if cx.update(|cx| tab_closed(&file, t, cx)) {
@@ -360,7 +381,14 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // the rest run in one go between them, and the file runs to its end.
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
     let statements = jnana_db::sql::split_statements_in(&named_text, engine, settings);
-    let segments = plan_segments(statement, &statements, engine);
+    let segments = match unread {
+        // The statements before it, never as the whole script.
+        Some((k, _)) => plan_segments(None, &statements[..k.min(statements.len())], engine)
+            .into_iter()
+            .map(|which| if matches!(which, Which::Script) { Which::Range(1, k) } else { which })
+            .collect(),
+        None => plan_segments(statement, &statements, engine),
+    };
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
     // Where Activity's log stood before this run: its step's last word is
     // read from what the run logged after it (settle_when_ended).
@@ -400,7 +428,14 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             crate::agents::unsaved::ran(client, file.entity_id(), file.read(cx).own_session_key(cx), going, cx);
         }
     });
-    let all = all?;
+    let mut all = all?;
+    // What came before ran; the rest is listed as not run.
+    if let Some((k, _)) = unread
+        && all.unsent.is_none()
+    {
+        all.halted = Some(jnana_query::UNREADABLE_STATEMENT);
+        all.unsent = Some(k + 1);
+    }
     let timed_out = all.timed_out;
     // The row says how many statements failed ("1 failed").
     // (Not the statement a closed tab cancelled.)
@@ -510,7 +545,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // writes too (never sent behind the user's back): it and the statements
     // after it are listed as not run.
     if let Some(h) = &all.held {
-        let mut not_run: Vec<Value> = vec![json!({ "statement": h.statement + 1, "sql": h.sql, "why": "this COMMIT would also commit the user's writes, so it is held for the user's Commit bar" })];
+        let mut not_run: Vec<Value> = vec![json!({ "statement": h.statement + 1, "sql": h.sql, "why": "the transaction is the user's to end, so this COMMIT is held for their Commit bar" })];
         not_run.extend(
             statements
                 .iter()
@@ -532,7 +567,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             "sql": h.sql,
             "held": true,
             "status": "waits_for_user",
-            "message": "The open transaction holds the user's writes too, so your COMMIT wasn't run (nor anything after it): it waits for the user's Commit. Call wait_transaction with this file.",
+            "message": "The open transaction is the user's to end, so your COMMIT wasn't run (nor anything after it): it waits for the user's Commit. Call wait_transaction with this file.",
             "next": "wait_transaction",
         });
     }
