@@ -681,6 +681,11 @@ pub mod drafts {
         root(cx).join(connection.to_string())
     }
 
+    /// Whether `connection` has a draft: text typed there and in no file.
+    pub fn any(connection: Uuid, cx: &App) -> bool {
+        std::fs::read_dir(dir(connection, cx)).is_ok_and(|files| files.flatten().any(|f| f.path().extension().is_some_and(|e| e == "sql")))
+    }
+
     /// Writes `text` as a new draft of `connection`; `name`, the one the
     /// user gave its tab, goes in a file beside it (`<draft>.name`), which
     /// an older Jnana leaves alone.

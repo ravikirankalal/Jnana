@@ -156,6 +156,12 @@ pub fn open_new_connection_in(group: Option<String>, window: &mut Window, cx: &m
     });
 }
 
+/// Whether a connection has text typed there and kept only by the window,
+/// which deleting it loses. Set by the window, which keeps it.
+pub struct TypedTextKept(pub fn(Uuid, &App) -> bool);
+
+impl gpui_kit::Global for TypedTextKept {}
+
 /// Delete connection `id`, asking first (its scripts and History stay).
 pub fn confirm_delete_connection(id: Uuid, window: &mut Window, cx: &mut App) {
     let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
@@ -2119,11 +2125,14 @@ impl ConnectionDialog {
         let title: SharedString = format!("Delete connection {name}?").into();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             // Deleting closes it, and the server undoes what isn't committed.
-            let words = if ConnectionRegistry::global(cx).read(cx).any_txn(id) {
+            let mut words = String::from(if ConnectionRegistry::global(cx).read(cx).any_txn(id) {
                 "It has changes that aren’t committed: deleting it undoes them. Jnana also forgets its settings and saved password."
             } else {
                 "Jnana forgets its settings and saved password. The database itself isn’t touched."
-            };
+            });
+            if cx.try_global::<TypedTextKept>().is_some_and(|kept| (kept.0)(id, cx)) {
+                words.push_str(" Text typed there and not saved to a file is lost.");
+            }
             dialog
                 .title(DialogWords::new("delete-connection-title", title.clone()))
                 .description(DialogWords::new("delete-connection-text", words))

@@ -588,6 +588,33 @@ fn closing_the_connection_keeps_the_text_of_a_file_changed_on_disk(cx: &mut Test
     assert!(back.read_with(cx, |t, _| t.asks_about_disk()), "Reload or Keep mine");
 }
 
+/// Delete connection says when text typed there goes with it, and only then.
+#[gpui_kit::test]
+fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = Uuid::new_v4();
+    cx.update(|cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = id;
+        p.name = "to delete".into();
+        p.database = "shop_gone".into();
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    let said = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| jnana_connections::confirm_delete_connection(id, window, cx));
+        let text = ui.look(cx, |w, _| w.find("delete-connection-text").value().map(str::to_string)).unwrap_or_default();
+        ui.press(cx, "escape");
+        text
+    };
+    let lost = "Text typed there and not saved to a file is lost.";
+    assert!(!said(&ui, cx).contains(lost));
+    cx.update(|cx| jnana::restore::drafts::write(id, "SELECT 'typed';", None, cx)).expect("a draft");
+    let text = said(&ui, cx);
+    assert!(text.contains("settings and saved password") && text.ends_with(lost), "{text}");
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx)));
+}
+
 /// "Close tabs to the right" and "Close other tabs" name a changed file in
 /// their one question; Cancel closes nothing.
 #[gpui_kit::test]
