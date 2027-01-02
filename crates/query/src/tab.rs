@@ -623,6 +623,9 @@ pub struct QueryTab {
     /// agent's name (its strip's). Its writes, its questions and its
     /// commits are answered by that one's Always allow.
     run_by: Option<String>,
+    /// The current (or last) run is one you started: it is never tagged
+    /// with an agent's note, though the agent's step is here.
+    run_by_you: bool,
     /// The agent's own COMMIT in the current (or last) run that waits for
     /// the user's Commit (others' writes are in its transaction).
     held_commit: Option<HeldCommit>,
@@ -1077,6 +1080,7 @@ impl QueryTab {
             card: None,
             off_card: false,
             run_by: None,
+            run_by_you: false,
             held_commit: None,
             sqlplus_stop: None,
             unread_rest: None,

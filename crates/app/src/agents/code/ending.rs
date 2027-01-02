@@ -503,7 +503,8 @@ fn open_transactions(id: CodeRunId, cx: &App) -> Vec<Value> {
                 return None;
             }
             txn["terminal"] = json!(t.title().to_string());
-            if txn.get("next").is_none() {
+            // Never in the user's own terminal: there is no wait to call.
+            if txn.get("next").is_none() && t.agent_name().is_some() {
                 txn["next"] = json!("wait_transaction");
             }
             Some(txn)

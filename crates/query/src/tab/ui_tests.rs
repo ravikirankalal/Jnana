@@ -2163,6 +2163,24 @@ mod confirmation_stop {
         assert_eq!(receipts[0].notices.len(), 2);
     }
 
+    /// An agent's step waits in the tab: what you run meanwhile is recorded
+    /// as yours, and its own run as the agent's.
+    #[gpui_kit::test]
+    fn your_run_during_an_agents_step_is_not_the_agents(cx: &mut TestAppContext) {
+        let (tab, mut vcx, _) = simulated_tab_with(cx, "SELECT 1;", false);
+        let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+        tab.update(&mut vcx, |t, _| t.set_agent_note(Some(note.clone())));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent.is_none()));
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Count".into()));
+            t.run_script(window, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent), Some(note));
+    }
+
     /// A file tab on a simulated session (no server) whose runs `simulate`
     /// answers: an UPDATE without WHERE asks until sent with the yes; every
     /// other script runs, one result per statement. Returns what each run

@@ -453,7 +453,7 @@ fn users_transaction(txn: Value) -> Value {
         "writes": txn.get("writes").cloned().unwrap_or(Value::Null),
         "rows_changed": txn.get("rows_changed").cloned().unwrap_or(Value::Null),
         "owner": "user",
-        "message": "The user's transaction, in a tab you can't run in: nothing for you to do. Don't wait on it, commit or roll it back.",
+        "message": "The user's transaction, in a terminal that isn't yours: nothing for you to do. Don't wait on it, commit or roll it back.",
     })
 }
 

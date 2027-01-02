@@ -137,14 +137,32 @@ pub(in crate::agents) fn transaction_of(key: Option<jnana_connections::SessionKe
 /// the user's write, as if it were its own).
 pub(in crate::agents) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &App) -> Option<Value> {
     let txn = transaction_of(t.session_key(), t.connection(), cx)?;
-    Some(if t.agent_own_txn().is_some() {
+    let told = if t.agent_own_txn().is_some() {
         let limit = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).and_then(|p| p.auto_rollback);
         agents_own_transaction(txn, limit)
     } else if t.took_agents_txn() {
         taken_transaction(txn)
     } else {
         users_transaction(txn)
-    })
+    };
+    // The user's own terminal (no agent opened it): wait_transaction takes
+    // only an agent's terminals, so it isn't named there.
+    Some(if t.agent_name().is_none() { in_users_terminal(told) } else { told })
+}
+
+/// `open` without the advice to wait on it: wait_transaction answers "no
+/// terminal of yours" for a terminal that isn't the agent's (#230).
+fn in_users_terminal(mut open: Value) -> Value {
+    if open["next"] != json!("wait_transaction") {
+        return open;
+    }
+    if let Some(o) = open.as_object_mut() {
+        o.remove("next");
+    }
+    if let Some(said) = open["message"].as_str() {
+        open["message"] = json!(said.replace("Call wait_transaction to learn how it ended.", "list_tabs shows whether it is still open."));
+    }
+    open
 }
 
 /// Said of the agent's own transaction once the user has run a statement in

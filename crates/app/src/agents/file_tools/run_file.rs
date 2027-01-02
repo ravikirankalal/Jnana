@@ -570,6 +570,12 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             "message": "The open transaction is the user's to end, so your COMMIT wasn't run (nor anything after it): it waits for the user's Commit. Call wait_transaction with this file.",
             "next": "wait_transaction",
         });
+        // Never "done" while something waits for the user (#231). A failure
+        // or a Stop keeps its own word: `commit` says the rest.
+        if out["status"] == json!("done") {
+            out["status"] = json!("waits_for_user");
+            out["message"] = out["commit"]["message"].clone();
+        }
     }
     if let Some((kind, since)) = &always_allowed {
         out["by"] = json!("always_allow");
@@ -628,7 +634,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         "still running".to_string()
     } else if out["status"] == json!("declined") {
         "cancelled at the confirmation".to_string()
-    } else if out["status"] == json!("no_answer") {
+    } else if out["status"] == json!("no_answer") || out["status"] == json!("waits_for_user") {
         "waits for the user".to_string()
     } else if out["status"] == json!("nothing_to_commit") {
         "nothing to commit".to_string()

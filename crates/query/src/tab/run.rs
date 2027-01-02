@@ -98,6 +98,7 @@ impl QueryTab {
         // rest (the continuation of a stopped file run included) keep it.
         if self.running.is_none() && self.confirming.is_none() && !self.append_outputs {
             self.run_by = self.next_run_reason.as_ref().map(|_| self.agent_strip.as_ref().map_or_else(|| "The agent".to_string(), |s| s.agent.clone()));
+            self.run_by_you = self.run_by.is_none();
         }
         // An earlier answer is for this statement's run only.
         if self.preconfirmed.as_ref().is_some_and(|(ix, _)| kind != RunKind::Numbered(*ix)) {

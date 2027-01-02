@@ -111,10 +111,11 @@ impl QueryTab {
     pub(super) fn source_request(&self) -> RunRequest {
         let source = self.next_run_source.clone().unwrap_or_else(|| self.run_source());
         // An agent's step here (17f, 17i): its rows carry its name and step.
+        // Not a run you start while it is here (#228): that one is yours.
         RunRequest {
             source_file: self.file_path().map(Path::to_path_buf),
             source: Some(source),
-            agent: self.agent_note.clone(),
+            agent: self.agent_note.clone().filter(|_| !self.run_by_you),
             // Activity knows the tab it ran in (the tab's Activity).
             tab: Some(self.me.as_u64()),
             ..RunRequest::default()
