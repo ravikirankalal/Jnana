@@ -70,6 +70,11 @@ pub fn record(subject: Subject, did: Did, by: Option<Who>, cx: &mut App) {
     let acts = cx.default_global::<Acts>();
     acts.seq += 1;
     let seq = acts.seq;
+    // The same act again (a key typed) takes the last one's place, so a
+    // burst never pushes out what else is waiting to explain a change.
+    if acts.list.back().is_some_and(|last| last.subject == subject && last.did == did && last.by == by) {
+        acts.list.pop_back();
+    }
     acts.list.push_back(Act { seq, at: Instant::now(), subject, did, by });
     if acts.list.len() > KEPT {
         acts.list.pop_front();

@@ -1472,12 +1472,22 @@ impl QueryTab {
         let mut bar = CommitBar::new("commit-strip", head, body)
             .left(remaining)
             .busy(busy)
-            .on_roll_back(move |_, _, cx| rollback.update(cx, |t, cx| t.rollback(id, txn_id, cx)));
+            .on_roll_back(move |_, _, cx| {
+                rollback.update(cx, |t, cx| {
+                    t.note_press(id, cx);
+                    t.rollback(id, txn_id, cx)
+                })
+            });
         // An aborted transaction can't commit (PostgreSQL would roll it back
         // anyway): no Commit, so nothing to keep open either.
         if !aborted {
             let commit = transactions.clone();
-            bar = bar.on_commit(move |_, _, cx| commit.update(cx, |t, cx| t.commit(id, txn_id, cx)));
+            bar = bar.on_commit(move |_, _, cx| {
+                commit.update(cx, |t, cx| {
+                    t.note_press(id, cx);
+                    t.commit(id, txn_id, cx)
+                })
+            });
         }
         if let Some(limit) = limit {
             let keep = transactions.clone();

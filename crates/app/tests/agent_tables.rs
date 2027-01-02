@@ -234,6 +234,92 @@ fn an_idle_rollback_is_told_as_jnanas(cx: &mut TestAppContext) {
     assert!(news(&after).iter().any(|n| n.starts_with("jnana: the open transaction was rolled back (1 write)")), "{after}");
 }
 
+/// A rollback asked of Jnana by an agent (`wait_transaction`) is not a press
+/// of the user's: nothing writes it down as theirs.
+#[gpui_kit::test]
+fn a_rollback_through_transactions_is_not_the_users_press(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let txn = jnana_db::TxnId::for_test(9);
+    session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn))]);
+    let key = jnana_connections::SessionKey::first(profile().id);
+    let pending = tab.entity_id();
+    cx.update(|cx| {
+        jnana_query::txn::Transactions::ensure(cx).update(cx, |t, cx| {
+            let run = jnana_query::txn::RunWrites { statements: vec!["UPDATE users SET name = 'x'".into()], marks: vec![], tab: Some(pending), by: None };
+            t.record(key, run, cx);
+            t.rollback(key, txn, cx);
+        })
+    });
+    cx.run_until_parked();
+    let users = cx.update(|cx| jnana_connections::acts::since(0, cx).into_iter().filter(|a| a.did == jnana_connections::acts::Did::Ended).count());
+    assert_eq!(users, 0);
+}
+
+/// A press explains one end: the next, unexplained, names nobody.
+#[gpui_kit::test]
+fn a_press_counts_for_one_transaction(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let pressed = tab.entity_id();
+    cx.update(|cx| jnana_connections::acts::by_user(pressed, jnana_connections::acts::Did::Ended, cx));
+    for (rev, n) in [(1, 11), (3, 12)] {
+        let txn = jnana_db::TxnId::for_test(n);
+        session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(rev, jnana_db::Link::Connected, Some(txn))]);
+        session(cx, vec![jnana_db::SessionEvent::TxnCommitted(txn), published(rev + 1, jnana_db::Link::Connected, None)]);
+    }
+    let after = read_told(&ui, cx, &tab);
+    let ends: Vec<String> = news(&after).into_iter().filter(|n| n.contains("was committed")).collect();
+    assert_eq!(ends.iter().map(|n| n.split(':').next().unwrap_or_default()).collect::<Vec<_>>(), ["user", ""], "{after}");
+}
+
+/// A query name Jnana writes, with the keyboard in the editor, is not the
+/// user's typing.
+#[gpui_kit::test]
+fn a_name_jnana_writes_is_not_the_users_edit(cx: &mut TestAppContext) {
+    use jnana_connections::acts::{Did, Who};
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let tab = ui.front(cx);
+    ui.type_text(cx, "SELECT * FROM orders;");
+    let before = cx.update(|cx| jnana_connections::acts::since(0, cx).last().map_or(0, |a| a.seq));
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.name_queries_in_file(window, cx)));
+    cx.run_until_parked();
+    let after = cx.update(|cx| jnana_connections::acts::since(before, cx));
+    let edits: Vec<Option<Who>> = after.into_iter().filter(|a| a.did == Did::Edited).map(|a| a.by).collect();
+    assert_eq!(edits, [Some(Who::Jnana)]);
+}
+
+/// An agent's statement on a connection this session no longer holds is
+/// another agent's, and is told during this session's own call.
+#[gpui_kit::test]
+fn another_agents_run_is_not_this_sessions_own(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let mut args = set_name("x");
+    args["file"] = json!(tab.entity_id().as_u64());
+    let task = cx.update(|cx| jnana::agents::call_tool_told_for_test(window, workspace, "table_edit", args, cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    cx.update(|cx| jnana::agents::hold_by_another_for_test("OtherBot", profile().id, cx));
+    let (handle, _probe) = jnana_db::RunHandle::for_test(jnana_db::SessionId::FIRST);
+    tab.update(cx, |t, cx| {
+        t.set_next_run_reason(Some("theirs".into()));
+        t.simulate_running(handle, false, cx);
+    });
+    let txn = jnana_db::TxnId::for_test(9);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::User, statements: 1, rows_changed: 1 };
+    session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn)), ended, published(2, jnana_db::Link::Connected, None)]);
+    if controls.read_with(cx, |c, _| c.agent_asking()) {
+        ui.click(cx, "table-agent-card-deny");
+    }
+    let out = finish(&ui, cx, task);
+    assert!(news(&out).iter().any(|n| n.starts_with("agent: the open transaction was rolled back")), "{out}");
+}
+
 /// Two ends alike are two things that happened.
 #[gpui_kit::test]
 fn two_transaction_ends_are_both_told(cx: &mut TestAppContext) {

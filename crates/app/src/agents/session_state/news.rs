@@ -460,7 +460,10 @@ fn look(t: &Target, cx: &mut App) {
                     _ => continue,
                 };
                 let Subject::Tab(id) = act.subject else { continue };
-                if let Some(tab) = seen.tabs.get(&id).or_else(|| was.tabs.get(&id)) {
+                // In a tab it shares, another agent's card is not this
+                // one's: only a session that holds the connection hears.
+                let mine = |tab: &&TabSeen| tab.connection.is_some_and(|c| Hub::try_global(cx).is_some_and(|h| h.read(cx).holds(token, c)));
+                if let Some(tab) = seen.tabs.get(&id).or_else(|| was.tabs.get(&id)).filter(mine) {
                     found.push((by_who(act.by.as_ref(), token), what.into(), tab.title.clone(), What::Card, Some(id)));
                 }
             }
@@ -567,8 +570,12 @@ fn note(token: &str, mut event: Event, cx: &mut App) {
     let session = news.sessions.entry(token.to_string()).or_default();
     // What a call under way did itself isn't news, to it or to a call beside
     // it. Only what has it as its source: the rest is said.
+    // A write's Allow is told in that write's answer.
+    let allowed = event.kind == What::Card
+        && event.what.ends_with("was allowed")
+        && session.running.iter().any(|c| matches!(c.tool.as_str(), "run" | "run_file" | "ask_to_run" | "table_edit" | "delete_file" | "codemode"));
     let own = !session.running.is_empty()
-        && (event.by == By::Own || (event.kind == What::Connected && event.by == By::Unknown && session.running.iter().any(|c| connects(&c.tool))));
+        && (allowed || event.by == By::Own || (event.kind == What::Connected && event.by == By::Unknown && session.running.iter().any(|c| connects(&c.tool))));
     if own {
         return;
     }
@@ -614,6 +621,14 @@ pub(in crate::agents) fn released(token: &str, connection: Uuid, cx: &mut App) {
     seen.connections.remove(&connection);
 }
 
+/// The agent itself ends the open transaction on `connection` (a rollback
+/// Jnana sends at its request): written down as its own, for whoever hears
+/// how it ended.
+pub(in crate::agents) fn agent_ended(client: ClientId, connection: Uuid, cx: &mut App) {
+    let Some(token) = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client)) else { return };
+    acts::record(Subject::Connection(connection), Did::Ended, Some(Who::Agent(token.into())), cx);
+}
+
 /// The agent's own `release_file`: the tab is the user's again, which the
 /// call's answer says.
 pub(in crate::agents) fn gave_back(client: ClientId, tab: EntityId, cx: &mut App) {
@@ -646,19 +661,35 @@ pub(in crate::agents) fn transaction_ended(key: SessionKey, e: &Ended, t: &Targe
             (None, None) => continue,
         };
         let server = e.why.as_deref().is_some_and(|w| super::super::wait_tools::done_by_server(w).is_some());
-        let pressed = written.iter().rev().any(|a| a.subject == Subject::Tab(id) && a.did == Did::Ended && a.at.elapsed() < EXPLAINS);
+        // One agent per connection: an agent's statement there is this
+        // session's only if the connection is this session's.
+        let agents = || if Hub::try_global(cx).is_some_and(|h| h.read(cx).holds(&who.token, key.connection)) { By::Own } else { By::Agent };
+        // A terminal's own COMMIT or ROLLBACK says who typed or pressed it.
+        let typed = terminal.is_some_and(|x| {
+            x.read(cx).blocks().last().is_some_and(|b| b.run_by == jnana_terminal::RunBy::You && super::super::tools::last_ending(&b.input).is_some())
+        });
         let by = match e.ended_by {
             "jnana" if server => By::Server,
             "jnana" => By::Jnana,
-            _ if terminal.is_some() => {
-                if e.ended_by == "agent" { By::Own } else { By::User }
+            _ => {
+                // What was written down for this end, each press once: the
+                // agent's own rollback for the connection, the user's press
+                // in the tab.
+                let mut explained = cx.default_global::<News>().sessions.get_mut(&who.token).map(|s| std::mem::take(&mut s.explained)).unwrap_or_default();
+                let mut said = explain(&written, &mut explained, Subject::Connection(key.connection), Did::Ended, &who.token);
+                if said == By::Unknown {
+                    said = explain(&written, &mut explained, Subject::Tab(id), Did::Ended, &who.token);
+                }
+                if let Some(session) = cx.default_global::<News>().sessions.get_mut(&who.token) {
+                    session.explained = explained;
+                }
+                let agent_run = e.ended_by == "agent" || file.is_some_and(|f| f.read(cx).is_agent_run());
+                match said {
+                    By::Unknown if agent_run => agents(),
+                    By::Unknown if typed => By::User,
+                    said => said,
+                }
             }
-            // A file or table tab: the Commit bar's press, else whose run it
-            // was.
-            _ if pressed => By::User,
-            _ if file.is_some_and(|f| f.read(cx).is_agent_run()) => By::Own,
-            _ if file.is_some_and(|f| f.read(cx).is_running()) => By::User,
-            _ => By::Unknown,
         };
         let what = match e.status {
             OUTCOME_UNKNOWN => format!("whether {writes} were committed is not known"),
@@ -832,7 +863,9 @@ fn now(client: ClientId, listed: bool, t: &Target, cx: &mut App) -> Value {
         } else {
             None
         };
-        let session = if f.waits_for_users_reconnect(cx) {
+        let session = if f.is_reconnecting() {
+            Some("reconnecting")
+        } else if f.waits_for_users_reconnect(cx) {
             Some("lost, waits for the user's Reconnect")
         } else {
             f.session_is_lost().then_some("lost")

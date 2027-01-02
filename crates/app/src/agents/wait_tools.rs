@@ -519,6 +519,8 @@ async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: b
         return (v, "holds nothing to save");
     }
     cx.update(|cx| {
+        // The agent's rollback, written down as its own before it goes.
+        super::session_state::news::agent_ended(client, key.connection, cx);
         let txns = jnana_query::txn::Transactions::ensure(cx);
         txns.update(cx, |t, cx| t.rollback(key, txn, cx));
     });

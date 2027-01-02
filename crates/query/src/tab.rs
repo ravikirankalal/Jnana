@@ -728,6 +728,9 @@ pub struct QueryTab {
     /// The text as the agent left it: an edit event with this text is its
     /// own, and keeps the tint.
     agent_text: Option<String>,
+    /// The text as Jnana or an agent wrote a query's name into it: the change
+    /// event that carries it is not the user's typing.
+    written_text: Option<String>,
     /// Counts the editor's texts: a reader that keeps something of the text
     /// looks again only when this has moved.
     text_revision: u64,
@@ -951,7 +954,10 @@ impl QueryTab {
                 if matches!(event, InputEvent::Change) {
                     // Typing or pasting is done in a focused editor; an
                     // agent's own text, and a reload from disk, are not it.
-                    if gpui_kit::Focusable::focus_handle(this.editor.read(cx), cx).is_focused(window) && this.agent_text.as_deref() != Some(this.editor.read(cx).value().as_ref()) {
+                    let written = this.written_text.take();
+                    let text = this.editor.read(cx).value();
+                    let by_another = [this.agent_text.as_deref(), written.as_deref()].contains(&Some(text.as_ref()));
+                    if gpui_kit::Focusable::focus_handle(this.editor.read(cx), cx).is_focused(window) && !by_another {
                         jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Edited, cx);
                     }
                     this.on_text_edited(window, cx);
@@ -1044,6 +1050,7 @@ impl QueryTab {
             ran_range,
             agent_range,
             agent_text: None,
+            written_text: None,
             text_revision: 0,
             keyword_marks,
             plan: None,

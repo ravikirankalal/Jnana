@@ -629,6 +629,16 @@ impl Transactions {
     /// `connection`'s open transaction with writes in it, whether or not
     /// the connection confirms commits: what a query tab's Commit bar
     /// shows (see [`OpenTxn::has_writes`]).
+    /// Writes down that the user pressed Commit or Roll back (the bar, its
+    /// question) for `connection`'s open transaction. Said by whoever is the
+    /// user's own control: [`Self::commit`] and [`Self::rollback`] are also
+    /// an agent's.
+    pub(crate) fn note_press(&self, connection: SessionKey, cx: &mut App) {
+        if let Some(tab) = self.book.open(connection).and_then(|p| p.tab()) {
+            jnana_connections::acts::by_user(tab, jnana_connections::acts::Did::Ended, cx);
+        }
+    }
+
     pub fn uncommitted(&self, connection: SessionKey) -> Option<&PendingCommit> {
         self.book.open(connection).filter(|p| p.has_writes())
     }
@@ -860,10 +870,6 @@ impl Transactions {
         }
         let open = self.book.open(connection).filter(|p| p.id() == txn);
         let tab = open.and_then(|p| p.tab());
-        // The Commit bar (and its guard) is the user's alone.
-        if let Some(tab) = tab {
-            jnana_connections::acts::by_user(tab, jnana_connections::acts::Did::Ended, cx);
-        }
         let writes = open.filter(|p| !p.uncounted()).map(|p| (p.statements(), p.rows()));
         // What it holds now, for the line that says what the end undid.
         let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false, prepared: false };
@@ -1364,7 +1370,10 @@ fn finish_then(
         }
     })
     .detach();
-    transactions.update(cx, |t, cx| if commit { t.commit(connection, txn, cx) } else { t.rollback(connection, txn, cx) });
+    transactions.update(cx, |t, cx| {
+        t.note_press(connection, cx);
+        if commit { t.commit(connection, txn, cx) } else { t.rollback(connection, txn, cx) }
+    });
 }
 
 /// Asks before running DDL that commits at once on a connection that
