@@ -642,11 +642,17 @@ fn a_loss_in_a_closed_terminal_stops_the_next_write_on_the_connection(cx: &mut T
 fn a_missing_terminator_is_added_and_said(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (_tab, sent) = always_allowed(&ui, cx);
-    let task = call(&ui, cx, "run", json!({ "sql": "update accounts set status = 'x'", "reason": "Freeze", "preview_ms": 0 }));
+    let task = call(&ui, cx, "run", json!({ "sql": "update accounts set status = 'x' where id = 1", "reason": "Freeze", "preview_ms": 0 }));
     let ran = answer(&ui, cx, task);
     assert_eq!(ran["terminator_added"], true, "{ran}");
-    assert_eq!(*sent.borrow(), ["update accounts set status = 'x'"], "{ran}");
-    assert_eq!(ran["blocks"][0]["input"], "update accounts set status = 'x';", "the user sees it as sent");
+    assert_eq!(*sent.borrow(), ["update accounts set status = 'x' where id = 1"], "{ran}");
+    assert_eq!(ran["blocks"][0]["input"], "update accounts set status = 'x' where id = 1;", "the user sees it as sent");
+    // With no WHERE it may be one cut off: the agent ends it itself.
+    let task = call(&ui, cx, "run", json!({ "sql": "delete from accounts", "reason": "Empty", "preview_ms": 0 }));
+    let cut = answer(&ui, cx, task);
+    assert_eq!(cut["status"], "incomplete", "{cut}");
+    assert!(cut["message"].as_str().is_some_and(|m| m.contains("end it with ; yourself: it has no WHERE")), "{cut}");
+    assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
     let task = call(&ui, cx, "run", json!({ "sql": "select 'abc", "reason": "Look", "preview_ms": 0 }));
     let open = answer(&ui, cx, task);
     assert_eq!(open["status"], "incomplete", "{open}");

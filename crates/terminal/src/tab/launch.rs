@@ -118,10 +118,17 @@ impl TerminalTab {
         // runs, the rest stays in the buffer as the client keeps it, and
         // the block says so (an error), never an empty OK.
         let agents = self.collab.next.as_ref().is_some_and(|n| n.by == block::RunBy::Agent);
-        let unended = (agents && self.console.completeness(&input) == Completeness::NeedMore)
-            .then(|| self.console.open_at_end(&input).map_or_else(|| no_terminator_text(self.engine), super::rules::unfinished_text));
+        // Only a comment after the last statement is nothing to end.
+        let comment_left = agents && self.console.only_comment_left(&input);
+        let unended = (agents && !comment_left && self.console.completeness(&input) == Completeness::NeedMore).then(|| {
+            match (self.console.open_at_end(&input), self.console.risky_to_end(&input)) {
+                (Some(open), _) => super::rules::unfinished_text(open),
+                (None, Some(why)) => super::rules::unended_text(why),
+                (None, None) => no_terminator_text(self.engine),
+            }
+        });
         let mut steps = self.console.parse(&input);
-        if unended.is_some() {
+        if unended.is_some() || comment_left {
             // Nothing of it is kept for later: psql's and mysql's leftover
             // would go back in the user's prompt (SQL*Plus keeps none of a
             // typed input), and the agent's next run starts clean.

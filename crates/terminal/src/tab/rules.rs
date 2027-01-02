@@ -213,6 +213,15 @@ pub(super) fn unfinished_text(open: &str) -> String {
     format!("{UNFINISHED_TEXT}{open}, so the last statement didn’t run and nothing was kept.")
 }
 
+/// An agent's statement Jnana won't add the terminator to: how its block's
+/// error starts.
+pub const UNENDED_TEXT: &str = "Not ended: end it with ; yourself: ";
+
+/// [`UNENDED_TEXT`] with why.
+pub(super) fn unended_text(why: &str) -> String {
+    format!("{UNENDED_TEXT}{why}. The last statement didn’t run and nothing was kept.")
+}
+
 /// An agent's input that ends without a terminator: the error its block
 /// shows (the text stays in the buffer, as the client keeps it).
 pub fn no_terminator_text(engine: Engine) -> String {

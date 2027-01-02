@@ -49,7 +49,7 @@ pub use tab::AgentIdentity;
 /// Phase 20: a block as the Agent panel reads it.
 pub use tab::{BlockFacts, MarginStatus};
 pub use block::{TxnEnd, TxnState};
-pub use tab::{NOT_CONNECTED_STARTS, UNFINISHED_TEXT, no_terminator_text,ConfirmAnswer, ConfirmBy, AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, HistoryHit, LastAgent, RolledBack, RolledBackWhen, AgentAllowance, AutoCommit, TabAllowances, WriteCheck, TerminalEvent, TerminalTab, TxnSummary};
+pub use tab::{NOT_CONNECTED_STARTS, UNENDED_TEXT, UNFINISHED_TEXT, no_terminator_text,ConfirmAnswer, ConfirmBy, AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, HistoryHit, LastAgent, RolledBack, RolledBackWhen, AgentAllowance, AutoCommit, TabAllowances, WriteCheck, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,

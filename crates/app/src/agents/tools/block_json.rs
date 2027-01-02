@@ -217,7 +217,7 @@ pub(in crate::agents) fn block_json(b: &Block) -> Value {
     }
     // The input ended without a terminator: its last statement didn't run.
     // The terminal's own text (the block doesn't say its engine: any of them).
-    let unended = |t: &str| [Engine::Postgres, Engine::MySql, Engine::Oracle].into_iter().any(|e| t == jnana_terminal::no_terminator_text(e));
+    let unended = |t: &str| t.starts_with(jnana_terminal::UNENDED_TEXT) || [Engine::Postgres, Engine::MySql, Engine::Oracle].into_iter().any(|e| t == jnana_terminal::no_terminator_text(e));
     if let Some(line) = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused) && unended(&l.text)) {
         out["status"] = json!("incomplete");
         out["error"] = json!({ "code": "incomplete", "message": line.text });
