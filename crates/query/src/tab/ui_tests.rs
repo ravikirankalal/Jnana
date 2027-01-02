@@ -2637,7 +2637,12 @@ mod confirmation_stop {
     #[gpui_kit::test]
     fn a_simulated_statement_with_an_answer_given_before_asks_nothing(cx: &mut TestAppContext) {
         let (tab, mut vcx, sent) = simulated_tab(cx);
-        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_confirmed(3, vec![unbounded()], window, cx));
+        // The agent's press, as run_file makes it: answers are only its.
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Fix".into()));
+            t.run_statement_confirmed(3, vec![unbounded()], window, cx);
+            t.end_agent_press();
+        });
         vcx.run_until_parked();
         assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
         assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AnsweredBefore));
@@ -5237,6 +5242,18 @@ mod query_results {
     /// waiting run's place on the same statement and are still asked.
     #[gpui_kit::test]
     fn your_press_on_the_agents_answered_statement_still_asks(cx: &mut TestAppContext) {
+        asked_after_the_agents_wait(cx, false);
+    }
+
+    /// Nor after you end its wait with Esc and run the statement yourself.
+    #[gpui_kit::test]
+    fn your_run_after_ending_the_agents_wait_still_asks(cx: &mut TestAppContext) {
+        asked_after_the_agents_wait(cx, true);
+    }
+
+    /// The agent's answered statement waits for its connection; you press
+    /// Run on it, after Esc when `esc`.
+    fn asked_after_the_agents_wait(cx: &mut TestAppContext, esc: bool) {
         let (_, tab, mut vcx) = connecting_tab(cx, "update orders set a = 1;\n");
         tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
         let unbounded = || jnana_db::Reason::UnboundedWrite { verb: "UPDATE".into(), table: Some("orders".into()) };
@@ -5245,6 +5262,9 @@ mod query_results {
             t.run_statement_confirmed(1, vec![unbounded()], window, cx);
             t.end_agent_press();
         });
+        if esc {
+            tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
+        }
         tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
         let jnana_db::Gated::NeedsConfirmation(asks) = jnana_db::Gated::<()>::confirm_for_test(vec![unbounded()], 7) else { unreachable!() };
         tab.update_in(&mut vcx, |t, window, cx| t.replay_confirmation(Engine::Postgres, asks, Some(0), Vec::new(), window, cx));

@@ -121,10 +121,12 @@ impl QueryTab {
             self.left = None;
             self.commit_allowed_for = None;
         }
-        // Your press carries no agent's reason, whatever one was left behind.
+        // Your press carries no agent's reason, nor its answered questions,
+        // whatever was left behind (its wait failed, or you ended it).
         let fresh = self.running.is_none() && self.confirming.is_none() && !self.append_outputs;
         if fresh && by_agent == Some(false) {
             self.next_run_reason = None;
+            self.preconfirmed = None;
         }
         // A run no agent gave a reason for is held to no agent's card.
         if self.next_run_reason.is_none() && fresh {
