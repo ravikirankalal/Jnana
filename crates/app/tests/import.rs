@@ -166,12 +166,13 @@ fn undo_import_leaves_a_connection_with_typed_text_whole(cx: &mut TestAppContext
 }
 
 /// A step 2 row of this computer with a saved password, an account of its
-/// own: Jnana tries it.
+/// own: Jnana tries it. Of its own among the tests too: an account is tried
+/// by itself once, noted in the settings folder they share.
 fn local(name: &str) -> PlanRow {
     let mut row = row(name, name, None);
     row.imported.profile.host = "localhost".into();
     row.imported.profile.database = name.into();
-    row.imported.profile.user = name.into();
+    row.imported.profile.user = format!("{name}-{}", Uuid::new_v4());
     row.imported.profile.password = "made-up".into();
     row
 }

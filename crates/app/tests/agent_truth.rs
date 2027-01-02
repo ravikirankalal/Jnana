@@ -478,7 +478,9 @@ fn another_tabs_lost_session_stops_no_agent(cx: &mut TestAppContext) {
     let fake = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
     let table = |name: &str| jnana_db::DbObject { schema: "public".into(), name: name.into(), kind: jnana_db::ObjectKind::Table, row_estimate: None, size_bytes: None };
     fake.set_objects(vec![table("orders"), table("users")]);
-    fake.ungate_objects();
+    // Every read answers: one held back (the keys or columns the app asks on
+    // connect) keeps the catalog read behind it until it is given up, 60 s.
+    fake.release();
     hold(&ui, cx);
     let (first, other) = cx.update(|cx| {
         ConnectionRegistry::global(cx).update(cx, |c, cx| (c.open_session_for_test(id, 1, None, cx), c.open_session_for_test(id, 2, Some(other_tab), cx)))
