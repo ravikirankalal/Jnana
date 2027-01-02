@@ -37,10 +37,10 @@ pub const FILE_LETTERS: Board = Board {
     id: "file-letters",
     phase: "45",
     title: "A script that isn't UTF-8: are its letters right?",
-    note: "The bar asks with the file's own words; the list shows the same words read another way, without those that read the same or can't read the file. Answered once per file, it is a quiet word in the status bar. A file in UTF-8 shows none of this.",
+    note: "The bar asks with the file's own words; the list shows the same words read another way, without those that read the same or can't read the file. A statement with such letters waits for the answer. Answered, it is a quiet word in the status bar while the tab is open; the next time the file is opened it asks again. A file in UTF-8 shows none of this.",
     entry_points: &[
-        EntryPoint { place: "opening a script whose letters can only be guessed", opens: "the bar over its text, in place of today's \"This file isn't UTF-8 text\"", new: true },
-        EntryPoint { place: "\"They're right\" in the bar", opens: "closes it for good: the answer is kept for that file", new: true },
+        EntryPoint { place: "opening a script whose letters can only be guessed, each time, and its tab coming back after a restart", opens: "the bar over its text, in place of today's \"This file isn't UTF-8 text\"", new: true },
+        EntryPoint { place: "\"They're right\" in the bar", opens: "closes it; the answer holds while the tab is open", new: true },
         EntryPoint { place: "\"Other letters\" in the bar", opens: "the list; choosing shows the text again at once and is the answer", new: true },
         EntryPoint { place: "the word in the status bar (Western European, Cyrillic)", opens: "the same list, to change the answer", new: true },
         EntryPoint { place: "⌘K: \"Change this file's letters…\"", opens: "the same list, by keyboard; only with such a file in front", new: true },
@@ -102,7 +102,7 @@ fn list(id: &str, cx: &App) -> AnyElement {
 }
 
 /// The status bar's right end; `letters`: how the file is written, once that
-/// is no question any more.
+/// is no question in this tab.
 fn status(id: &str, letters: Option<&'static str>, saved: bool, lines: &[&str], cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let segment = |text: SharedString| div().flex_none().px_2().text_xs().text_color(muted).child(text);
