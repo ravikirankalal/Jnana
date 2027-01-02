@@ -658,13 +658,10 @@ impl QueryTab {
     }
 
     /// The watcher saw the file change. What it holds now decides: nothing to
-    /// do for the tab's own, a quiet reload for a new text over saved edits,
-    /// and the bar asks where taking it would lose the tab's text.
+    /// do for the tab's own, a quiet reload over saved text, and the bar asks
+    /// over text not yet saved.
     pub(super) fn on_disk_change(&mut self, change: DiskChange, cx: &mut Context<Self>) {
         let Some(file) = self.file.as_mut() else { return };
-        // The watcher says a file is gone only where it stayed away past its
-        // settling time: one made anew at once is an ordinary change.
-        let was_gone = file.gone;
         let gone = matches!(change, DiskChange::Removed);
         if file.gone != gone {
             file.gone = gone;
@@ -682,11 +679,7 @@ impl QueryTab {
         // What the file holds now decides, not what the event carried: the
         // event may be late, in any order, about a write of this tab's own.
         let Ok(bytes) = std::fs::read(&file.path) else { return };
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        // A text this tab wrote before is no proof the file is its own: a
-        // checkout or a restore brings one back.
-        let earlier = file.was_sent(&text);
-        let body = body_of(&file.header, text);
+        let body = body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned());
         if body == self.editor.read(cx).value().to_string() {
             file.bom = jnana_scripts::has_bom(&file.path);
             if !jnana_scripts::not_utf8(&file.path) {
@@ -746,15 +739,8 @@ impl QueryTab {
             }
             return;
         }
-        // Where the tab's text would then stand nowhere else (a file back
-        // from gone, or put back to an earlier text), the user is asked.
-        if was_gone || earlier {
-            self.ask_about(body, cx);
-            return;
-        }
-        // Taken as it is: the texts before it are no longer this tab's, so a
-        // file put back to one of them (a branch switched back) is not asked.
-        file.sent.clear();
+        // The tab's text is saved: it takes the file's, whatever that was
+        // before, and Undo gives the saved one back.
         self.reload_with(body, cx);
     }
 
@@ -833,9 +819,9 @@ impl QueryTab {
         self.take_file_text(body, false, cx);
     }
 
-    /// `asked`: the user chose Reload over text of their own, so Undo brings
-    /// it back. A quiet reload has nothing of theirs to give back, and Undo
-    /// there would write an old text over the other program's.
+    /// One undoable step, asked for or quiet: Undo brings the text before it
+    /// back, which is then the user's own edit. `asked`: the user chose
+    /// Reload, which counts as theirs.
     fn take_file_text(&mut self, body: String, asked: bool, cx: &mut Context<Self>) {
         let window = self.window_handle;
         cx.spawn(async move |this, cx| {
@@ -844,12 +830,12 @@ impl QueryTab {
                     let body_text = body.clone();
                     let cursor = this.editor.read(cx).cursor().min(body.len());
                     let cursor = (0..=cursor).rev().find(|i| body.is_char_boundary(*i)).unwrap_or(0);
+                    // A quiet reload's change is nobody's typing.
+                    if !asked {
+                        this.written_text = Some(body_text.clone());
+                    }
                     this.editor.update(cx, |editor, cx| {
-                        if asked {
-                            editor.replace_all(body, window, cx);
-                        } else {
-                            editor.set_value(body, window, cx);
-                        }
+                        editor.replace_all(body, window, cx);
                         editor.set_selected_range(cursor..cursor, cx);
                     });
                     if let Some(file) = this.file.as_mut() {
@@ -863,9 +849,9 @@ impl QueryTab {
                         file.note_saved();
                         file.saver.update(cx, |saver, cx| saver.discard(cx));
                         file.not_utf8 = jnana_scripts::not_utf8(&file.path).then(|| body_text.clone());
-                        // Undo after Reload brings the badly read letters
+                        // Undo after a reload brings the badly read letters
                         // back: they stay unsendable.
-                        file.unread = file.not_utf8.is_some() || (asked && file.unread);
+                        file.unread = file.not_utf8.is_some() || file.unread;
                         // The next write compares with what was taken.
                         if let Ok(bytes) = std::fs::read(&file.path)
                             && body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned()) == body_text

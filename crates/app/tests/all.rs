@@ -29,6 +29,7 @@ mod close_connection;
 mod connections;
 mod dialog_focus;
 mod edit_schema_tab;
+mod file_cases;
 mod follow_keys;
 mod frequently_opened;
 mod grid;

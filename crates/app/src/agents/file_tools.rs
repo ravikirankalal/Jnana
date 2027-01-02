@@ -498,6 +498,10 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         show(&file, t, cx)?;
         return Err(changed_on_disk(&file, "nothing was edited", cx));
     }
+    if let Some(refused) = deleted(&file, "nothing was edited", cx) {
+        show(&file, t, cx)?;
+        return Err(refused);
+    }
     // expect_version: the version the agent's line numbers come from.
     if let Some(expected) = str_arg(args, "expect_version") {
         let now = cx.update(|cx| text_version(&file.read(cx).sql(cx)));
@@ -557,6 +561,11 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // The lines come into view, selected, before they change.
     cx.update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.reveal_lines(start, end.max(start), window, cx))).map_err(window_gone)?;
     sleep(cx, LOOK).await;
+    // Asked again right before the edit: the file may have gone meanwhile.
+    if let Some(refused) = deleted(&file, "nothing was edited", cx) {
+        finish(&file, ix, Some("not edited".into()), cx);
+        return Err(refused);
+    }
     if cx.update(|cx| file.read(cx).changed_on_disk()) {
         finish(&file, ix, Some("not edited".into()), cx);
         return Err(changed_on_disk(&file, "nothing was edited", cx));
@@ -674,10 +683,8 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         return Err(changed_on_disk(&file, "nothing was saved", cx));
     }
     let name = cx.update(|cx| name_of(&file, cx));
-    // Only the user brings back a file someone deleted or moved away.
-    cx.update(|cx| file.update(cx, |f, cx| f.check_disk_now(cx)));
-    if cx.update(|cx| file.read(cx).file_gone()) {
-        return Err(err(Code::UnsavedChanges, format!("{name} was deleted or moved by another program, so nothing was saved. The tab keeps the text; the user decides whether to write it back.")));
+    if let Some(refused) = deleted(&file, "nothing was saved", cx) {
+        return Err(refused);
     }
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let (step, ix) = begin_step(client, &file, &format!("Saved {name}"), &reason, IN_FILE, AgentState::Idle, cx)?;
@@ -695,6 +702,18 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     Ok(save_answer(step, saved, error, path))
 }
 
+
+/// Only the user brings back a file someone deleted or moved away: over one,
+/// whatever of the agent's would write it is refused.
+fn deleted(file: &Entity<QueryTab>, what: &str, cx: &mut AsyncApp) -> Option<AgentError> {
+    cx.update(|cx| {
+        file.update(cx, |f, cx| f.check_disk_now(cx));
+        file.read(cx).file_gone().then(|| {
+            let name = name_of(file, cx);
+            err(Code::UnsavedChanges, format!("{name} was deleted or moved by another program, so {what}. The tab keeps the text; the user decides whether to write it back."))
+        })
+    })
+}
 
 /// The refusal over a file changed on disk under unsaved edits: only the
 /// user says which text stays. Their tab's question is brought into sight.

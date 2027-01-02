@@ -750,8 +750,9 @@ pub struct QueryTab {
     /// The text as the agent left it: an edit event with this text is its
     /// own, and keeps the tint.
     agent_text: Option<String>,
-    /// The text as Jnana or an agent wrote a query's name into it: the change
-    /// event that carries it is not the user's typing.
+    /// The text as Jnana or an agent wrote a query's name into it, or as a
+    /// quiet reload put it there: the change event that carries it is not the
+    /// user's typing.
     written_text: Option<String>,
     /// Counts the editor's texts: a reader that keeps something of the text
     /// looks again only when this has moved.
@@ -986,7 +987,12 @@ impl QueryTab {
                     if gpui_kit::Focusable::focus_handle(this.editor.read(cx), cx).is_focused(window) && !by_another {
                         jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Edited, cx);
                     }
+                    let typed_at = this.last_user_edit;
                     this.on_text_edited(window, cx);
+                    // Nor is it the user typing there.
+                    if by_another {
+                        this.last_user_edit = typed_at;
+                    }
                     this.suggest_after_edit(window, cx);
                 }
             }),

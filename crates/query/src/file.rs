@@ -88,11 +88,9 @@ pub(crate) struct ScriptFile {
     /// confirm or change the name.
     pub(crate) auto_named: bool,
     pub(crate) _subscriptions: Vec<Subscription>,
-    /// The texts this tab last handed to the file or took from it, newest
-    /// last. A file that holds an earlier one again was put back by another
-    /// program (a checkout, a restore): the tab asks rather than reloads. A
-    /// quiet reload empties it.
-    pub(crate) sent: std::collections::VecDeque<u64>,
+    /// The newest text this tab handed to the file or took from it (its
+    /// hash).
+    pub(crate) sent: Option<u64>,
     /// What the file holds, as far as the tab knows (its hash): the text
     /// it opened with, then each text its saves wrote. An edit that puts
     /// the text back to it leaves nothing unsaved, even before the
@@ -104,27 +102,17 @@ pub(crate) struct ScriptFile {
     pub(crate) checking: bool,
 }
 
-/// How many of a tab's own recent texts [`ScriptFile::sent`] keeps: every
-/// keystroke schedules one, so a statement typed before a run must not push
-/// out the text the file still holds (the one the tab opened with).
-const SENT_KEPT: usize = 512;
-
 impl ScriptFile {
     /// Records `text` as written (or about to be) by this tab.
     pub(crate) fn note_sent(&mut self, text: &str) {
-        let hash = text_hash(text);
-        self.sent.retain(|h| *h != hash);
-        self.sent.push_back(hash);
-        while self.sent.len() > SENT_KEPT {
-            self.sent.pop_front();
-        }
+        self.sent = Some(text_hash(text));
     }
 
     /// The newest text this tab handed to the file has landed (its saver
     /// reports Saved with nothing pending): the file holds it.
     pub(crate) fn note_saved(&mut self) {
-        if let Some(newest) = self.sent.back() {
-            self.on_disk = Some(*newest);
+        if let Some(newest) = self.sent {
+            self.on_disk = Some(newest);
         }
     }
 
@@ -136,7 +124,7 @@ impl ScriptFile {
     /// Whether `text` is what the file holds as far as the tab knows, or the
     /// newest text it handed to it.
     pub(crate) fn last_wrote(&self, text: &str) -> bool {
-        self.holds(text) || self.sent.back() == Some(&text_hash(text))
+        self.holds(text) || self.sent == Some(text_hash(text))
     }
 
     /// The file's whole text with `body` in it: the byte order mark it had,
@@ -144,11 +132,6 @@ impl ScriptFile {
     pub(crate) fn text_of(&self, body: &str) -> String {
         let text = file_text(self.header.as_ref(), body);
         if self.bom { format!("{}{text}", jnana_scripts::BOM) } else { text }
-    }
-
-    /// Whether `text` is one this tab wrote recently.
-    pub(crate) fn was_sent(&self, text: &str) -> bool {
-        self.sent.contains(&text_hash(text))
     }
 
     /// The tab's title: the file's name.

@@ -899,13 +899,6 @@ fn another_program_writes(tab: &Entity<QueryTab>, path: &std::path::Path, text: 
     cx.run_until_parked();
 }
 
-/// Deletes the file for longer than the watcher's settling time.
-fn another_program_deletes(tab: &Entity<QueryTab>, path: &std::path::Path, cx: &mut gpui_kit::VisualTestContext) {
-    std::fs::remove_file(path).unwrap();
-    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Removed, cx));
-    cx.run_until_parked();
-}
-
 /// The bar asks, the tab keeps `kept` and the file keeps `found`.
 fn asks(tab: &Entity<QueryTab>, path: &std::path::Path, kept: &str, found: &str, cx: &mut gpui_kit::VisualTestContext) {
     tab.read_with(cx, |t, cx| {
@@ -918,65 +911,10 @@ fn asks(tab: &Entity<QueryTab>, path: &std::path::Path, kept: &str, found: &str,
     assert_eq!(std::fs::read_to_string(path).unwrap(), found, "nothing is written unasked");
 }
 
-#[gpui_kit::test]
-fn a_file_back_from_gone_with_another_text_asks(cx: &mut TestAppContext) {
-    let path = temp_dir("back-new").join("q.sql");
-    std::fs::write(&path, "select 1;").unwrap();
-    let conn = Uuid::new_v4();
-    let file = path.clone();
-    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    another_program_deletes(&tab, &path, cx);
-    another_program_writes(&tab, &path, "select 2;", cx);
-    asks(&tab, &path, "select 1;", "select 2;", cx);
-}
-
-#[gpui_kit::test]
-fn a_file_back_from_gone_with_a_text_held_before_asks(cx: &mut TestAppContext) {
-    let path = temp_dir("back-earlier").join("q.sql");
-    std::fs::write(&path, "select 1;").unwrap();
-    let conn = Uuid::new_v4();
-    let file = path.clone();
-    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    another_program_writes(&tab, &path, "select 2;", cx);
-    another_program_deletes(&tab, &path, cx);
-    another_program_writes(&tab, &path, "select 1;", cx);
-    asks(&tab, &path, "select 2;", "select 1;", cx);
-}
-
-/// A restore after an autosave, with or without the file gone in between:
-/// what was typed stands only in the tab.
-fn a_restore_after_an_autosave_asks(cx: &mut TestAppContext, dir: &str, deleted_first: bool) {
-    let path = temp_dir(dir).join("q.sql");
-    std::fs::write(&path, "select 1;").unwrap();
-    let conn = Uuid::new_v4();
-    let file = path.clone();
-    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    focus_editor(&tab, cx);
-    cx.simulate_input("-- mine\n");
-    cx.executor().advance_clock(Duration::from_secs(2));
-    cx.run_until_parked();
-    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
-    if deleted_first {
-        another_program_deletes(&tab, &path, cx);
-    }
-    another_program_writes(&tab, &path, "select 1;", cx);
-    asks(&tab, &path, &typed, "select 1;", cx);
-}
-
-#[gpui_kit::test]
-fn a_restore_over_typed_and_saved_text_asks(cx: &mut TestAppContext) {
-    a_restore_after_an_autosave_asks(cx, "restore", false);
-}
-
-#[gpui_kit::test]
-fn a_typed_file_back_from_gone_with_an_old_text_asks(cx: &mut TestAppContext) {
-    a_restore_after_an_autosave_asks(cx, "restore-gone", true);
-}
-
-/// A tab on "select 1;" with a line typed and saved, then the first text put
-/// back by another program: the bar asks. Returns what was typed.
-fn put_back_over_saved_text(
+/// A tab on "select 1;" with a line typed and saved and another not saved
+/// yet, then the first text put back by another program: the bar asks.
+/// Returns what was typed.
+fn put_back_over_unsaved_text(
     tab: &Entity<QueryTab>,
     path: &std::path::Path,
     cx: &mut gpui_kit::VisualTestContext,
@@ -984,6 +922,8 @@ fn put_back_over_saved_text(
     focus_editor(tab, cx);
     cx.simulate_input("-- mine\n");
     cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.simulate_input("-- more\n");
     cx.run_until_parked();
     let typed = tab.read_with(cx, |t, cx| t.sql(cx));
     another_program_writes(tab, path, "select 1;", cx);
@@ -1006,7 +946,7 @@ fn the_bar_goes_when_the_file_holds_the_tabs_text_again(cx: &mut TestAppContext)
     let conn = Uuid::new_v4();
     let file = path.clone();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    let typed = put_back_over_saved_text(&tab, &path, cx);
+    let typed = put_back_over_unsaved_text(&tab, &path, cx);
     another_program_writes(&tab, &path, &typed, cx);
     tab.read_with(cx, |t, cx| {
         assert!(t.disk_version().is_none() && !t.is_unsaved(cx));
@@ -1021,7 +961,7 @@ fn reload_takes_what_the_file_holds_when_pressed(cx: &mut TestAppContext) {
     let conn = Uuid::new_v4();
     let file = path.clone();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    let typed = put_back_over_saved_text(&tab, &path, cx);
+    let typed = put_back_over_unsaved_text(&tab, &path, cx);
     // Gone: nothing is taken, and the bar stays.
     std::fs::remove_file(&path).unwrap();
     press_reload(cx);

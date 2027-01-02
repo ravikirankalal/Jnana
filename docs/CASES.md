@@ -133,11 +133,11 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | Id | Event | Right outcome | Level | Today |
 |---|---|---|---|---|
 | F01 | Another program writes a new text | the tab takes it quietly, Saved, no bar | F | **real**: `a_change_on_disk_without_edits_reloads_quietly` |
-| F02 | A branch away and back | as F01, both times | W | **part**: as F01, reported by hand |
-| F03 | Deleted and made anew at once | as F01; never called gone | W | **part**: `a_file_made_anew_at_once_reloads_quietly`, reported by hand |
+| F02 | A branch away and back | as F01, both times | W | **real**, not yet run: `f02_a_branch_away_and_back_is_taken_both_times` |
+| F03 | Deleted and made anew at once | as F01; never called gone | W | **real**, not yet run: `f03_a_file_made_anew_at_once_is_never_called_gone` |
 | F04 | The file goes | text stays, "File deleted or moved", closing asks, nothing brings it back unasked | F | **real**: `a_deleted_file_s_text_is_never_lost_nor_brought_back_unasked` |
-| F05 | Back from gone with the same text | Saved, no bar | W | **none** |
-| F06 | Back from gone with another text, also one this tab held before | asks | F | **real**: `a_file_back_from_gone_with_another_text_asks`, `a_file_back_from_gone_with_a_text_held_before_asks` |
+| F05 | Back from gone with the same text | Saved, no bar | W | **real**, not yet run: `f05_back_from_gone_with_the_same_text_is_saved` |
+| F06 | Back from gone with another text, also one this tab held before | taken quietly, Saved, no bar (#279) | W | **real**, not yet run: `f06_back_from_gone_with_another_text_is_taken` |
 
 ### B2. Typed, not yet in the file
 
@@ -147,8 +147,8 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F08 | Another's text, not reported; autosave or ⌘S | asks, the other's text stays | F | **real**: `a_write_never_replaces_a_version_nobody_reported` |
 | F09 | The same; the tab closes, the connection closes, or Jnana quits | closing the tab asks; else a draft is kept and comes back with the bar | F | **real**: `a_change_nobody_reported_keeps_the_text_through_closing`, `a_change_nobody_reported_keeps_the_text_through_quit` |
 | F10 | An earlier text of the tab's own is put back, not reported; ⌘S | asks | F | **real**: `saving_over_an_earlier_text_put_back_asks` |
-| F11 | Another program writes the very text the tab holds | Saved, no bar | F | **none** |
-| F12 | The file is gone; you type on | your typing writes it again, and only then Saved | F | **none** |
+| F11 | Another program writes the very text the tab holds | Saved, no bar | F | **real**, not yet run: `f11_another_program_writing_the_tabs_own_text_leaves_it_saved` |
+| F12 | The file is gone; you type on | your typing writes it again, and only then Saved | F | **real**, not yet run: `f12_typing_on_over_a_gone_file_writes_it_again` |
 | F13 | The file is gone; ⌘S | written again at its place, Saved | F | **real**: as F04 |
 | F14 | The file is gone; quit | a draft is kept, the file is not brought back | F | **real**: as F04 |
 | F15 | The write fails: no rights, disk full, folder gone | "Couldn't save" with the reason; text kept, never Saved, also after a second failure; closing asks | F | **real**: `two_failed_writes_never_read_as_saved`, `closing_a_tab_whose_save_fails_asks_and_loses_nothing` |
@@ -158,9 +158,9 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 
 | Id | Event | Right outcome | Level | Today |
 |---|---|---|---|---|
-| F17 | `git restore` brings an earlier text of this tab, at once or after the file was gone | asks | F | **real**: `a_restore_over_typed_and_saved_text_asks`, `a_typed_file_back_from_gone_with_an_old_text_asks` |
-| F18 | `git restore` or a branch brings a text this tab never held | what you typed can be had back. **?3** | F | **FAILS**, no issue yet: reloaded quietly and Undo cleared, so the typed text is nowhere |
-| F19 | Stash, then pop | asks at the stash; at the pop the bar goes, Saved | W | **part**: `the_bar_goes_when_the_file_holds_the_tabs_text_again`, reported by hand, though the missing report was the fault |
+| F17 | `git restore` brings an earlier text of this tab, at once or after the file was gone | taken quietly; one Undo gives the typed text back, saved as your edit (#279) | W | **real**, not yet run: `f17_a_restore_of_an_earlier_text_is_taken_and_undo_has_the_typed_one` |
+| F18 | `git restore` or a branch brings a text this tab never held | as F17 (#279) | W | **real**, not yet run: `f18_a_text_never_held_is_taken_and_undo_has_the_typed_one` |
+| F19 | Stash, then pop | the tab switches quietly at each, no bar (#279) | W | **real**, not yet run: `f19_stash_and_pop_switch_the_tab_without_asking` |
 | F20 | Late or repeated reports of the tab's own writes | no bar | F | **real**: `twenty_quick_saves_of_the_tab_never_ask`, `a_file_tab_edited_and_run_at_once_never_reports_its_own_writes` |
 | F21 | You type and press ⌘S as an automatic write has just landed | no bar, newest text saved | F | **real**: `saving_while_a_landed_write_is_not_yet_recorded_does_not_ask` |
 
@@ -172,8 +172,8 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F23 | Reload, and the file is gone or can't be read | nothing is taken, the bar says why | F | **real**: as F22 |
 | F24 | Keep mine, or ⌘S and Replace | your text is written and the bar goes | F | **real**: `saving_over_a_changed_file_asks_first` |
 | F25 | The same, and the file changed once more | nothing is written, asks again | F | **real**: as F24 |
-| F26 | Another program writes yet another text | the bar is about the newest | F | **none** |
-| F27 | The file goes back to what this tab last saved, with newer typing in the tab | never a stale version: the bar offers what is there, or goes and the typing is saved | F | **none** |
+| F26 | Another program writes yet another text | the bar is about the newest | F | **real**, not yet run: `f26_the_bar_is_about_the_newest_text` |
+| F27 | The file goes back to what this tab last saved, with newer typing in the tab | never a stale version: the bar offers what is there, or goes and the typing is saved | F | **part**, not yet run: `f27_the_file_back_at_the_last_save_is_never_offered_stale` checks Reload. Where a refused save raised the bar, that return is not reported and the bar keeps the older version until Reload reads the file |
 | F28 | You type on; Jnana crashes | the text is in a draft | F | **real**: `held_text_is_drafted_while_typing` |
 | F29 | Close, quit | the tab asks; quitting keeps a draft that comes back with the bar | F | **real**: `a_file_changed_on_disk_is_asked_about_and_keeps_its_text`, `quitting_keeps_the_text_of_a_file_changed_on_disk` |
 
@@ -183,10 +183,10 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 |---|---|---|---|---|
 | F30 | Autosave, ⌘S, close or quit on a file that isn't UTF-8 | its bytes never change; the typed text is kept and said to be unsaved | F | **real**: `a_file_that_isnt_utf8_keeps_its_bytes`, `a_file_that_isnt_utf8_is_never_written` |
 | F31 | A statement holding such letters is run | not sent, and said | F | **real**: `a_statement_with_unread_letters_is_never_sent`, `unread_letters_stay_unsent_until_reload_or_keep_mine` |
-| F32 | The file becomes UTF-8, nothing typed | taken quietly, statements run again | F | **none** |
+| F32 | The file becomes UTF-8, nothing typed | taken quietly, statements run again; Undo brings the unread letters back, and they are asked about before any write | F | **real**, not yet run: `f32_a_badly_read_file_made_utf8_is_taken_and_undo_asks` |
 | F33 | The file becomes UTF-8 under typed text | asks | F | **real**: as F31 |
 | F34 | Undo after Reload brings the unread letters back | asks before writing them | F | **real**: `a_badly_read_text_undone_back_is_asked_about` |
-| F35 | A byte order mark | stays in the file, never in the text | F | **real**: `a_byte_order_mark_stays_in_the_file_and_out_of_the_text` |
+| F35 | A byte order mark | stays in the file, never in the text | F | **real**: `a_byte_order_mark_stays_in_the_file_and_out_of_the_text`; through a quiet reload and its Undo, not yet run: `f35_a_byte_order_mark_stays_through_a_quiet_reload_and_its_undo` |
 | F36 | Save as over another file that isn't UTF-8, which you chose to replace | replaced | F | **FAILS** #243: refused |
 
 ### B6. While a write is under way, and places
@@ -215,7 +215,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 |---|---|---|---|---|
 | F47 | The bar is up: it edits, saves, runs, renames, moves or deletes | refused with the reason; file and text stay; reading works | F | **real**: `an_agent_leaves_a_file_changed_on_disk_to_the_user` |
 | F48 | It edits, and the save after it finds another's text | told that its edit isn't on disk yet | F | **FAILS** #235: told that it worked |
-| F49 | The file is gone: it edits | the file doesn't come back unless you save it, and the agent is told | F | **FAILS**, no issue yet: by reading the edit is saved and brings it back, while `save_file` refuses |
+| F49 | The file is gone: it edits | the file doesn't come back unless you save it, and the agent is told | F | **real**, not yet run (#280): `f49_an_agent_does_not_edit_a_deleted_file` |
 | F50 | Its delete card waits while you type, or while the file changes | your text stays; the card says that the file changed | F | **real**: `a_delete_card_does_not_take_text_typed_while_it_waited`, `a_delete_card_says_the_file_changed_on_disk` |
 | F51 | The file isn't UTF-8: it edits or saves | refused, the bytes stay | F | **real**: `an_agent_never_writes_a_file_that_isnt_utf8` |
 
@@ -225,4 +225,4 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 
 1. **?1 (T08)** On PostgreSQL and MySQL, `SELECT … FOR UPDATE` without `BEGIN` frees its rows at once. Shall Jnana say so under the result, so that nobody believes they are locked?
 2. **?2 (T41)** An agent left with its transaction open. May another agent commit it or roll it back, or only you? The table says: only you.
-3. **?3 (F18)** You typed and saved, and another program then puts a text in the file that the tab never held. Shall the tab ask, or take the new text quietly and keep yours in Undo?
+3. **?3 (F18)** Answered (#279): the tab takes the new text quietly and keeps yours in Undo; only text not yet saved asks.

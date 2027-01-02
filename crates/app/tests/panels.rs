@@ -392,6 +392,32 @@ fn an_agent_leaves_a_file_changed_on_disk_to_the_user(cx: &mut TestAppContext) {
     assert!(read.to_string().contains("select 1;") && !read.to_string().contains("select 2;"), "the tab's text: {read}");
 }
 
+/// F49 (#280): the file is gone, and an agent's edit is refused as its save
+/// is; the file stays gone and the tab's text as it was.
+#[gpui_kit::test]
+fn f49_an_agent_does_not_edit_a_deleted_file(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    open_file(&ui, cx, "gone-agent.sql");
+    let tab = ui.front(cx);
+    let path = tab.read_with(cx, |t, _| t.file_path().expect("a file").to_path_buf());
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    std::fs::remove_file(&path).expect("deleted");
+    let calls = [
+        ("edit_file", "nothing was edited", json!({ "file": "gone-agent.sql", "reason": "Keep it", "start_line": 1, "text": "select 3;" })),
+        ("save_file", "nothing was saved", json!({ "file": "gone-agent.sql", "reason": "Keep it" })),
+    ];
+    for (tool, what, args) in calls {
+        let out = answer(&ui, cx, tool, args);
+        assert_eq!(out["code"], "unsaved_changes", "{tool}: {out}");
+        assert!(out.to_string().contains("deleted or moved") && out.to_string().contains(what), "{tool}: {out}");
+        assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), text, "{tool}");
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!path.exists(), "{tool}: not brought back");
+    }
+}
+
 /// A script that isn't UTF-8: an agent reads it, and neither edits nor saves
 /// over its bytes.
 #[gpui_kit::test]
