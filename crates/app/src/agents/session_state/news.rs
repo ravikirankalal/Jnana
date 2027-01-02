@@ -169,6 +169,18 @@ struct News {
     sessions: HashMap<String, Session>,
     watched: HashMap<EntityId, Subscription>,
     queued: bool,
+    /// Agents' reconnects under way or just done, per connection.
+    reconnects: HashMap<Uuid, Reconnect>,
+}
+
+/// An agent's own reconnect: the answer to its call says it, so it is never
+/// news to it, and to another session it is an agent's, whatever the
+/// connection's own record of coming back says.
+struct Reconnect {
+    token: String,
+    at: Instant,
+    /// Sessions that have had it.
+    heard: HashSet<String>,
 }
 impl Global for News {}
 
@@ -453,7 +465,9 @@ fn look(t: &Target, cx: &mut App) {
                     }
                     continue;
                 };
-                if new.title != old.title {
+                // A table tab's title follows the table it shows: said once,
+                // as the move, not as a rename too.
+                if new.title != old.title && new.shows == old.shows {
                     let by = explain(&written, &mut explained, subject, Did::Renamed, token);
                     found.push((by, format!("the tab was renamed to {}", new.title), place.clone(), What::Renamed, tab));
                 }
@@ -462,9 +476,13 @@ fn look(t: &Target, cx: &mut App) {
                     found.push((by, "the file was edited".into(), place.clone(), What::Edited, tab));
                 }
                 if new.shows != old.shows {
-                    let by = explain(&written, &mut explained, subject, Did::Followed, token);
                     let table = new.shows.as_deref().unwrap_or("nothing");
-                    found.push((by, format!("the table tab moved to {table}"), place, What::Shows, tab));
+                    let followed = explain(&written, &mut explained, subject, Did::Followed, token);
+                    let (by, what) = match followed {
+                        By::Unknown => (explain(&written, &mut explained, subject, Did::Stepped, token), format!("the table tab moved to {table}")),
+                        by => (by, format!("a foreign key was followed to {table}")),
+                    };
+                    found.push((by, what, place, What::Shows, tab));
                 } else if new.query != old.query {
                     let by = explain(&written, &mut explained, subject, Did::Queried, token);
                     found.push((by, "the table's filter, sort or limit changed".into(), place, What::Query, tab));
@@ -516,14 +534,21 @@ fn look(t: &Target, cx: &mut App) {
                     let (by, what, kind) = match (old.state, new.state) {
                         (_, "lost") => (lost_by(*id, &sessions, &files, &who.label, cx), "the session was lost".to_string(), What::Connection),
                         (from, "connected") => {
-                            let by = explain(&written, &mut explained, subject, Did::Connected, token);
+                            let by = match agents_reconnect(*id, token, cx) {
+                                Some(true) => By::Own,
+                                Some(false) => By::Agent,
+                                None => explain(&written, &mut explained, subject, Did::Connected, token),
+                            };
                             (by, if from == "lost" { "reconnected" } else { "connected" }.to_string(), What::Connected)
                         }
                         (_, "not_connected") => (explain(&written, &mut explained, subject, Did::Disconnected, token), "disconnected".to_string(), What::Connection),
                         (_, "failed") => (By::Unknown, "connecting failed".to_string(), What::Connection),
                         (_, state) => (By::Unknown, format!("the connection is now {state}"), What::Connection),
                     };
-                    found.push((by, what, place.clone(), kind, None));
+                    // The session's own reconnect is its call's answer.
+                    if !(kind == What::Connected && by == By::Own) {
+                        found.push((by, what, place.clone(), kind, None));
+                    }
                 }
                 // Both are settings only the user can change.
                 if new.read_only != old.read_only {
@@ -591,10 +616,10 @@ fn note(token: &str, mut event: Event, cx: &mut App) {
     let session = news.sessions.entry(token.to_string()).or_default();
     // What a call under way did itself isn't news, to it or to a call beside
     // it. Only what has it as its source: the rest is said.
-    // A write's Allow is told in that write's answer.
+    // A write's Allow or Deny is told in that write's answer.
     let allowed = event.kind == What::Card
-        && event.what.ends_with("was allowed")
-        && session.running.iter().any(|c| matches!(c.tool.as_str(), "run" | "run_file" | "ask_to_run" | "table_edit" | "delete_file" | "codemode"));
+        && (event.what.ends_with("was allowed") || event.what.ends_with("was denied"))
+        && session.running.iter().any(|c| matches!(c.tool.as_str(), "run" | "run_file" | "ask_to_run" | "table_edit" | "delete_file" | "codemode" | "wait"));
     let own = !session.running.is_empty()
         && (allowed || event.by == By::Own || (event.kind == What::Connected && event.by == By::Unknown && session.running.iter().any(|c| connects(&c.tool))));
     if own {
@@ -616,6 +641,24 @@ fn note(token: &str, mut event: Event, cx: &mut App) {
         events.remove(0);
         session.dropped += 1;
     }
+}
+
+/// `client` is about to reconnect `connection` itself.
+pub(in crate::agents) fn agent_reconnects(client: ClientId, connection: Uuid, cx: &mut App) {
+    let Some(token) = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client)) else { return };
+    cx.default_global::<News>().reconnects.insert(connection, Reconnect { token, at: Instant::now(), heard: HashSet::new() });
+}
+
+/// It didn't connect: what brings `connection` back later is not its doing.
+pub(in crate::agents) fn agent_reconnect_failed(connection: Uuid, cx: &mut App) {
+    cx.default_global::<News>().reconnects.remove(&connection);
+}
+
+/// Whether `connection` just came back by an agent's own reconnect, and if
+/// by `token`'s; once for each session.
+fn agents_reconnect(connection: Uuid, token: &str, cx: &mut App) -> Option<bool> {
+    let reconnect = cx.default_global::<News>().reconnects.get_mut(&connection).filter(|r| r.at.elapsed() < EXPLAINS)?;
+    reconnect.heard.insert(token.to_string()).then(|| reconnect.token == token)
 }
 
 /// An agent's tool does `did` to `tab`: written down for every session to
@@ -928,7 +971,15 @@ fn now(client: ClientId, listed: bool, t: &Target, cx: &mut App) -> Value {
                 .is_table_tab()
                 .then(|| table_open(client, tab, cx))
                 .flatten()
-                .or_else(|| f.connection(cx).and_then(|c| super::super::tools::transaction_of(f.session_key(cx), c, cx))),
+                // With no session of its own and the primary held by no
+                // tab, an open transaction there is the one its next run
+                // would join.
+                .or_else(|| {
+                    let connection = f.connection(cx)?;
+                    let registry = ConnectionRegistry::global(cx).read(cx);
+                    let key = f.session_key(cx).or_else(|| f.session_key_or_primary(cx).filter(|k| registry.holder_of(*k).is_none()));
+                    super::super::tools::transaction_of(key, connection, cx)
+                }),
             waits,
             session,
         });

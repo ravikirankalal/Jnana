@@ -978,6 +978,11 @@ impl History {
         activity::read(&self.read.lock(), connection)
     }
 
+    /// One Agent panel row goes (a card that was answered).
+    pub fn drop_activity(&self, connection: uuid::Uuid, uid: u64) {
+        self.send(writer::Msg::DropActivity(connection, uid));
+    }
+
     /// A deleted connection's Agent panel rows go.
     pub fn forget_activity(&self, connection: uuid::Uuid) {
         self.send(writer::Msg::ForgetActivity(connection));

@@ -302,6 +302,11 @@ async fn refused(client: ClientId, agent: &str, args: &Value, answer: &Value, co
         let entry = Entry {
             by: jnana_terminal::RunBy::Agent,
             actor: Some(agent.to_string()),
+            // The refused agent's own name, never that of whoever holds the
+            // connection (both may be one program).
+            agent_name: Hub::try_global(cx).and_then(|h| h.read(cx).agent_label(client)),
+            // For the row's words ("Update on orders"); never shown as SQL.
+            sql: args.get("sql").and_then(Value::as_str).map(str::to_string),
             title: "Was refused".into(),
             name: args.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
             reason: args.get("reason").and_then(Value::as_str).unwrap_or_default().chars().take(300).collect(),

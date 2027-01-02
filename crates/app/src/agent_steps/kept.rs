@@ -5,7 +5,7 @@
 //! Not here: the record in memory (the parent), the table and its upkeep
 //! (`jnana_db::history`), and drawing (`workspace/agent_ui`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::Path;
 use std::time::Duration;
@@ -62,7 +62,7 @@ pub(super) struct Seen {
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Row {
+pub(super) struct Row {
     step: Option<u32>,
     by: String,
     actor: Option<String>,
@@ -265,6 +265,36 @@ fn record(steps: &AgentSteps, connection: Uuid, ix: usize, cx: &App) -> Option<W
     Some(Written { record, unsettled: open || uncommitted, tab, seen })
 }
 
+/// A write card waiting for the user. It has no step until it is answered,
+/// so it is kept by itself until then: Jnana ending while it waits must not
+/// lose it.
+pub struct Card {
+    pub connection: Uuid,
+    pub sql: String,
+    /// The agent's name for the statement.
+    pub name: Option<String>,
+    pub reason: String,
+    pub actor: Option<String>,
+    pub agent_name: String,
+    pub terminal: Uuid,
+    pub place: String,
+    pub code: Option<(String, u32)>,
+}
+
+pub(super) struct KeptCard {
+    connection: Uuid,
+    at: i64,
+    row: Row,
+}
+
+impl KeptCard {
+    fn record(&self, uid: u64, clean: bool) -> Option<ActivityRecord> {
+        let mut data = serde_json::to_value(&self.row).ok()?;
+        data["clean"] = json!(clean);
+        Some(ActivityRecord { connection: self.connection, uid, at: self.at, data: data.to_string(), statements: Vec::new(), engine: None })
+    }
+}
+
 /// A kept row as an entry again, with what it was told and where it was.
 fn restore(stored: &StoredActivity) -> Option<(Entry, DateTime<Local>, Option<Told>, Place)> {
     let row: Row = serde_json::from_str(&stored.data).ok()?;
@@ -311,7 +341,7 @@ fn restore(stored: &StoredActivity) -> Option<(Entry, DateTime<Local>, Option<To
 
 /// `connection`'s record as History kept it: nothing of it is running,
 /// waiting or counted as this session's.
-pub(super) fn load(history: Option<&jnana_db::History>, connection: Uuid) -> Connection {
+pub(super) fn load(history: Option<&jnana_db::History>, connection: Uuid, waiting: &HashMap<u64, KeptCard>) -> Connection {
     let mut c = Connection::default();
     let Some(history) = history else { return c };
     let rows = match history.activity(connection) {
@@ -321,7 +351,8 @@ pub(super) fn load(history: Option<&jnana_db::History>, connection: Uuid) -> Con
             return c;
         }
     };
-    for stored in &rows {
+    // A card that still waits now is on screen, not history.
+    for stored in rows.iter().filter(|r| !waiting.contains_key(&r.uid)) {
         let Some((entry, at, told, place)) = restore(stored) else { continue };
         let ix = c.entries.len();
         c.last_step = c.last_step.max(entry.step.unwrap_or(0));
@@ -397,12 +428,57 @@ impl AgentSteps {
         }
     }
 
+    /// `card` waits for the user from now; written at once. Its number, for
+    /// [`Self::card_gone`].
+    pub fn card_waits(&mut self, card: Card, cx: &mut Context<Self>) -> Option<u64> {
+        let history = history(cx).filter(|_| self.keeps)?;
+        // The connection's record first, so this row isn't read back into it.
+        self.conn(card.connection);
+        let row = Row {
+            by: by_word(RunBy::Agent).into(),
+            actor: card.actor,
+            repeat: 0,
+            title: Some("Asked to write".into()),
+            reason: card.reason,
+            name: card.name.filter(|n| !n.trim().is_empty()).or_else(|| {
+                let engine = ConnectionRegistry::global(cx).read(cx).profile(card.connection)?.engine;
+                Some(crate::agent_log::kind_words(&card.sql, engine))
+            }),
+            code: card.code,
+            agent_name: Some(card.agent_name),
+            terminal: Some(card.terminal),
+            place: Some(card.place),
+            open: true,
+            waiting: true,
+            ..Row::default()
+        };
+        self.uid += 1;
+        let uid = self.uid;
+        let kept = KeptCard { connection: card.connection, at: Local::now().timestamp_micros(), row };
+        history.record_activity(kept.record(uid, false).into_iter().collect());
+        self.cards.insert(uid, kept);
+        Some(uid)
+    }
+
+    /// The card was answered, or taken back: what became of it is a step of
+    /// its own. Not at quit: then it did wait when Jnana closed.
+    pub fn card_gone(&mut self, uid: u64, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        if let Some(card) = self.cards.remove(&uid)
+            && let Some(history) = history(cx)
+        {
+            history.drop_activity(card.connection, uid);
+        }
+    }
+
     /// Reads `connection`'s kept rows when the panel first shows it, and
     /// links the ones whose tab and block are still there.
     pub fn ensure(&mut self, connection: Uuid, terminals: &[Entity<TerminalTab>], files: &[Entity<QueryTab>], cx: &mut Context<Self>) {
         if !self.by_connection.contains_key(&connection) {
             self.history = self.history.take().or_else(|| history(cx));
-            let loaded = load(self.history.as_deref().filter(|_| self.keeps), connection);
+            let loaded = load(self.history.as_deref().filter(|_| self.keeps), connection, &self.cards);
             let any = !loaded.entries.is_empty();
             self.by_connection.insert(connection, loaded);
             if any {
@@ -495,6 +571,9 @@ impl AgentSteps {
     /// were when Jnana closed, and the file is waited for.
     pub(super) fn quit_kept(&mut self, cx: &mut Context<Self>) {
         self.quitting = true;
+        if let Some(history) = history(cx) {
+            history.record_activity(self.cards.iter().filter_map(|(uid, card)| card.record(*uid, true)).collect());
+        }
         let open: Vec<(Uuid, usize)> = self.by_connection.iter().flat_map(|(id, c)| c.unsettled.iter().map(move |ix| (*id, *ix))).collect();
         self.dirty.extend(open);
         self.flush_kept(cx);
@@ -510,6 +589,7 @@ impl AgentSteps {
             self.flush_kept(cx);
         }
         self.quitting = false;
+        self.cards.clear();
         self.by_connection.clear();
         self.watched.clear();
         self.selected = None;

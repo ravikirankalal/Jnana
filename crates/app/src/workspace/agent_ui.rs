@@ -576,14 +576,17 @@ impl Workspace {
         // A line with no page step that a code run's step made (a read):
         // by that step (QA build 5: a run of only reads had no head).
         // Each run's rows, counted once; its head is looked up once.
+        // Rows cleared with History head nothing.
+        let hidden = steps.read(cx).hidden(connection);
         let mut rows_of_run: HashMap<&str, usize> = HashMap::new();
-        for (run, _) in entries.iter().filter_map(|e| e.code_step.as_ref()) {
+        for (run, _) in entries.iter().skip(hidden).filter_map(|e| e.code_step.as_ref()) {
             *rows_of_run.entry(run.as_str()).or_default() += 1;
         }
         let mut looked: HashMap<&str, Option<u64>> = HashMap::new();
         let by_code: Vec<(usize, u64, u32)> = entries
             .iter()
             .enumerate()
+            .skip(hidden)
             .filter_map(|(ix, e)| {
                 let (run, n) = e.code_step.as_ref()?;
                 let id = (*looked.entry(run.as_str()).or_insert_with(|| {
@@ -722,7 +725,17 @@ impl Workspace {
                     agent: actor,
                     waited: e.waited,
                 };
-                Line::new(ix, at, facts)
+                let mut line = Line::new(ix, at, facts);
+                // Another agent's refusal is not the panel's agent's, whose
+                // rows carry no name: its words say whose.
+                if e.title == "Was refused"
+                    && let Who::Agent(who) = &line.who
+                    && who != agent
+                {
+                    let what = if line.row.what == "A statement" { "a statement".to_string() } else { line.row.what.clone() };
+                    line.row.what = format!("{who}: {what}");
+                }
+                line
             })
             .collect()
     }
@@ -879,7 +892,7 @@ impl Workspace {
         let mut top = 0usize;
         for (at, item) in items.iter().enumerate() {
             match item {
-                Item::Break(text) => rows.push(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().px_3().py_1().child(divider(text.clone())).into_any_element()),
+                Item::Break(text) => rows.push(div().id(format!("agent-break-{at}")).role(gpui_kit::Role::Label).aria_label(text.clone()).test_support().px_3().py_1().child(divider(text.clone())).into_any_element()),
                 Item::Head(run) => {
                     let Some(head) = heads.get(run) else { continue };
                     let strip = strips.get(run).map(Vec::as_slice).unwrap_or_default();
@@ -927,7 +940,9 @@ impl Workspace {
         // QA Run 12: a run head (with its "Opened Terminal 1") is no
         // "Nothing yet".
         let only_quiet = lines.iter().all(|l| l.row.quiet) && heads.is_empty();
-        let empty = if query.is_empty() && only_quiet {
+        // With no filter, an empty list is never one that "matches nothing"
+        // (after Clear history its rows are gone, not filtered).
+        let empty = if query.is_empty() && (only_quiet || rows.is_empty()) {
             // Board AG: before any agent connected (AGL5); with an agent
             // connected elsewhere, where its steps are (AGL8).
             Some(match crate::agents::connected_elsewhere(connection, cx) {

@@ -92,7 +92,7 @@ pub(in crate::agents) fn record_unrun_write(args: &Value, tab: &Entity<TerminalT
         _ => None,
     };
     let Some(outcome) = outcome else { return reply };
-    let (step, entry) = crate::agents::collab_tools::begin_step(tab, jnana_terminal::RunBy::Agent, str_arg(args, "_title").unwrap_or(sql), reason, crate::agent_steps::AgentState::Idle, cx);
+    let (step, entry) = crate::agents::collab_tools::begin_step_of(tab, jnana_terminal::RunBy::Agent, str_arg(args, "_title").unwrap_or(sql), Some(str_arg(args, "_sql").unwrap_or(sql)), reason, crate::agent_steps::AgentState::Idle, cx);
     crate::agents::record::claim_tab(args, tab, entry, cx);
     let shown_sql = str_arg(args, "_sql").unwrap_or(sql).to_string();
     crate::agents::collab_tools::name_step(tab, entry, step_name(names), Some(shown_sql), Some(crate::agent_log::ASKED), cx);

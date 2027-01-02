@@ -317,16 +317,28 @@ async fn reconnect(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     };
     match subject {
         Subject::Terminal(tab) => {
+            let id = cx.update(|cx| tab.read(cx).connection());
+            cx.update(|cx| super::session_state::news::agent_reconnects(client, id, cx));
             let outcome = reconnect_terminal(&agent, &tab, &why, t, cx).await;
+            cx.update(|cx| brought_back(id, &outcome, cx));
             let name = cx.update(|cx| name_of(tab.read(cx).connection(), cx));
             answer(&outcome, &name)
         }
         Subject::Connection(id) => {
             let lost = cx.update(|cx| lost_terminals(id, t, cx));
+            cx.update(|cx| super::session_state::news::agent_reconnects(client, id, cx));
             let outcome = reconnect_connection(&agent, id, &why, lost, cx).await;
+            cx.update(|cx| brought_back(id, &outcome, cx));
             let name = cx.update(|cx| name_of(id, cx));
             answer(&outcome, &name)
         }
+    }
+}
+
+/// A reconnect that tried nothing or didn't connect brought nothing back.
+fn brought_back(connection: Uuid, outcome: &Outcome, cx: &mut App) {
+    if !matches!(outcome, Outcome::Connected { attempts, .. } if *attempts > 0) {
+        super::session_state::news::agent_reconnect_failed(connection, cx);
     }
 }
 
@@ -371,7 +383,10 @@ pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reas
     }
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client))?;
     let why = why_for(reason, crate::agent_log::RECONNECT_FOR_RUN);
+    let id = cx.update(|cx| tab.read(cx).connection());
+    cx.update(|cx| super::session_state::news::agent_reconnects(client, id, cx));
     let outcome = reconnect_terminal(&agent, tab, &why, t, cx).await;
+    cx.update(|cx| brought_back(id, &outcome, cx));
     let name = cx.update(|cx| name_of(tab.read(cx).connection(), cx));
     Some(match answer(&outcome, &name) {
         Ok(v) => Ok(v),

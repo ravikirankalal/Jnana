@@ -40,6 +40,7 @@ pub(crate) enum Msg {
     /// The Agent panel's rows ([`super::History::record_activity`]).
     Activity(Vec<super::ActivityRecord>),
     ForgetActivity(uuid::Uuid),
+    DropActivity(uuid::Uuid, u64),
     /// Sent once at open (`activity::drop_cleared`): off the UI thread.
     DropClearedActivity,
     Flush(mpsc::SyncSender<()>),
@@ -503,6 +504,9 @@ impl Writer {
                         if let Err(e) = super::activity::drop_cleared(&tx) {
                             log::warn!("history: agent activity of cleared connections: {e:#}");
                         }
+                    }
+                    Msg::DropActivity(connection, uid) => {
+                        tx.execute("DELETE FROM activity WHERE connection = ?1 AND uid = ?2", params![connection.as_bytes().as_slice(), uid as i64])?;
                     }
                     Msg::ForgetActivity(connection) => {
                         tx.execute("DELETE FROM activity WHERE connection = ?1", [connection.as_bytes().as_slice()])?;

@@ -167,6 +167,33 @@ fn after_a_crash_what_waited_is_not_said_to_have_not_run(cx: &mut TestAppContext
     assert_eq!(entries(id, cx)[0].outcome.as_deref(), Some(LOST_WAITING));
 }
 
+/// A write card has no step until it is answered: it is kept by itself,
+/// and gone once answered.
+#[gpui_kit::test]
+fn a_waiting_write_card_comes_back_as_not_run(cx: &mut TestAppContext) {
+    let (_ui, id) = kept(cx);
+    let card = move || jnana::agent_steps::Card {
+        connection: id,
+        sql: "UPDATE orders SET status = 'paid'".into(),
+        name: Some("Mark paid".into()),
+        reason: "they are paid".into(),
+        actor: Some(AGENT.into()),
+        agent_name: "RaviBot".into(),
+        terminal: Uuid::new_v4(),
+        place: "Terminal 2".into(),
+        code: None,
+    };
+    let answered = cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.card_waits(card(), cx))).expect("kept");
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.card_gone(answered, cx)));
+    restart(id, cx);
+    assert!(entries(id, cx).is_empty(), "an answered card leaves no row of its own");
+
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.card_waits(card(), cx))).expect("kept");
+    restart(id, cx);
+    let rows = entries(id, cx);
+    assert_eq!((rows.len(), rows[0].name.as_deref(), rows[0].outcome.as_deref()), (1, Some("Mark paid"), Some(QUIT_WAITING)));
+}
+
 #[gpui_kit::test]
 fn clear_history_takes_them(cx: &mut TestAppContext) {
     let (ui, id) = kept(cx);

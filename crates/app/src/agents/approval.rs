@@ -308,6 +308,32 @@ pub(super) async fn unproven_write(tab: &Entity<TerminalTab>, sql: &str, engine:
     found.into_iter().next().map(|hidden| hidden.why)
 }
 
+/// Writes the waiting write down ([`crate::agent_steps::Card`]).
+fn keep_card(args: &Value, tab: &Entity<TerminalTab>, sql: &str, reason: &str, who: Option<&str>, agent: &str, cx: &mut AsyncApp) -> Option<u64> {
+    cx.update(|cx| {
+        let t = tab.read(cx);
+        let code = args.get("_code_step").and_then(|c| Some((c.get("run")?.as_str()?.to_string(), u32::try_from(c.get("n")?.as_u64()?).ok()?)));
+        let card = crate::agent_steps::Card {
+            connection: t.connection(),
+            sql: sql.to_string(),
+            name: args.get("name").and_then(Value::as_str).map(str::to_string),
+            reason: reason.to_string(),
+            actor: who.map(str::to_string),
+            agent_name: agent.to_string(),
+            terminal: t.id(),
+            place: t.title().to_string(),
+            code,
+        };
+        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.card_waits(card, cx))
+    })
+}
+
+fn card_gone(card: Option<u64>, cx: &mut AsyncApp) {
+    if let Some(uid) = card {
+        cx.update(|cx| crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.card_gone(uid, cx)));
+    }
+}
+
 /// Asks the user before the agent's `sql` runs in `tab`, when the access
 /// there is Ask before writes and `sql` writes: one card, the same on
 /// every connection, Production included (16 Dec: no typed name).
@@ -424,7 +450,10 @@ pub(super) async fn approve(
     // (Commit or Roll back) the write is evaluated again: it runs when
     // always allowed (or on Read and write), else its card comes.
     if held {
-        if let Some(stop) = hold_for_user_txn(args, tab, sql, write_kind, &agent, &title, &name, t, &key, cx).await {
+        let card = keep_card(args, tab, sql, reason, who.as_deref(), &agent, cx);
+        let stop = hold_for_user_txn(args, tab, sql, write_kind, &agent, &title, &name, t, &key, cx).await;
+        card_gone(card, cx);
+        if let Some(stop) = stop {
             return Ok(stop);
         }
         return Box::pin(approve(_client, args, tab, sql, reason, joins, t, cx)).await;
@@ -459,7 +488,10 @@ pub(super) async fn approve(
     // Board LN4: a held write waits for a Commit, not an OK.
     set_state(tab, if held { AgentState::WaitingCommit(title.to_string()) } else { AgentState::WaitingOk(wanted.clone()) }, cx);
     call_user(t, &key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
+    // Kept while it waits: no step exists until it is answered.
+    let card = keep_card(args, tab, sql, reason, who.as_deref(), &agent, cx);
     let answered = answer(tab, args, built_on, cx).await;
+    card_gone(card, cx);
     // Whatever was answered: not for a run that is over, nor on a
     // transaction that is gone (it would save half the work). A cancel
     // already under way says its own why.

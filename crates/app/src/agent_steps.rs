@@ -16,7 +16,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Global, WeakEntity};
 use jnana_terminal::{RunBy, TerminalTab};
 use uuid::Uuid;
 
-pub use kept::{LOST_UNCOMMITTED, LOST_WAITING, QUIT_RUNNING, QUIT_UNCOMMITTED, QUIT_WAITING};
+pub use kept::{Card, LOST_UNCOMMITTED, LOST_WAITING, QUIT_RUNNING, QUIT_UNCOMMITTED, QUIT_WAITING};
 
 /// What the agent is doing on a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -201,6 +201,8 @@ pub struct AgentSteps {
     keeps: bool,
     /// Jnana is quitting: what is written now is marked so.
     quitting: bool,
+    /// The write cards waiting now, kept apart until answered.
+    cards: HashMap<u64, kept::KeptCard>,
     /// Entries changed since the last write.
     dirty: BTreeSet<(Uuid, usize)>,
     /// The terminals with rows that can still change.
@@ -241,8 +243,8 @@ impl AgentSteps {
     /// `connection`'s record, for writing to it: what History kept is read
     /// first, so what happens now goes after it.
     fn conn(&mut self, connection: Uuid) -> &mut Connection {
-        let history = self.history.as_deref().filter(|_| self.keeps);
-        let c = self.by_connection.entry(connection).or_insert_with(|| kept::load(history, connection));
+        let (history, cards) = (self.history.as_deref().filter(|_| self.keeps), &self.cards);
+        let c = self.by_connection.entry(connection).or_insert_with(|| kept::load(history, connection, cards));
         c.live = true;
         c
     }

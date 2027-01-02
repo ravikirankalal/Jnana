@@ -28,7 +28,10 @@ pub enum Did {
     Renamed,
     Edited,
     Queried,
+    /// A table tab followed a foreign key.
     Followed,
+    /// A table tab went back or forward along the keys it followed.
+    Stepped,
     Connected,
     Disconnected,
     /// A card or a question answered yes.

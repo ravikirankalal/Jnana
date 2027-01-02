@@ -173,7 +173,7 @@ impl QueryTab {
         let Some(id) = self.trail.stops.get(ix).map(|s| s.id).filter(|_| ix != self.trail.at) else { return };
         let focus = self.focus_handle.contains_focused(window, cx);
         let moved = move |tab: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Followed, cx);
+            jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Stepped, cx);
             tab.show_stop(id, focus, window, cx)
         };
         self.leave_stop(moved, window, cx);
