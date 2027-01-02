@@ -6,7 +6,7 @@
 //! Not here: how the write then runs and what the agent is told of it
 //! (`tools`), or a file's own questions (`file_tools::confirm`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
@@ -108,23 +108,31 @@ pub(super) fn request_awaits_user(id: &str, cx: &gpui_kit::App) -> bool {
         || super::prompts::request_waits(id, cx)
 }
 
-/// The requests whose statement is known to have been sent. Whatever is not
-/// here is not said to have been: it waits (a card, the Run box, the user's
-/// transaction, a dialog) or never got that far.
-#[derive(Default)]
-struct SentRequests(HashSet<String>);
-impl gpui_kit::Global for SentRequests {}
-
 /// The statement of `args` has gone (a request's; other calls say their own).
 pub(super) fn note_sent(args: &Value, cx: &mut gpui_kit::App) {
-    if let Some(request) = args.get("_request").and_then(Value::as_str) {
-        cx.default_global::<SentRequests>().0.insert(request.to_string());
+    if let Some(request) = args.get("_request").and_then(Value::as_str)
+        && let Some(hub) = super::Hub::try_global(cx)
+    {
+        hub.update(cx, |h, _| {
+            if let Some(r) = h.requests.get_mut(request) {
+                r.sent = true;
+            }
+        });
     }
 }
 
-/// Whether request `id`'s statement is known to have been sent.
-pub(super) fn request_sent(id: &str, cx: &gpui_kit::App) -> bool {
-    cx.try_global::<SentRequests>().is_some_and(|s| s.0.contains(id))
+/// The `ask_to_run` of `args` is in `tab`'s prompt, as `sql`.
+pub(super) fn note_asked(args: &Value, tab: &Entity<TerminalTab>, sql: &str, cx: &mut gpui_kit::App) {
+    if let Some(request) = args.get("_request").and_then(Value::as_str)
+        && let Some(hub) = super::Hub::try_global(cx)
+    {
+        let asked = (tab.downgrade(), sql.to_string());
+        hub.update(cx, |h, _| {
+            if let Some(r) = h.requests.get_mut(request) {
+                r.asked = Some(asked);
+            }
+        });
+    }
 }
 
 /// The request whose approval card waits on terminal `tab`, if one does.

@@ -14,12 +14,14 @@ use jnana_codemode::{Finished, LimitKind, RunOutcome as Outcome, StopBy};
 use jnana_db::CodeRunId;
 use jnana_db::agents::code_runs::{RunOutcome, StoppedBy};
 use jnana_query::QueryTab;
+use jnana_terminal::AskOutcome;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::run::{CodeRuns, Ended, Run, RunsEvent, StepEnd};
 use super::step_ends::{cancels_message, cancels_words, failures, user_ended};
 use super::store;
+use crate::agents::requests::Request;
 use crate::agents::{ClientId, Hub, Target};
 
 /// Stops run `id` (`by`): the sandbox stops at once; in its terminals the
@@ -235,8 +237,24 @@ fn unanswered_requests(id: CodeRunId, cx: &App) -> Vec<(u32, String)> {
         .filter(|s| s.end == Some(StepEnd::Waiting) && matches!(s.tool.as_str(), "run" | "ask_to_run" | "table_edit"))
         .filter_map(|s| Some((s.n, s.error.as_ref()?.get("request")?.as_str()?.to_string())))
         // One already sent goes on, and one already answered says its own.
-        .filter(|(_, request)| !super::super::approval::request_sent(request, cx) && Hub::try_global(cx).is_some_and(|h| h.read(cx).requests.peek(request).is_some_and(|(_, done)| done.is_none())))
+        .filter(|(_, request)| Hub::try_global(cx).is_some_and(|h| h.read(cx).requests.get(request).is_some_and(|r| r.done.is_none() && !r.sent && unsent(r, cx).0 == "not_run")))
         .collect()
+}
+
+/// A request open and not sent, as the code ends: its statement will not
+/// run, unless the user has just answered it (the terminal takes an ask out
+/// as it is answered, before the call has read the answer).
+fn unsent(r: &Request, cx: &App) -> (&'static str, &'static str) {
+    if let Some((tab, sql)) = &r.asked
+        && let Some(tab) = tab.upgrade()
+    {
+        let tab = tab.read(cx);
+        let waits = tab.ask().is_some_and(|a| a.asked.trim() == sql.trim());
+        if !waits && !matches!(tab.ask_outcome(), Some(AskOutcome::NoAnswer)) {
+            return ("answered", "It was answered as the script ended; wait { request } has the answer.");
+        }
+    }
+    ("not_run", ENDED_WITH_CODE)
 }
 
 /// The words for a request that ended with its code.
@@ -246,14 +264,17 @@ const ENDED_WITH_CODE: &str = "It didn't get as far as being sent before the scr
 /// code, over and waiting to be collected, or sent and still running.
 /// `None`: not a write's request, left as it says.
 fn request_now(request: &str, cx: &App) -> Option<Value> {
-    let (tool, done) = Hub::try_global(cx)?.read(cx).requests.peek(request)?;
-    if !matches!(tool, "run" | "ask_to_run" | "table_edit") {
+    let r = Hub::try_global(cx)?.read(cx).requests.get(request)?;
+    if !matches!(r.tool.as_str(), "run" | "ask_to_run" | "table_edit") {
         return None;
     }
     // "Sent" only where it is known to have been: everything else, whatever
     // it waited on, is not said to run.
-    let (status, message) = match done {
-        None if !super::super::approval::request_sent(request, cx) => ("not_run", ENDED_WITH_CODE.to_string()),
+    let (status, message) = match &r.done {
+        None if !r.sent => {
+            let (status, words) = unsent(r, cx);
+            (status, words.to_string())
+        }
         None => ("running", "It was sent and still runs: whether it ran isn't known yet. wait { request } has its answer; what it writes is uncommitted in the open transaction.".to_string()),
         Some(answer) => {
             let status = answer.as_ref().ok().and_then(|v| v.get("status")).and_then(Value::as_str).unwrap_or("done");

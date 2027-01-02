@@ -106,6 +106,31 @@ fn a_commit_the_server_rolled_back_is_not_refused_again(cx: &mut TestAppContext)
     file_run_after_a_rollback(cx, "update accounts set status = 'x';\ncommit;", jnana_db::RollbackCause::Server, false);
 }
 
+/// Reading the schema of a connection another agent holds leaves the panel
+/// that agent's; the read's row is the reader's own.
+#[gpui_kit::test]
+fn a_catalog_read_on_anothers_connection_leaves_it_theirs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let fake = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    fake.set_objects(vec![jnana_db::DbObject { schema: "public".into(), name: "orders".into(), kind: jnana_db::ObjectKind::Table, row_estimate: None, size_bytes: None }]);
+    fake.ungate_objects();
+    hold(&ui, cx);
+    cx.update(|cx| {
+        jnana::agents::hold_by_another_for_test("OtherBot", id, cx);
+        jnana::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "OtherBot", cx));
+    });
+    let out = answer(&ui, cx, "search_objects", json!({ "query": "ord", "connection": PROFILE_NAME, "reason": "Find the orders table" }));
+    assert!(out["step"].is_u64(), "{out}");
+    cx.update(|cx| {
+        let steps = jnana::agent_steps::AgentSteps::global(cx);
+        let steps = steps.read(cx);
+        assert_eq!(steps.agent(id), Some("OtherBot"));
+        let row = steps.entries(id).iter().rev().find(|e| e.step.is_some()).expect("the read's row");
+        assert!(row.agent_name.as_deref().is_some_and(|n| n != "OtherBot"), "{:?}", row.agent_name);
+    });
+}
+
 /// A catalog read with no terminal open stands in Agent activity all the
 /// same, and its answer names the connection it read.
 #[gpui_kit::test]

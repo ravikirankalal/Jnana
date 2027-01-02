@@ -747,6 +747,8 @@ async fn ask_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
             (step, ix)
         }
     };
+    // A request's: a code run that ends now asks the terminal about it.
+    cx.update(|cx| super::approval::note_asked(args, &tab, &sql, cx));
     front(t, true, cx);
     let started = Instant::now();
     let outcome = loop {

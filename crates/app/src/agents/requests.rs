@@ -11,6 +11,8 @@
 //! quits (requests aren't saved).
 
 use chrono::{DateTime, Utc};
+use gpui_kit::WeakEntity;
+use jnana_terminal::TerminalTab;
 use serde_json::{Value, json};
 
 use super::errors::{AgentError, Code, bad_args, err};
@@ -39,6 +41,12 @@ pub struct Request {
     pub started: DateTime<Utc>,
     /// Its answer, once the tool finished.
     pub done: Option<Result<Value, AgentError>>,
+    /// Its statement is known to have been sent. Without this it is never
+    /// said to have been: it waits (a card, the Run box, the user's
+    /// transaction, a dialog) or never got that far.
+    pub sent: bool,
+    /// The terminal and statement an `ask_to_run` was put in the prompt as.
+    pub asked: Option<(WeakEntity<TerminalTab>, String)>,
 }
 
 /// What `wait` finds.
@@ -60,7 +68,7 @@ impl Requests {
     pub fn open(&mut self, token: &str, tool: &str, now: DateTime<Utc>) -> String {
         self.next += 1;
         let id = format!("r{}", self.next);
-        self.list.push(Request { id: id.clone(), token: token.to_string(), tool: tool.to_string(), started: now, done: None });
+        self.list.push(Request { id: id.clone(), token: token.to_string(), tool: tool.to_string(), started: now, done: None, sent: false, asked: None });
         id
     }
 
@@ -71,9 +79,14 @@ impl Requests {
         }
     }
 
-    /// Request `id`'s tool and its answer so far, left to be collected.
-    pub fn peek(&self, id: &str) -> Option<(&str, Option<&Result<Value, AgentError>>)> {
-        self.list.iter().find(|r| r.id == id).map(|r| (r.tool.as_str(), r.done.as_ref()))
+    /// Request `id`, while it is not collected (with it goes what is noted
+    /// of it, and with its session).
+    pub fn get(&self, id: &str) -> Option<&Request> {
+        self.list.iter().find(|r| r.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Request> {
+        self.list.iter_mut().find(|r| r.id == id)
     }
 
     /// Request `id` for session `token`: still pending, or its answer

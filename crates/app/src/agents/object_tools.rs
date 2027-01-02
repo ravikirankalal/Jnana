@@ -90,9 +90,14 @@ fn read_step(client: ClientId, connection: Uuid, tab: Option<&Entity<TerminalTab
         None => cx.update(|cx| {
             let hub = Hub::global(cx).read(cx);
             let (agent, label) = (hub.client_name(client).unwrap_or_else(|| "Agent".into()), hub.agent_label(client));
+            // Another agent's connection stays its: one that only read the
+            // schema has its row, under its own name, and no more.
+            let held = hub.holder(Some(client), connection).is_some_and(|(_, _, mine)| !mine);
             let (step, ix) = AgentSteps::global(cx).update(cx, |s, cx| {
-                s.set_agent(connection, &agent, cx);
-                s.arrive(connection, cx);
+                if !held {
+                    s.set_agent(connection, &agent, cx);
+                    s.arrive(connection, cx);
+                }
                 let step = s.next_step(connection);
                 let entry = Entry { step: Some(step), by: RunBy::Agent, actor: Some(agent.clone()), agent_name: label, title: title.to_string(), reason: reason.clone(), outcome: Some(outcome_said), ..Entry::default() };
                 (step, s.push(connection, entry, cx))

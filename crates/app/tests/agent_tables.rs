@@ -520,6 +520,28 @@ fn only_the_request_still_waiting_ends_with_the_code(cx: &mut TestAppContext) {
     assert!(db.calls().iter().any(|c| c.starts_with("begin")), "{:?}", db.calls());
 }
 
+/// An undo is sent without a card: as the code ends it is never said not
+/// to have run once anything of it went.
+#[gpui_kit::test]
+fn an_undo_that_was_sent_is_not_said_to_have_not_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let id = finish(&ui, cx, task)["changes"][0]["id"].clone();
+    let before = db.calls().len();
+    let file = tab.entity_id().as_u64();
+    let code = format!(
+        "async () => {{ const r = await jnana.table_edit({{ file: {file}, undo: [{id}], reason: 'Take it back', async: true }}); await jnana.table_read({{ file: {file} }}); return r; }}"
+    );
+    let out = told(&ui, cx, "codemode", json!({ "code": code, "reason": "Undo it" }));
+    if db.calls().len() > before {
+        assert_ne!(out["result"]["status"], "not_run", "{out} {:?}", db.calls());
+    }
+}
+
 /// A statement handed over with `ask_to_run` and never run: the code's end
 /// takes it back, and the answer never says it runs.
 #[gpui_kit::test]

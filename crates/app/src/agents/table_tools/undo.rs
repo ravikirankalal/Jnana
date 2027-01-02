@@ -38,6 +38,11 @@ pub(super) async fn table_undo(client: ClientId, args: &Value, ids: Vec<u32>, ta
     // What the transaction holds of the agent's now: a failure undoes it.
     let held: Vec<PendingChange> = cx.update(|cx| controls.read(cx).agent_pending_changes(cx)).into_iter().filter(|c| c.session.as_deref() == Some(&session)).collect();
     let asked = cx.update(|cx| controls.update(cx, |c, cx| c.agent_undo(&ids, note, &session, cx)));
+    // Taken: its ROLLBACK TO SAVEPOINT, and the later changes run again,
+    // are on their way.
+    if asked.is_ok() {
+        cx.update(|cx| super::super::approval::note_sent(args, cx));
+    }
     let before = match asked {
         Ok(before) => before,
         Err(why) => {
