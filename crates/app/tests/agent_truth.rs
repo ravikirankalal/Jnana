@@ -290,8 +290,8 @@ fn an_agent_cannot_pass_jnanas_own_arguments(cx: &mut TestAppContext) {
 
 /// In a terminal where the user's transaction is open an agent works in it:
 /// without the write permission its write asks with the ordinary prompt and
-/// nothing is sent, with it the write runs, and `wait_transaction` still rolls
-/// nothing of theirs back. That COMMIT and ROLLBACK ask too takes the
+/// nothing is sent, with it the write runs, and `wait_transaction` rolls
+/// nothing back. That COMMIT and ROLLBACK ask too takes the
 /// session's own reading of what is in the transaction, which a stand-in
 /// hasn't: `jnana-db`'s tests and the live ones hold it.
 #[gpui_kit::test]
@@ -325,7 +325,7 @@ fn an_agents_write_joins_the_users_transaction_by_permission(cx: &mut TestAppCon
     assert_eq!(out["status"], "no_answer", "the ordinary card waited: {out}");
     assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
     let out = answer(&ui, cx, "wait_transaction", json!({ "terminal": terminal_id, "rollback": true, "reason": "Nothing to keep" }));
-    assert!(out["message"].as_str().is_some_and(|m| m.contains("isn't only yours")), "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("send ROLLBACK")), "{out}");
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2027-01-02 10:00")));
     let out = answer(&ui, cx, "run", write);
     assert_eq!(sent.borrow().len(), 1, "{out}");

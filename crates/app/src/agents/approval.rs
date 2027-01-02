@@ -393,10 +393,9 @@ pub(super) async fn approve(
     // write, transaction control and what no server parses included. Asked
     // as the send will name it, session and all.
     let (check, yours, engine) = cx.update(|cx| {
-        let token = super::Hub::global(cx).read(cx).session_token(_client);
+        let note = super::Hub::global(cx).read(cx).agent_note(_client);
         let t = tab.read(cx);
-        let guest = t.agent_name().is_none().then_some(who.as_deref()).flatten();
-        (t.check_writes(sql, cx), matches!(joins, Joins::Terminal) && t.asks_in_yours(sql, token.as_deref(), guest), t.engine())
+        (t.check_writes(sql, cx), matches!(joins, Joins::Terminal) && note.is_some_and(|note| t.asks_in_yours(sql, note)), t.engine())
     });
     // A file's writes are asked always, like procedural code.
     let file_writes = args.get("_file_writes").and_then(Value::as_bool).unwrap_or(false);

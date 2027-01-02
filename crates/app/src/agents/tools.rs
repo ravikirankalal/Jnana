@@ -59,7 +59,7 @@ use terminals::{Pick, adoptable, pick_terminal};
 use terminals::{Left, may_adopt, terminal_key};
 mod transaction;
 pub(crate) use transaction::since_clock;
-pub(super) use transaction::{ABORTED, TAKEN, other_agents_txn, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
+pub(super) use transaction::{ABORTED, TAKEN, Whose, whose_txn, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
 #[cfg(test)]
 use transaction::{aborted_transaction, agents_own_transaction, ended_transaction, open_transaction, users_transaction};
 use block_json::INCOMPLETE_NEXT;
@@ -2207,7 +2207,7 @@ mod tests {
     /// and another agent's is told by that agent's name, not as the user's.
     #[test]
     fn a_terminals_transaction_says_whose_it_is() {
-        use super::transaction::{Whose, shared_transaction};
+        use super::transaction::shared_transaction;
         for (whose, by, said) in [
             (Whose::User, "user", "The user has a transaction of their own open"),
             (Whose::Agent("Qa19Bot".into()), "another_agent", "Qa19Bot has a transaction open"),

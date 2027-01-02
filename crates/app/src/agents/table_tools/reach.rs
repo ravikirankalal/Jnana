@@ -21,15 +21,11 @@ const NO_TABLE_TAB: &str = "open it with open_table { table, connection }; list_
 
 /// Who the table queries of a call are for, and why.
 pub(in crate::agents) fn run_note(client: ClientId, args: &Value, cx: &gpui_kit::App) -> Option<jnana_db::AgentNote> {
-    let hub = Hub::try_global(cx)?;
-    let name = hub.read(cx).client_name(client)?;
+    let note = Hub::try_global(cx)?.read(cx).agent_note(client)?;
     Some(jnana_db::AgentNote {
-        name: name.as_str().into(),
         reason: str_arg(args, "reason").filter(|r| !r.is_empty()).map(Into::into),
-        agent_name: hub.read(cx).agent_label(client).map(|l| l.as_str().into()),
         code: super::super::code::step_ref_of(args, cx),
-        session: hub.read(cx).session_token(client).map(Into::into),
-        may_write: false,
+        ..note
     })
 }
 

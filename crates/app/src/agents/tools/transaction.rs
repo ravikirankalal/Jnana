@@ -141,25 +141,18 @@ pub(in crate::agents) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &Ap
         let limit = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).and_then(|p| p.auto_rollback);
         agents_own_transaction(txn, limit)
     } else {
-        let whose = match (t.took_agents_txn(), other_agents_txn(t, cx)) {
-            (true, _) => Whose::Taken,
-            (false, Some(agent)) => Whose::Agent(agent),
-            (false, None) => Whose::User,
-        };
-        shared_transaction(txn, whose)
+        shared_transaction(txn, whose_txn(t, cx))
     })
 }
 
-/// The agent that opened the transaction open in `t`, where nothing of the
-/// user's is in it: by the session's own record.
-pub(in crate::agents) fn other_agents_txn(t: &jnana_terminal::TerminalTab, cx: &App) -> Option<String> {
-    let txn = ConnectionRegistry::global(cx).read(cx).txn(t.session_key()?)?;
-    if jnana_db::persons_stake(&txn.writes) {
-        return None;
-    }
-    match &txn.held().opened_by {
-        Some(jnana_db::Party::Agent(agent)) => Some(agent.name.to_string()),
-        _ => None,
+/// Whose the transaction open in `t` is, by the session's own record.
+pub(in crate::agents) fn whose_txn(t: &jnana_terminal::TerminalTab, cx: &App) -> Whose {
+    let Some(txn) = t.session_key().and_then(|key| ConnectionRegistry::global(cx).read(cx).txn(key)) else { return Whose::User };
+    let held = txn.held();
+    match &held.opened_by {
+        Some(jnana_db::Party::Agent(_)) if held.shares.iter().any(|s| s.by == jnana_db::Party::You) => Whose::Taken,
+        Some(jnana_db::Party::Agent(agent)) if !jnana_db::persons_stake(&txn.writes) => Whose::Agent(agent.name.to_string()),
+        _ => Whose::User,
     }
 }
 

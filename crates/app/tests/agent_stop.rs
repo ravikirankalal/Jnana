@@ -231,7 +231,8 @@ fn a_statement_of_the_users_makes_the_agents_transaction_shared(cx: &mut TestApp
     let shared = call(&ui, cx, "run", json!({ "sql": "select 3;", "reason": "Look", "preview_ms": 0 }));
     let shared = answer(&ui, cx, shared);
     assert!(sent.borrow().iter().any(|s| s.contains("select 3")), "{:?}", sent.borrow());
-    assert!(shared["transaction"]["message"].as_str().is_some_and(|m| m.contains("The user ran a statement in your transaction")), "{shared}");
+    // Who ran what is the session's record, which a stand-in hasn't.
+    assert_eq!(shared["transaction"]["opened_by"], json!("user"), "{shared}");
     // Closing the terminal doesn't end it.
     let title = tab.read_with(cx, |t, _| t.title().to_string());
     let close = call(&ui, cx, "close_terminal", json!({ "terminal": title, "force": true }));
@@ -270,9 +271,12 @@ fn an_agent_cannot_force_close_over_the_persons_open_change(cx: &mut TestAppCont
                     sent: None,
                 }))
             }));
+            t.force_session_key_for_test(jnana_connections::SessionKey::first(profile().id));
             t.simulate_txn_open(true);
         })
     });
+    let open = jnana_db::TxnId::for_test(9);
+    push(cx, vec![jnana_db::SessionEvent::TxnOpened(open), published(1, Some(open))]);
     let answer = person_runs_then_agent_force_closes(&ui, cx, &tab, &sent, WRITE);
     let said = answer.to_string();
     assert!(said.contains("the transaction open there is the user's"), "{said}");

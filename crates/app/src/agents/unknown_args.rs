@@ -70,6 +70,8 @@ pub(super) fn refuse_unknown(tool: &str, args: &Value) -> Result<(), AgentError>
         .filter(|k| !k.starts_with('_') && !valid.contains(k) && !ANY_TOOL.contains(&k.as_str()))
         // `wait` and `stop` take a code run too.
         .filter(|k| !(matches!(tool, "wait" | "stop") && k.as_str() == "run"))
+        // Removed: wait_transaction says what to send instead.
+        .filter(|k| !(tool == "wait_transaction" && k.as_str() == "rollback"))
         .collect();
     let Some(first) = unknown.first() else { return Ok(()) };
     let names = unknown.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ");

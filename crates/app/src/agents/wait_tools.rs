@@ -549,10 +549,8 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
     }
 }
 
-/// `wait_transaction { file }`: the same wait on a file tab's session
-/// (its own transaction, as run_file left it). One step on the file.
-/// `rollback: true` on a transaction that isn't the agent's own.
-const USERS_ROLLBACK: &str = "the open transaction isn't only yours: the user commits or rolls it back, also when it is aborted or holds nothing. Call wait_transaction without rollback to learn how it ended";
+/// `rollback: true`, which the tool no longer takes.
+const NO_ROLLBACK: &str = "wait_transaction rolls nothing back: send ROLLBACK in that session (run, a ROLLBACK statement with run_file, or table_rollback). It asks the user as your writes do. Nothing was done.";
 
 /// Why the open transaction on `key` holds nothing the user could save:
 /// it has no writes, or (PostgreSQL) an error aborted it. None while it
@@ -575,93 +573,28 @@ fn holds_nothing(key: SessionKey, cx: &App) -> Option<&'static str> {
 /// every place that would asks this, and says [`WRITES_UNKNOWN`].
 pub(crate) use jnana_db::zero_is_unknown;
 
+/// The step's line in Activity for a wait that only looks.
+const CHECKED: &str = "Checked the open transaction";
+
 /// What "0 writes" means there.
 pub(crate) const WRITES_UNKNOWN: &str = "no write was counted in it, but on MySQL and MariaDB a write a function makes inside a SELECT isn't counted, so whether anything was written isn't known";
 
-/// The step's line in Activity for a wait that ends a transaction with
-/// nothing counted, or only looks at it.
-fn rollback_step(rollback: bool, why: &str) -> &'static str {
-    match (rollback, why == WRITES_UNKNOWN) {
-        (false, _) => "Checked the open transaction",
-        (true, false) => "Rolled back a transaction that held nothing to save",
-        (true, true) => "Rolled back a transaction with no write counted",
-    }
-}
-
 /// A transaction that holds nothing (explore-pg trace: the agent waited
 /// for the user's Commit on an aborted, 0-write transaction): never a wait
-/// on the user. With `rollback: true` Jnana rolls it back now, without a
-/// card, on a step of its own; otherwise the answer says the agent may.
-/// The answer, and the step's outcome.
-async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: bool, client: ClientId, cx: &mut AsyncApp) -> (Value, &'static str) {
+/// on the user. The answer, and the step's outcome.
+fn empty_answer(why: &str) -> (Value, &'static str) {
     // Whether ending it is known to lose nothing.
     let known = why != WRITES_UNKNOWN;
-    if !rollback {
-        let mut v = still_open(Some(0), 0);
-        // Never claimed where it isn't known.
-        if known {
-            v["holds_nothing"] = json!(true);
-        }
-        v["why"] = json!(why);
-        v["waits_for_user"] = json!(false);
-        let lost = if known { "Nothing is lost by ending it; " } else { "" };
-        v["message"] = json!(format!("Not waiting for the user: {why}. {lost}ROLLBACK it yourself."));
-        v["hint"] = json!("Call wait_transaction again with rollback: true and Jnana rolls it back now (no card; Activity shows it), or send ROLLBACK in that session.");
-        v["next_args"] = json!({ "rollback": true });
-        return (v, if known { "holds nothing to save" } else { "no write counted" });
+    let mut v = still_open(Some(0), 0);
+    // Never claimed where it isn't known.
+    if known {
+        v["holds_nothing"] = json!(true);
     }
-    let sent = cx.update(|cx| {
-        let txns = jnana_query::txn::Transactions::ensure(cx);
-        let sent = txns.update(cx, |t, cx| {
-            let free = !t.is_busy(key);
-            // Refused by the session where something of the user's is in it
-            // by then (looked at again under its run lock).
-            t.rollback_for(key, txn, jnana_db::Who::Agent(None), cx);
-            free && t.is_busy(key)
-        });
-        // Written down as the agent's only when it went: a session busy
-        // with another end takes nothing, and its end isn't the agent's.
-        if sent {
-            super::session_state::news::agent_did(client, jnana_connections::acts::Did::Ended, tab, cx);
-        }
-        sent
-    });
-    // A ROLLBACK already sent: its end is waited for whatever the run does.
-    let mut out = watch_transaction(client, key, txn, Duration::from_secs(5), &Value::Null, cx).await;
-    let done = out["status"] != "still_open";
-    // Ours only when it was sent and rolled back: the user's own end already
-    // on its way keeps their words.
-    let ours = done && sent && out["status"] == "rolled_back";
-    if ours {
-        out["ended_by"] = json!("agent");
-        // Not the user's words: Jnana sent it for the agent, and `last`
-        // keeps saying so (MySQL, MariaDB: the end is the session's
-        // "user" one, with no statement of the agent's running).
-        out["why"] = json!("you asked Jnana to roll it back (wait_transaction with rollback: true)");
-        cx.update(|cx| {
-            if let Some(e) = cx.default_global::<Txns>().ended.get_mut(&key).filter(|e| e.txn == txn && e.ended_by == "user") {
-                e.ended_by = "agent";
-            }
-        });
-        let lost = if known { ", so nothing was lost" } else { "" };
-        out["message"] = json!(format!("Rolled back at your request, without a card: {why}{lost}."));
-    } else if !done && sent {
-        let theirs = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).user_session(key).is_some_and(|s| s.persons_change_open()));
-        out["message"] = json!(if theirs {
-            "Not rolled back: something of the user's is in the transaction now. Nothing of theirs was touched."
-        } else {
-            "Jnana sent the ROLLBACK, but hasn't seen the transaction end within 5 s. Call wait_transaction again to learn how it ended."
-        });
-    }
-    let step = match (ours, out["status"].as_str()) {
-        (true, _) if known => "rolled back (held nothing to save)",
-        (true, _) => "rolled back (no write counted)",
-        (false, Some("committed")) => "committed",
-        (false, Some("rolled_back")) => "rolled back",
-        (false, _) if sent => "rollback sent, end not seen yet",
-        (false, _) => "still open",
-    };
-    (out, step)
+    v["why"] = json!(why);
+    v["waits_for_user"] = json!(false);
+    let lost = if known { "Nothing is lost by ending it; " } else { "" };
+    v["message"] = json!(format!("Not waiting for the user: {why}. {lost}ROLLBACK it yourself."));
+    (v, if known { "holds nothing to save" } else { "no write counted" })
 }
 
 async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -700,27 +633,16 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         return none_open(last, cx);
     };
     let title = cx.update(|cx| super::file_tools::name_of(&file, cx));
-    let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
-    // Only the agent's own is ever ended at its request.
+    // Only the agent's own is the agent's to end.
     let theirs = cx.update(|cx| file.read(cx).users_txn_open(cx));
-    if rollback && theirs {
-        return Err(bad_args("rollback", USERS_ROLLBACK));
-    }
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
-        let what = rollback_step(rollback, why);
-        let (step, ix) = super::file_tools::begin_step(client, &file, what, reason, "is working in this file with you.", AgentState::Idle, cx)?;
+        let (step, ix) = super::file_tools::begin_step(client, &file, CHECKED, reason, "is working in this file with you.", AgentState::Idle, cx)?;
         super::record::claim_file(args, &file, ix, cx);
-        let (mut out, outcome) = end_empty(file.entity_id(), key, txn, why, rollback, client, cx).await;
+        let (mut out, outcome) = empty_answer(why);
         super::file_tools::finish(&file, ix, Some(outcome.into()), cx);
         out["step"] = json!(step);
         out["file"] = json!(id.as_u64());
-        if out["status"] == "still_open" {
-            out["next_args"]["file"] = json!(id.as_u64());
-        }
         return Ok(out);
-    }
-    if rollback {
-        return Err(bad_args("rollback", "rollback: true is only for a transaction that holds nothing to save (0 writes, or aborted); this one holds writes the user commits or rolls back"));
     }
     let (step, ix) = super::file_tools::begin_step(
         client,
@@ -749,6 +671,9 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
 async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence on why you wait, shown in Activity"))?.to_string();
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(TXN_WAIT_MS));
+    if args.get("rollback").and_then(Value::as_bool) == Some(true) {
+        return Err(bad_args("rollback", NO_ROLLBACK));
+    }
     // A file tab's transaction (run_file's): its own session.
     if args.get("file").is_some_and(|f| !f.is_null()) {
         return wait_file_transaction(client, args, &reason, wait, t, cx).await;
@@ -785,22 +710,14 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // call that ends still open says so on its own step.
     let connection = cx.update(|cx| tab.read(cx).connection());
     let title = cx.update(|cx| tab.read(cx).title().to_string());
-    let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
     let theirs = cx.update(|cx| super::tools::users_txn_open(&tab, cx));
-    if rollback && theirs {
-        return Err(bad_args("rollback", "the open transaction isn't only yours, so wait_transaction doesn't roll it back: send ROLLBACK in that session (it asks the user unless they always allow your writes), or call without rollback to learn how it ended"));
-    }
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
-        let what = rollback_step(rollback, why);
-        let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, what, &reason, AgentState::Idle, cx);
+        let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, CHECKED, &reason, AgentState::Idle, cx);
         super::record::claim_tab(args, &tab, ix, cx);
-        let (mut out, outcome) = end_empty(tab.entity_id(), key, txn, why, rollback, client, cx).await;
+        let (mut out, outcome) = empty_answer(why);
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(outcome.into()), cx)));
         out["step"] = json!(step);
         return Ok(out);
-    }
-    if rollback {
-        return Err(bad_args("rollback", "rollback: true is only for a transaction that holds nothing to save (0 writes, or aborted); this one holds writes the user commits or rolls back"));
     }
     let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Waiting for your Commit or Roll back", &reason, AgentState::WaitingCommit(title.clone()), cx);
     super::record::claim_tab(args, &tab, ix, cx);
@@ -1004,7 +921,6 @@ pub fn tool_list() -> Vec<Value> {
                 "terminal": terminal,
                 "file": { "description": "A file tab (its id, path or title, or handle like f7) whose transaction to wait for, instead of your terminal's." },
                 "wait_ms": { "type": "integer", "description": "How long to wait (default 600000, 10 minutes)." },
-                "rollback": { "type": "boolean", "description": "Only for a transaction that holds nothing to save (0 writes, or aborted by an error; the answer says holds_nothing, except on MySQL and MariaDB, where a function's write inside a SELECT isn't counted): Jnana rolls it back now, without a card, and Activity shows it. Such a transaction is never waited on. Refused for one with writes: those are the user's to commit or roll back." },
                 "reason": { "type": "string", "description": "Why you wait, in one sentence; shown in Activity." },
                 "async": super::requests::async_schema(),
             }, "required": ["reason"] },

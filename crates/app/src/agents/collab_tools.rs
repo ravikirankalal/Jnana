@@ -352,7 +352,11 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                             } else if own {
                                 super::tools::transaction_in(t, cx).unwrap_or(txn)
                             } else {
-                                users_transaction(txn, super::tools::other_agents_txn(t, cx))
+                                let agent = match super::tools::whose_txn(t, cx) {
+                                    super::tools::Whose::Agent(agent) => Some(agent),
+                                    _ => None,
+                                };
+                                users_transaction(txn, agent)
                             }
                         },
                     );
@@ -493,7 +497,7 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     // nor a transaction that is theirs to end, whatever `force` says.
     let (running_theirs, txn_theirs) = cx.update(|cx| {
         let tb = tab.read(cx);
-        (tb.persons_run_under_way(), tb.persons_change_open() || super::tools::users_txn_open(&tab, cx))
+        (tb.persons_run_under_way(), super::tools::users_txn_open(&tab, cx))
     });
     if running_theirs || txn_theirs {
         let what = match running_theirs {

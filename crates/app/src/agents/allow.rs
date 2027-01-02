@@ -271,7 +271,7 @@ pub fn tab_allowances(tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &
 /// reconnect.
 pub(super) fn named_mark(mut mark: jnana_terminal::RunMark, client: super::ClientId, cx: &App) -> jnana_terminal::RunMark {
     let Some(hub) = super::Hub::try_global(cx) else { return mark };
-    mark.session = hub.read(cx).session_token(client);
+    mark.session = hub.read(cx).agent_note(client).and_then(|note| note.session).map(|token| token.to_string());
     mark
 }
 

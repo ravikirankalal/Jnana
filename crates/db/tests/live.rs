@@ -6026,44 +6026,6 @@ fn live_t20_a_read_after_anothers_write_is_no_change() {
     });
 }
 
-/// R2: an agent's `wait_transaction` rollback is judged under the run lock,
-/// also while your statement waits for a row's lock.
-#[test]
-fn live_t35_an_agents_rollback_waits_for_what_you_run_and_is_refused() {
-    use jnana_db::Runner::User;
-    if !enabled() {
-        return;
-    }
-    block_on(async {
-        let (conn, t) = held_terminal(Engine::Postgres).await;
-        done(&conn, "INSERT INTO jnana_held VALUES (1)").await;
-        commit_open(&conn).await;
-        let other = connected(Engine::Postgres).await;
-        script(&other, "BEGIN", 10).await;
-        script(&other, "UPDATE jnana_held SET id = id", 10).await;
-        ok_by(&t, User, "BEGIN").await;
-        let txn = t.snapshot().txn.expect("open").id;
-        let yours = typed_by(&t, User, "UPDATE jnana_held SET id = id");
-        let agents = async {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            t.rollback_for(txn, &agent_with(false)).await
-        };
-        let release = async {
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-            commit_open(&other).await;
-        };
-        let (out, refused, ()) = tokio::join!(yours, agents, release);
-        assert!(!matches!(out, Outcome::Error(_)), "{out:?}");
-        assert!(refused.is_err(), "{refused:?}");
-        assert!(t.persons_change_open());
-        roll_back_held(&t).await;
-        step("close", other.close()).await;
-        apply(&conn, "DROP TABLE jnana_held").await;
-        commit_open(&conn).await;
-        step("close", conn.close()).await;
-    });
-}
-
 /// R4: what a function in your SET may have written is yours.
 #[test]
 fn live_t05_what_your_set_may_have_written_is_yours() {

@@ -178,7 +178,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
         } else {
             ", with no writes: the export ran in your terminal's session, which sees the same rows.".to_string()
         };
-        txn["message"] = json!(format!("The file's session still has a transaction open{holds} To end it: wait_transaction {{ file, rollback: true }}."));
+        txn["message"] = json!(format!("The file's session still has a transaction open{holds} To end it, if it is yours: add ROLLBACK; to that file with edit_file, then run_file that statement."));
         out["file_transaction"] = txn;
     }
     Ok(out)

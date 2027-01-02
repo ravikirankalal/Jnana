@@ -21,11 +21,9 @@ pub(super) fn file_transaction(txn: Option<Value>, file: u64) -> Value {
     if txn["next"] == json!("wait_transaction") {
         txn["next_args"] = json!({ "file": file });
     }
-    // Nothing to save in it (0 writes, or aborted): the agent ends it, in
-    // the file's own session, with wait_transaction's rollback (no card).
+    // Aborted, and the agent's own: it ends it in the file's own session.
     if txn["next"] == json!("ROLLBACK") {
-        txn["how"] = json!("wait_transaction with rollback: true rolls back the file's transaction now, without a card.");
-        txn["next_args"] = json!({ "tool": "wait_transaction", "file": file, "rollback": true });
+        txn["how"] = json!("Add ROLLBACK; to this file with edit_file, then run_file that statement.");
     }
     txn
 }

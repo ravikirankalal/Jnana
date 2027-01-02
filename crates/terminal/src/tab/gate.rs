@@ -148,26 +148,6 @@ impl TerminalTab {
         writers(self.blocks.iter().filter(|b| b.id >= from), self.engine)
     }
 
-    /// Whether the open transaction was an agent's own until you ran a
-    /// statement in it.
-    pub fn took_agents_txn(&self) -> bool {
-        let Some(from) = self.txn_block else { return false };
-        let blocks = self.blocks.iter().filter(|b| b.id >= from);
-        you_ran(blocks.clone()) && self.opening_agent(blocks).is_some()
-    }
-
-    /// The agent whose statement opened the transaction, `blocks` being those
-    /// since it was first seen. The session says whether an agent's did; their
-    /// order can't (yours may have no block, or come late). With no session
-    /// (a simulated terminal), the blocks' own words are all there is.
-    fn opening_agent<'a>(&self, blocks: impl Iterator<Item = &'a crate::Block> + Clone) -> Option<String> {
-        let Some(session) = self.session() else { return agent_opened(blocks, self.engine) };
-        if !session.agent_opened_txn() {
-            return None;
-        }
-        blocks.filter(|b| b.run_by == block::RunBy::Agent).find_map(|b| b.agent.as_ref().map(|a| a.name.clone()))
-    }
-
     /// The agent whose own transaction is open here: it began it on
     /// purpose (its BEGIN / START TRANSACTION), or its write opened it, and
     /// you have run nothing in it. The user's decision (13 Dec): it is the

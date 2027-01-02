@@ -98,6 +98,19 @@ impl Hub {
         self.clients.iter().any(|c| c.name == name)
     }
 
+    /// Who client `id` is, as the database session tells agents apart: by its
+    /// session token, so never made without it. The send, the write card and
+    /// whoever else asks the session use this one. `None`: Jnana doesn't know
+    /// which agent.
+    pub fn agent_note(&self, id: ClientId) -> Option<jnana_db::AgentNote> {
+        Some(jnana_db::AgentNote {
+            name: self.client_name(id)?.into(),
+            agent_name: self.agent_label(id).map(Into::into),
+            session: self.session_token(id).map(Into::into),
+            ..Default::default()
+        })
+    }
+
     /// The session token `id` is attached to (14j).
     pub fn session_token(&self, id: ClientId) -> Option<String> {
         self.sessions.of_client(id).map(|s| s.token.clone())
