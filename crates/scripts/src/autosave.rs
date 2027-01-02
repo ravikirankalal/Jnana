@@ -56,6 +56,9 @@ pub struct Autosaver {
     /// what its tab read or it wrote. A write goes over that alone, also
     /// where another tab of Jnana's wrote since.
     own: Option<u64>,
+    /// The fingerprint of the text being written: the file may hold it before
+    /// `own` says so. Kept where a discard drops `in_flight`.
+    being_written: Option<u64>,
     /// Counts the writes made around the one under way: that one, not yet
     /// started, then never happens.
     generation: Arc<AtomicU64>,
@@ -121,7 +124,7 @@ impl Autosaver {
     /// An autosaver for `path`, which is taken to hold the tab's text now.
     pub fn new(path: PathBuf) -> Self {
         let own = watch::known(&path);
-        Self { path, state: SaveState::Saved, pending: None, writing: false, in_flight: None, own, generation: Arc::default(), debounce: None, write: None }
+        Self { path, state: SaveState::Saved, pending: None, writing: false, in_flight: None, own, being_written: None, generation: Arc::default(), debounce: None, write: None }
     }
 
     /// The tab took the file's `bytes`: writing over them loses nothing.
@@ -130,9 +133,11 @@ impl Autosaver {
         watch::note_contents(&self.path, bytes);
     }
 
-    /// Whether the file's `bytes` are what this saver's tab read or wrote.
+    /// Whether the file's `bytes` are what this saver's tab read or wrote, or
+    /// is writing.
     pub fn is_own(&self, bytes: &[u8]) -> bool {
-        self.own == Some(fsio::fingerprint(bytes))
+        let found = Some(fsio::fingerprint(bytes));
+        self.own == found || self.being_written == found
     }
 
     pub fn path(&self) -> &Path {
@@ -231,6 +236,7 @@ impl Autosaver {
         let Some(text) = self.pending.take() else { return };
         self.writing = true;
         self.in_flight = Some(text.clone());
+        self.being_written = Some(fsio::fingerprint(text.as_bytes()));
         let path = self.path.clone();
         // Before the write, so the watcher sees the file already as ours.
         let before = watch::known(&path);
@@ -265,6 +271,7 @@ impl Autosaver {
 
     fn finish_write(&mut self, path: PathBuf, text: String, before: Option<u64>, mine: u64, wrote: Wrote, cx: &mut Context<Self>) {
         self.writing = false;
+        self.being_written = None;
         self.write = None;
         // Discarded meanwhile (Reload): the text is not to be tried again.
         let discarded = self.in_flight.take().is_none();

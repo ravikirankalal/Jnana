@@ -1058,6 +1058,33 @@ fn saving_over_an_earlier_text_put_back_asks(cx: &mut TestAppContext) {
     asks(&tab, &path, &typed, "select 1;", cx);
 }
 
+#[gpui_kit::test]
+fn saving_while_a_landed_write_is_not_yet_recorded_does_not_ask(cx: &mut TestAppContext) {
+    let path = temp_dir("landed").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    // Edits that leave the executor alone, so the write can be stopped
+    // between landing and being recorded.
+    let type_at_cursor = |text: &'static str, cx: &mut gpui_kit::VisualTestContext| {
+        tab.update_in(cx, |t, window, cx| t.editor.update(cx, |editor, cx| editor.replace(text, window, cx)));
+    };
+    type_at_cursor("-- a\n", cx);
+    let first = tab.read_with(cx, |t, cx| t.sql(cx));
+    tab.update(cx, |t, cx| t.file.as_ref().unwrap().saver.update(cx, |saver, cx| saver.flush(cx)));
+    while std::fs::read_to_string(&path).unwrap() != first {
+        assert!(cx.executor().tick(), "the write lands");
+    }
+    type_at_cursor("b", cx);
+    assert_eq!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::Saved);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert!(tab.read_with(cx, |t, cx| t.disk_version().is_none() && !t.is_unsaved(cx)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
+}
+
 /// A program that saves by deleting and writing anew, within the watcher's
 /// settling time (it reports the new text alone).
 #[gpui_kit::test]
