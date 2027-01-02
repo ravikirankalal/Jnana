@@ -43,8 +43,9 @@ mod run_answer;
 mod run_stages;
 mod block_json;
 pub(super) use block_json::{add_error_parts, block_json, db_error_of, line_column, run_blocked, run_by_word, step_name};
+use block_json::block_json_within;
 mod rows_json;
-pub(super) use rows_json::add_rows;
+pub(super) use rows_json::{MAX_BYTES, add_rows, without_rows};
 mod open;
 pub(super) use open::open_terminal;
 #[cfg(test)]
@@ -135,6 +136,10 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     cx.update(|cx| super::session_state::news::own(client, tool, args, &result, before, t, cx));
     // The log shows what the agent was told (canvas agent activity).
     super::record::after_call(client, tool, args, &result, mark, t, cx).await;
+    // Typed rows are for code: a `wait` called directly answers with text.
+    if tool == "wait" && args.get("_code_step").is_none() {
+        return result.map(|v| without_rows(&v, false));
+    }
     result
 }
 
@@ -401,6 +406,7 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
                 let handle = Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()));
                 let mut out = read(&tab, since, cx);
                 out["handle"] = json!(handle);
+                leave_others_rows(&mut out, client, &tab, cx);
                 out
             }))
         }
@@ -1408,7 +1414,22 @@ fn remember_jnana_named(tab: gpui_kit::EntityId, blocks: Vec<u64>, cx: &mut App)
 /// [`block_json`] for a block of `tab`, with `named_by: jnana` where
 /// Jnana named it for an agent.
 pub(super) fn tab_block_json(tab: gpui_kit::EntityId, b: &Block, cx: &App) -> Value {
-    let mut out = block_json(b);
+    named_and_timed(tab, b, block_json(b), cx)
+}
+
+/// The rows' values one answer of several blocks holds.
+const ANSWER_BYTES: usize = 2 * MAX_BYTES;
+
+/// [`tab_block_json`] for the blocks of one answer: their rows share
+/// [`ANSWER_BYTES`], the newest block first.
+fn tab_blocks_json<'a>(tab: gpui_kit::EntityId, blocks: impl DoubleEndedIterator<Item = &'a Block>, cx: &App) -> Vec<Value> {
+    let mut budget = ANSWER_BYTES;
+    let mut out: Vec<Value> = blocks.rev().map(|b| named_and_timed(tab, b, block_json_within(b, &mut budget), cx)).collect();
+    out.reverse();
+    out
+}
+
+fn named_and_timed(tab: gpui_kit::EntityId, b: &Block, mut out: Value, cx: &App) -> Value {
     if b.name.is_some() && cx.try_global::<JnanaNamed>().is_some_and(|j| j.0.contains(&(tab, b.id))) {
         out["named_by"] = json!("jnana");
     }
@@ -1787,7 +1808,7 @@ pub(super) fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> V
         "running": t.is_running(),
         "prompt": prompt_shown(linked(t), t.native_prompt(cx)),
         // A block the run's end folded into (canvas P14) comes too.
-        "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.since(s))).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
+        "blocks": tab_blocks_json(tab.entity_id(), t.blocks().iter().filter(|b| since.is_none_or(|s| b.since(s))), cx),
     })
 }
 
@@ -1803,8 +1824,26 @@ pub(super) fn read_call(tab: &Entity<TerminalTab>, since: u64, step: Option<u32>
         "connected": linked(t),
         "running": t.is_running(),
         "prompt": prompt_shown(linked(t), t.native_prompt(cx)),
-        "blocks": t.call_blocks_since(since, step).into_iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
+        "blocks": tab_blocks_json(tab.entity_id(), t.call_blocks_since(since, step).into_iter(), cx),
     })
+}
+
+/// Typed rows are for the agent that ran the statement: another agent's
+/// blocks in what `client` reads keep their text alone.
+fn leave_others_rows(out: &mut Value, client: ClientId, tab: &Entity<TerminalTab>, cx: &App) {
+    let hub = Hub::global(cx).read(cx);
+    let (program, label) = (hub.client_name(client), hub.agent_label(client));
+    let t = tab.read(cx);
+    for block in out.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
+        let ran = block["block"].as_u64().and_then(|id| t.block_by_id(id)).and_then(|b| b.agent.as_ref());
+        let mine = ran.is_some_and(|a| Some(&a.name) == program.as_ref() && a.display.as_ref().is_none_or(|d| Some(d) == label.as_ref()));
+        if !mine {
+            *block = without_rows(block, false);
+            if let Some(fields) = block.as_object_mut() {
+                fields.retain(|k, _| !matches!(k.as_str(), "row_count" | "rows_truncated" | "rows_note" | "values_not_shown"));
+            }
+        }
+    }
 }
 
 /// The latest runs History recorded on connections the agent may see
@@ -1870,7 +1909,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in a terminal, your own (the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both. With no terminal of yours on the connection (the one you name with connection; else the only one you work on, else the only connected one), Jnana opens one first, as open_terminal does, and the answer says so (opened_terminal). The terminal comes to the front as you run. It runs as typed at its prompt: SQL statements (SQL writes go here: add or delete a row with INSERT or DELETE) or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). A block that brought rows also has columns, types and rows (objects by column, values whole, a number only where exact), row_count and rows_truncated: take values from rows, not from output. While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; check says beforehand what a write needs): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). There is no autocommit: a write of yours is not committed, it stays in your own transaction (the answer says so, next: COMMIT) until you send COMMIT or ROLLBACK, which run without a second card; a failed write's aborted transaction needs ROLLBACK. A statement that takes effect at once (DDL on MySQL and Oracle; PostgreSQL VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) is saved as it runs, can't be rolled back, and is covered by its write's Allow; the PostgreSQL ones are refused while a transaction is open. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in a terminal, your own (the default) or one of the user's (pass terminal; see list_tabs), under the same rules in both. With no terminal of yours on the connection (the one you name with connection; else the only one you work on, else the only connected one), Jnana opens one first, as open_terminal does, and the answer says so (opened_terminal). The terminal comes to the front as you run. It runs as typed at its prompt: SQL statements (SQL writes go here: add or delete a row with INSERT or DELETE) or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output; when a statement failed, the top says so too: status failed (every statement failed) or completed_with_errors (some did), failed (how many) and message (\"1 of 1 statement failed: …\"), each block keeping its own error (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). A block of your run that brought rows also has columns, types and rows (objects by column, a number only where exact; values whole but for long binary and hidden ones; with several statements, the last result's), row_count and rows_truncated: take values from rows, not from output. While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes on a read-only connection are refused. Elsewhere, Production too, a write waits for the user's Allow on one write card (up to 10 minutes; check says beforehand what a write needs): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). The card's Always allow lets your later writes there run without asking (by: always_allow). There is no autocommit: a write of yours is not committed, it stays in your own transaction (the answer says so, next: COMMIT) until you send COMMIT or ROLLBACK, which run without a second card; a failed write's aborted transaction needs ROLLBACK. A statement that takes effect at once (DDL on MySQL and Oracle; PostgreSQL VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE) is saved as it runs, can't be rolled back, and is covered by its write's Allow; the PostgreSQL ones are refused while a transaction is open. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. PL/SQL blocks, DO blocks and procedure calls are writes too: the same card, and Always allow writes covers them. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2511,6 +2550,29 @@ mod tests {
         assert_eq!(e.message, "Not run: the terminal's connection hadn't opened");
         assert_eq!(e.retry_after_ms, Some(OPEN_RETRY_MS));
         assert!(not_open_yet(Some("ORA-12541: no listener")).message.contains("(ORA-12541: no listener)"));
+    }
+
+    /// What the user ran reaches an agent as text; typed rows are for the
+    /// agent's own runs.
+    #[test]
+    fn a_users_block_has_no_typed_rows() {
+        let mut b = Block::new(1, "shop=>".into(), "select id from t".into());
+        b.table = Some(jnana_terminal::Table { columns: vec!["id".into()], types: vec!["int4".into()], rows: vec![vec![Some("1".into())]].into(), ..Default::default() });
+        assert!(block_json(&b).get("rows").is_none(), "the user's");
+        b.agent = Some(jnana_terminal::BlockAgent {
+            name: "Claude Code".into(),
+            reason: "Look".into(),
+            step: None,
+            from_history: false,
+            approved: None,
+            added: Vec::new(),
+            always_allowed: None,
+            sent_by: None,
+            code_run: None,
+            display: None,
+            autocommit: None,
+        });
+        assert_eq!(block_json(&b)["rows"], json!([{ "id": 1 }]));
     }
 
     #[test]

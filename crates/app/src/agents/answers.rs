@@ -139,6 +139,10 @@ fn file_statement() -> Value {
         ("elapsed_ms", json!({ "type": "integer" })),
         ("error", error),
     ];
+    // A CALL's later result sets, each typed as the first is.
+    let mut result = object(&[], &[("more_results", list(object(&[], &typed_rows())))]);
+    result["type"] = json!(["object", "null"]);
+    optional.push(("result", result));
     optional.extend(typed_rows());
     object(&[("sql", string.clone()), ("status", said(string, "done, failed, running, queued, waiting_for_connection, cancelled or unknown."))], &optional)
 }

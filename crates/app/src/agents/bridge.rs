@@ -32,7 +32,7 @@ You work through codemode: an async arrow function in plain JavaScript; every to
 codemode.search(words) and codemode.describe(\"jnana.run\") give functions and their types; codemode.describe(\"code\") has examples. Return only what you need.\n\
 Each block of a run has typed `rows` (objects by column) besides its text:\n\
 async () => {\n\
-  const found = await jnana.run({ sql: \"select id from orders where status = 'stuck' limit 20;\", reason: \"Find stuck orders\" });\n\
+  const found = await jnana.run({ connection: \"Shop\", sql: \"select id from orders where status = 'stuck';\", reason: \"Find stuck orders\" });\n\
   const ids = found.blocks[0].rows.map(r => r.id);\n\
   if (ids.length === 0) return \"no stuck orders\";\n\
   const lines = await jnana.run({ sql: `select order_id, count(*) as lines from order_lines where order_id in (${ids.join(\",\")}) group by order_id;`, reason: \"Count their lines\" });\n\
@@ -386,6 +386,10 @@ mod tests {
     #[derive(Default)]
     struct Rows {
         sent: std::sync::Mutex<Vec<String>>,
+        /// Columns in capitals, as Oracle names them.
+        upper: bool,
+        /// The check's count doesn't come back.
+        no_count: bool,
     }
 
     impl jnana_codemode::Host for Rows {
@@ -394,18 +398,23 @@ mod tests {
             if tool == "run" {
                 self.sent.lock().unwrap().push(args["sql"].as_str().unwrap_or_default().to_string());
             }
-            let columns = [jnana_db::Column::new("id", "int4"), jnana_db::Column::new("customer_id", "int4"), jnana_db::Column::new("no_date", "int8")];
-            let row: Vec<Option<Box<str>>> = vec![Some("7".into()), Some("9".into()), Some("0".into())];
+            let named = |n: &str| if self.upper { n.to_uppercase() } else { n.to_string() };
+            let columns = [jnana_db::Column::new(named("id"), "int4"), jnana_db::Column::new(named("customer_id"), "int4"), jnana_db::Column::new(named("no_date"), "int8")];
+            let row: Vec<Option<Box<str>>> = vec![Some("7".into()), Some("9".into()), (!self.no_count).then(|| "0".into())];
             let mut block = json!({ "block": 1, "status": "ok", "rows_changed": 1 });
-            super::super::tools::add_rows(&mut block, &columns, std::iter::once(row.as_slice()), 1, false);
-            async move { Ok(json!({ "blocks": [block], "statements": [] })) }.boxed_local()
+            super::super::tools::add_rows(&mut block, &columns, std::iter::once(row.as_slice()), 1, false, super::super::tools::MAX_BYTES);
+            let answer = json!({ "blocks": [block], "statements": [], "handle": "t1", "objects": [{ "schema": "public", "name": "invoices" }] });
+            async move { Ok(answer) }.boxed_local()
         }
     }
 
     fn ran(code: &str) -> (Value, Vec<String>) {
-        let tools = ["run", "search_objects", "describe"].map(|n| jnana_codemode::ToolSpec::new(n, "A tool.", json!({ "type": "object" })));
+        ran_on(code, Rows::default())
+    }
+
+    fn ran_on(code: &str, host: Rows) -> (Value, Vec<String>) {
+        let tools = ["run", "search_objects", "describe", "open_terminal"].map(|n| jnana_codemode::ToolSpec::new(n, "A tool.", json!({ "type": "object" })));
         let engine = jnana_codemode::Engine::new(jnana_codemode::Api::new(tools.into()), jnana_codemode::Limits::default());
-        let host = Rows::default();
         let finished = engine.run_blocking(code, &host, &jnana_codemode::Interrupt::new());
         let jnana_codemode::RunOutcome::Completed { result, .. } = finished.outcome else { panic!("{code}\n{:?}", finished.outcome) };
         (result, host.sent.into_inner().unwrap())
@@ -431,6 +440,21 @@ mod tests {
         for example in examples {
             ran(example);
         }
+    }
+
+    /// Oracle's capitals don't break the examples, and the check never says
+    /// all is fine without its count.
+    #[test]
+    fn the_examples_hold_with_oracle_names_and_a_missing_count() {
+        let guide = super::super::guides::all().into_iter().find(|g| g.name == "code").expect("the code guide");
+        let examples: Vec<&str> = guide.text.split("```js\n").skip(1).filter_map(|p| p.split_once("\n```").map(|(code, _)| code)).collect();
+        let upper = || Rows { upper: true, ..Rows::default() };
+        let (_, sent) = ran_on(examples[1], upper());
+        assert!(sent[1].contains("in (9)"), "{}", sent[1]);
+        let (result, _) = ran_on(examples[2], upper());
+        assert_eq!(result, "every table is fine");
+        let (result, _) = ran_on(examples[2], Rows { no_count: true, ..upper() });
+        assert_eq!(result[0]["error"], "the count didn't come back", "{result}");
     }
 
     #[test]

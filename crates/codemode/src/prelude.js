@@ -46,6 +46,38 @@
     });
   }
 
+  // A result's rows are keyed by the database's own column names, which
+  // Oracle writes in capitals: each row answers to the small letters too
+  // (`r.id` for ID), unless another column is spelled that way. The second
+  // spelling is not enumerable: JSON and Object.keys show each column once.
+  function aliases(v) {
+    if (v === null || typeof v !== 'object') return;
+    if (Array.isArray(v)) {
+      for (const x of v) aliases(x);
+      return;
+    }
+    // Only a typed result says whether its rows were cut.
+    if (Array.isArray(v.rows) && Array.isArray(v.columns) && typeof v.rows_truncated === 'boolean') {
+      const lower = v.columns.map(function (n) { return String(n).toLowerCase(); });
+      const names = v.columns.filter(function (n, i) {
+        return lower[i] !== n && lower.indexOf(lower[i]) === lower.lastIndexOf(lower[i]);
+      });
+      for (const row of v.rows) {
+        for (const n of names) {
+          Object.defineProperty(row, String(n).toLowerCase(), {
+            get: function () { return row[n]; },
+            set: function (x) { row[n] = x; },
+            enumerable: false,
+            configurable: true,
+          });
+        }
+      }
+    }
+    for (const k of Object.keys(v)) {
+      if (k !== 'rows') aliases(v[k]);
+    }
+  }
+
   function answer(raw) {
     const o = JSON.parse(raw);
     if (o.ok) return o.value;
@@ -126,7 +158,9 @@
     if (!p) return;
     pending.delete(id);
     if (ok) {
-      p.resolve(JSON.parse(raw));
+      const value = JSON.parse(raw);
+      aliases(value);
+      p.resolve(value);
     } else {
       const e = JSON.parse(raw);
       p.reject(new JnanaError(e.code, e.message, e.hint, e.data));

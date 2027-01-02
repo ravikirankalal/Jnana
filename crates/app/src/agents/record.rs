@@ -2,7 +2,8 @@
 //! (canvas "Jnana: agent activity", Spec (a)–(d)). CLAUDE.md: the agent is
 //! told exactly what happened, and the log shows that same answer.
 //!
-//! - Each step the call began carries the exact answer the agent got. A
+//! - Each step the call began carries the answer the agent got, but for its
+//!   typed rows (`tools::without_rows`: "N rows given to the code"). A
 //!   request's step (14b, `async: true`) carries the answer it got at
 //!   once, then what `wait` collected; the `wait` answer names its step
 //!   (`connection`, `step`). A step knows its request by id
@@ -20,6 +21,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::errors::{AgentError, Code};
+use super::tools::without_rows;
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentSteps, Entry, Told};
 
@@ -32,8 +34,9 @@ pub(super) fn mark(cx: &mut AsyncApp) -> u64 {
 /// where the log was when it began.
 pub(super) async fn after_call(client: ClientId, tool: &str, args: &Value, result: &Result<Value, AgentError>, mark: u64, t: &Target, cx: &mut AsyncApp) {
     let Some(agent) = cx.update(|cx| Hub::try_global(cx).and_then(|h| h.read(cx).client_name(client))) else { return };
+    // Without the rows: nothing below reads them, and the log mustn't keep them.
     let answer = match result {
-        Ok(v) => v.clone(),
+        Ok(v) => without_rows(v, true),
         Err(e) => e.to_json(),
     };
     let code = result.as_ref().err().map(|e| e.code);
@@ -98,8 +101,10 @@ fn code_step(args: &Value) -> Option<(String, u32)> {
 struct AtOnce(std::collections::HashMap<String, (String, Value)>);
 impl Global for AtOnce {}
 
+/// What the log keeps of `answer`: not the typed rows code was given (a
+/// run's 200 steps of them would stay for the session).
 fn told(answer: &Value) -> Told {
-    Told { sub: String::new(), answer: answer.to_string(), at: chrono::Local::now(), failed: false }
+    Told { sub: String::new(), answer: without_rows(answer, true).to_string(), at: chrono::Local::now(), failed: false }
 }
 
 /// The steps `agent` began since `mark` carry the answer it got. A step a

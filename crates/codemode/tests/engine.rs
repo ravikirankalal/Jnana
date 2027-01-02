@@ -96,6 +96,27 @@ fn error_code(o: &RunOutcome) -> String {
     }
 }
 
+/// Oracle names columns in capitals: a row answers to the small letters
+/// too, but shows each column once, and a column spelled small keeps its own.
+#[test]
+fn a_rows_columns_answer_to_small_letters() {
+    let (f, _) = run(
+        r#"async () => {
+            const a = await jnana.echo({ blocks: [{ columns: ["ID", "Name", "name"], rows: [{ ID: 7, Name: "a", name: "b" }], rows_truncated: false }] });
+            const row = a.blocks[0].rows[0];
+            const other = await jnana.echo({ columns: ["ID"], rows: [{ ID: 1 }] });
+            return { id: row.id, name: row.name, keys: Object.keys(row), json: JSON.stringify(row), untyped: other.rows[0].id === undefined };
+        }"#,
+    );
+    match &f.outcome {
+        RunOutcome::Completed { result, .. } => assert_eq!(
+            result,
+            &json!({ "id": 7, "name": "b", "keys": ["ID", "Name", "name"], "json": r#"{"ID":7,"Name":"a","name":"b"}"#, "untyped": true })
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn completes_with_result_logs_and_steps() {
     let (f, host) = run(

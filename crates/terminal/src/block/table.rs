@@ -27,6 +27,9 @@ pub struct Table {
     /// before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<jnana_db::Engine>,
+    /// The row limit left rows on the server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 impl Table {
@@ -38,7 +41,7 @@ impl Table {
             .collect();
         let rows: Vec<Vec<Option<String>>> =
             (0..r.row_count()).map(|i| r.row(i).iter().map(|c| c.as_deref().map(|v| jnana_db::stand_in_words(v).to_string())).collect()).collect();
-        Self { columns, types, rows: rows.into(), stand_ins, engine: None }
+        Self { columns, types, rows: rows.into(), stand_ins, engine: None, cut: r.truncated }
     }
 
     /// The rows as the grid's own result set (columns with their types).

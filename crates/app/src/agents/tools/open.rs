@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{
     OPEN_TERMINAL_WAIT, Pick, Res, TERMINAL_CONNECT, adoptable, connection_status, engine_word, linked, mark_taken, pick_terminal, prompt_shown,
-    reopens_message, resolve_connection, show_tab, sleep, str_arg, tab_block_json, too_many_terminals, with_keychain_wait, with_open_wait, workspace,
+    reopens_message, resolve_connection, show_tab, sleep, str_arg, tab_blocks_json, too_many_terminals, with_keychain_wait, with_open_wait, workspace,
 };
 use crate::agents::access::AgentAccess;
 use crate::agents::errors::{Code,bad_args, client_gone, err, window_gone};
@@ -123,7 +123,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
                 o.entry("step").or_insert(json!(step));
             }
             let blocks = tab.read(cx).blocks();
-            out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>());
+            out["blocks"] = json!(tab_blocks_json(tab.entity_id(), blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter(), cx));
             out
         }));
     }

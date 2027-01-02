@@ -20,21 +20,28 @@ const SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// Puts the typed rows of a result into `out`: `rows` are its rows in order
 /// (stand-ins still marked), `total` how many it has here, `more_on_server`
-/// that the row limit left rows on the server.
-pub(in crate::agents) fn add_rows<'a>(out: &mut Value, columns: &[Column], rows: impl Iterator<Item = &'a [Option<Box<str>>]>, total: usize, more_on_server: bool) {
+/// that the row limit left rows on the server. `max_bytes` is what this
+/// answer still has for values ([`MAX_BYTES`] for a result alone); returns
+/// what was used.
+pub(in crate::agents) fn add_rows<'a>(out: &mut Value, columns: &[Column], rows: impl Iterator<Item = &'a [Option<Box<str>>]>, total: usize, more_on_server: bool, max_bytes: usize) -> usize {
+    let max_bytes = max_bytes.min(MAX_BYTES);
     let (mut taken, mut bytes, mut unshown) = (Vec::new(), 0, 0);
     for row in rows.take(MAX_ROWS) {
         let told: Vec<Option<String>> = row.iter().zip(columns).map(|(v, c)| v.as_deref().map(|v| jnana_query::cut_for_agent(&c.type_name, v.to_string()))).collect();
-        bytes += told.iter().flatten().map(String::len).sum::<usize>();
-        if bytes > MAX_BYTES {
+        let size = told.iter().flatten().map(String::len).sum::<usize>();
+        if bytes + size > max_bytes {
             break;
         }
+        bytes += size;
         unshown += row
             .iter()
             .zip(&told)
             .zip(columns)
             .filter(|((raw, told), c)| {
-                raw.as_deref().is_some_and(jnana_db::is_stand_in) || (c.kind == ValueKind::Binary && told.as_deref().is_some_and(|v| v.ends_with('…')))
+                // A stand-in, or bytes (a geometry's and a vector's too) cut short.
+                let (raw, told) = (raw.as_deref(), told.as_deref());
+                raw.is_some_and(jnana_db::is_stand_in)
+                    || told.is_some_and(|v| v.ends_with('…') && (c.kind == ValueKind::Binary || raw != Some(v)))
             })
             .count();
         taken.push(told);
@@ -55,13 +62,40 @@ pub(in crate::agents) fn add_rows<'a>(out: &mut Value, columns: &[Column], rows:
     out["row_count"] = json!(total);
     out["rows_truncated"] = json!(here < total || more_on_server);
     let rest = "page with LIMIT and OFFSET (Oracle: OFFSET … ROWS FETCH NEXT … ROWS ONLY), or write every row to a file with jnana.export";
-    if here < total {
+    if here < total && here < MAX_ROWS && max_bytes < MAX_BYTES {
+        out["rows_note"] = json!(format!("Only {here} of {total} rows are here: this answer's rows are capped at 2 MB, newest first. Run the query again for these, or write them to a file with jnana.export."));
+    } else if here < total {
         out["rows_note"] = json!(format!("Only the first {here} of {total} rows are here (one result gives at most {MAX_ROWS} rows or 1 MB of values): {rest}."));
     } else if more_on_server {
         out["rows_note"] = json!(format!("The server holds more than these {total} rows (the row limit): {rest}."));
     }
     if unshown > 0 {
         out["values_not_shown"] = json!(jnana_query::not_shown_note(unshown));
+    }
+    bytes
+}
+
+/// `answer` without the typed rows of its results (`row_count` stays), for a
+/// reader that isn't code: the Agent log, a `wait` called directly. With
+/// `noted`, each says how many rows code was given.
+pub(in crate::agents) fn without_rows(answer: &Value, noted: bool) -> Value {
+    match answer {
+        Value::Array(items) => Value::Array(items.iter().map(|v| without_rows(v, noted)).collect()),
+        Value::Object(fields) => {
+            // Only typed results have `rows_truncated` (a table's read has
+            // rows and columns of its own, which stay).
+            let typed = fields.contains_key("rows_truncated");
+            let mut out: Map<String, Value> = fields
+                .iter()
+                .filter(|(k, _)| !(typed && matches!(k.as_str(), "columns" | "types" | "rows")))
+                .map(|(k, v)| (k.clone(), without_rows(v, noted)))
+                .collect();
+            if noted && let Some(n) = fields.get("rows").filter(|_| typed).and_then(Value::as_array).map(Vec::len) {
+                out.insert("rows_given".into(), json!(format!("{n} rows given to the code")));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
     }
 }
 
@@ -154,8 +188,27 @@ mod tests {
         let columns: Vec<Column> = columns.iter().map(|(n, t)| Column::new(*n, *t)).collect();
         let cells: Vec<Vec<Option<Box<str>>>> = rows.iter().map(|r| r.iter().map(|v| v.map(Box::from)).collect()).collect();
         let mut out = json!({});
-        add_rows(&mut out, &columns, cells.iter().map(Vec::as_slice), cells.len(), more);
+        add_rows(&mut out, &columns, cells.iter().map(Vec::as_slice), cells.len(), more, MAX_BYTES);
         out
+    }
+
+    #[test]
+    fn a_cut_geometry_counts_as_not_shown() {
+        let bytes = format!("0x{}", "AB".repeat(2_000));
+        let out = told(&[("g", "GEOMETRY")], &[&[Some(bytes.as_str())]], false);
+        assert!(out["values_not_shown"].is_string(), "{out}");
+    }
+
+    #[test]
+    fn the_copy_without_rows_keeps_their_count_and_leaves_other_rows() {
+        let typed = told(&[("id", "int4")], &[&[Some("1")], &[Some("2")]], false);
+        let answer = json!({ "blocks": [typed], "table": { "columns": ["a"], "rows": [["1"]] } });
+        let log = without_rows(&answer, true);
+        assert_eq!(log["blocks"][0].get("rows"), None);
+        assert_eq!(log["blocks"][0]["row_count"], 2);
+        assert_eq!(log["blocks"][0]["rows_given"], "2 rows given to the code");
+        assert_eq!(log["table"], answer["table"]);
+        assert_eq!(without_rows(&answer, false)["blocks"][0].get("rows_given"), None);
     }
 
     #[test]
