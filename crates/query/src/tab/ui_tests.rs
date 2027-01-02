@@ -5774,7 +5774,9 @@ mod query_results {
     }
 
     /// A file tab's statement is run, its file there or deleted first: the
-    /// tab's text afterwards, and the file's path.
+    /// tab's text afterwards, and the file's path. The run is simulated (a
+    /// simulated connection has no session to send on) and must get as far
+    /// as sending, past where queries are named.
     fn run_over_a_file(cx: &mut TestAppContext, deleted: bool) -> (String, std::path::PathBuf) {
         let (tab, mut vcx) = connected_tab(cx, "SELECT 1;\n");
         let path = temp_dir("gone-run").join("q.sql");
@@ -5783,9 +5785,18 @@ mod query_results {
         if deleted {
             std::fs::remove_file(&path).unwrap();
         }
-        tab.update_in(&mut vcx, |t, window, cx| t.run_statement(window, cx));
+        let sent = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = sent.clone();
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.simulate_naming(std::rc::Rc::new(move |_: &str, _: Option<usize>, _: bool| {
+                counted.set(counted.get() + 1);
+                None
+            }));
+            t.run_statement(window, cx);
+        });
         vcx.executor().advance_clock(std::time::Duration::from_secs(2));
         vcx.run_until_parked();
+        assert_eq!(sent.get(), 1, "the run got as far as sending");
         (tab.read_with(&vcx, |t, cx| t.sql(cx)), path)
     }
 

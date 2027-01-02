@@ -598,6 +598,10 @@ pub struct QueryTab {
     /// [`QueryTab::simulate`]).
     #[cfg(any(test, feature = "test-support"))]
     simulated: Option<test_support::SimulatedRuns>,
+    /// Simulated runs name their queries first, as real ones do (see
+    /// [`QueryTab::simulate_naming`]).
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_names: bool,
     /// How long a simulated run's rows take to arrive (at once unless set),
     /// and whether its columns come ahead of them.
     #[cfg(any(test, feature = "test-support"))]
@@ -1053,6 +1057,8 @@ impl QueryTab {
             test_continue: None,
             #[cfg(any(test, feature = "test-support"))]
             simulated: None,
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_names: false,
             #[cfg(any(test, feature = "test-support"))]
             simulated_late: None,
             #[cfg(any(test, feature = "test-support"))]

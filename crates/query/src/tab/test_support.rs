@@ -314,9 +314,17 @@ impl QueryTab {
     ///
     /// The tab needs a connection with a profile (its engine), for
     /// example one with `Connections::simulate_session`; no session or
-    /// pool lease is taken, and `-- jnana:` names aren't written.
+    /// pool lease is taken, and `-- jnana:` names aren't written
+    /// ([`Self::simulate_naming`] writes them).
     pub fn simulate(&mut self, runs: SimulatedRuns) {
         self.simulated = Some(runs);
+    }
+
+    /// [`Self::simulate`], with the queries named before they are sent, by
+    /// what names them in a real run.
+    pub fn simulate_naming(&mut self, runs: SimulatedRuns) {
+        self.simulate(runs);
+        self.simulated_names = true;
     }
 
     /// The rows of the simulated runs from here on arrive `after` the run
@@ -367,6 +375,11 @@ impl QueryTab {
             self.take_table_run_agent();
             (sql, 1, None)
         } else {
+            // Before the text is read, as in a real run: the names are part
+            // of it.
+            if self.simulated_names {
+                self.name_before_run(kind, engine, window, cx);
+            }
             let editor = self.editor.read(cx);
             let text = editor.value().to_string();
             if text.trim().is_empty() {
