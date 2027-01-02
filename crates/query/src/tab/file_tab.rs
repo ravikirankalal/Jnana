@@ -143,6 +143,7 @@ impl QueryTab {
             disk_change: None,
             changed_again: false,
             reload_failed: None,
+            unread_text: None,
             not_utf8: None,
             auto_named: false,
             _subscriptions: subscriptions,
@@ -308,6 +309,10 @@ impl QueryTab {
     pub(super) fn schedule_save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let body = self.sql(cx);
         if let Some(file) = &mut self.file {
+            // Back at the text with the unread letters (Undo): it is that again.
+            if file.unread_text.as_ref() == Some(&body) {
+                file.unread = true;
+            }
             // The file changed on disk meanwhile: nothing is written until
             // Reload or Keep mine (or the check finds the change was ours).
             if file.disk_change.is_some() || file.checking {
@@ -649,6 +654,7 @@ impl QueryTab {
                 file.gone = false;
                 // The file holds this text as it stands.
                 file.unread = false;
+                file.unread_text = None;
                 let path = file.path.clone();
                 jnana_scripts::note_written(&path, cx);
                 SaveOutcome::Saved
@@ -825,9 +831,24 @@ impl QueryTab {
     /// Reload, which counts as theirs.
     fn take_file_text(&mut self, body: String, asked: bool, cx: &mut Context<Self>) {
         let window = self.window_handle;
+        // The text a quiet reload was judged for: it runs only a little later.
+        let judged = self.sql(cx);
         cx.spawn(async move |this, cx| {
+            // A quiet reload waits for a composition (IME, a dead accent) to
+            // end.
+            while !asked {
+                let composing = cx.update_window(window, |_, window, cx| this.update(cx, |this, cx| this.composing(window, cx)));
+                if !matches!(composing, Ok(Ok(true))) {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            }
             _ = cx.update_window(window, |_, window, cx| {
                 _ = this.update(cx, |this, cx| {
+                    if !asked && this.typed_since_judged(&judged, &body, cx) {
+                        return;
+                    }
+                    let before = this.sql(cx);
                     let body_text = body.clone();
                     let cursor = this.editor.read(cx).cursor().min(body.len());
                     let cursor = (0..=cursor).rev().find(|i| body.is_char_boundary(*i)).unwrap_or(0);
@@ -850,9 +871,12 @@ impl QueryTab {
                         file.note_saved();
                         file.saver.update(cx, |saver, cx| saver.discard(cx));
                         file.not_utf8 = jnana_scripts::not_utf8(&file.path).then(|| body_text.clone());
-                        // Undo after a reload brings the badly read letters
-                        // back: they stay unsendable.
-                        file.unread = file.not_utf8.is_some() || file.unread;
+                        // A good text has no unread letters. Undo to the one
+                        // that had them marks it again (`schedule_save`).
+                        if file.unread && file.not_utf8.is_none() {
+                            file.unread_text = Some(before);
+                        }
+                        file.unread = file.not_utf8.is_some();
                         // The next write compares with what was taken.
                         if let Ok(bytes) = std::fs::read(&file.path)
                             && body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned()) == body_text
@@ -869,6 +893,29 @@ impl QueryTab {
             });
         })
         .detach();
+    }
+
+    /// Whether the tab no longer stands as it did when `body` was to be taken
+    /// quietly: something waits to be saved, or the text is neither the one
+    /// judged nor a saved one. The bar then asks about `body`.
+    fn typed_since_judged(&mut self, judged: &str, body: &str, cx: &mut Context<Self>) -> bool {
+        let current = self.sql(cx);
+        let Some(file) = &mut self.file else { return true };
+        // A check under way reads the file itself; a bar up takes the newest.
+        if file.checking {
+            return true;
+        }
+        if file.disk_change.is_some() {
+            file.disk_change = Some(body.to_string());
+            cx.notify();
+            return true;
+        }
+        let saved = current == judged || current == body || file.holds(&file.text_of(&current));
+        if saved && !file.saver.read(cx).is_dirty() {
+            return false;
+        }
+        self.ask_about(body.to_string(), cx);
+        true
     }
 
     /// Reload: what the file holds as it is pressed replaces the tab's text;

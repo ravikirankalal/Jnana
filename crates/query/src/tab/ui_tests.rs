@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, EntityInputHandler as _, Focusable as _, TestAppContext, VisualTestContext};
 use jnana_db::Engine;
 use jnana_scripts::{DiskChange, SaveNewMode, SaveState, Scripts};
 use uuid::Uuid;
@@ -1023,6 +1023,93 @@ fn saving_while_a_landed_write_is_not_yet_recorded_does_not_ask(cx: &mut TestApp
     let typed = tab.read_with(cx, |t, cx| t.sql(cx));
     assert!(tab.read_with(cx, |t, cx| t.disk_version().is_none() && !t.is_unsaved(cx)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
+}
+
+/// F54: a letter typed after the switch was decided and before it is made.
+#[gpui_kit::test]
+fn f54_a_letter_typed_in_the_moment_of_the_switch_is_kept_and_asks(cx: &mut TestAppContext) {
+    let path = temp_dir("moment").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    std::fs::write(&path, "select 2;").unwrap();
+    tab.update_in(cx, |t, window, cx| {
+        t.on_disk_change(DiskChange::Changed("select 2;".into()), cx);
+        t.editor.update(cx, |editor, cx| editor.replace("x", window, cx));
+    });
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert!(typed.contains('x'), "{typed:?}");
+    asks(&tab, &path, &typed, "select 2;", cx);
+}
+
+/// F54: a dead accent or an input method still composing when the switch is
+/// due: it waits, then asks about what was composed.
+#[gpui_kit::test]
+fn f54_a_switch_waits_for_a_composition_to_end(cx: &mut TestAppContext) {
+    let path = temp_dir("composing").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    std::fs::write(&path, "select 2;").unwrap();
+    tab.update_in(cx, |t, window, cx| {
+        t.on_disk_change(DiskChange::Changed("select 2;".into()), cx);
+        t.editor.update(cx, |editor, cx| editor.replace_and_mark_text_in_range(None, "\u{b4}", None, window, cx));
+    });
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    tab.read_with(cx, |t, cx| {
+        assert!(t.sql(cx).contains('\u{b4}'), "the composition stands");
+        assert!(t.disk_version().is_none());
+    });
+    tab.update_in(cx, |t, window, cx| {
+        t.editor.update(cx, |editor, cx| editor.replace_text_in_range(None, "\u{e9}", window, cx));
+    });
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert!(typed.contains('\u{e9}'), "{typed:?}");
+    asks(&tab, &path, &typed, "select 2;", cx);
+}
+
+/// Two reports close together, neither switch made yet: no question.
+#[gpui_kit::test]
+fn two_switches_at_once_do_not_ask(cx: &mut TestAppContext) {
+    let path = temp_dir("twice-quiet").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    for text in ["select 2;", "select 3;"] {
+        std::fs::write(&path, text).unwrap();
+        tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed(text.into()), cx));
+    }
+    cx.run_until_parked();
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.sql(cx), "select 3;");
+        assert!(t.disk_version().is_none() && !t.is_unsaved(cx));
+    });
+}
+
+/// F16: typing without a pause is written too. Red: the autosave waits for a
+/// pause, so nothing of it is on disk when Jnana crashes.
+#[gpui_kit::test]
+#[ignore = "F16 fails: autosave waits for a pause in typing"]
+fn f16_unbroken_typing_reaches_the_file(cx: &mut TestAppContext) {
+    let path = temp_dir("unbroken").join("q.sql");
+    std::fs::write(&path, "").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    for _ in 0..40 {
+        cx.simulate_input("x");
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with("xxxx"), "12 s of typing");
 }
 
 /// A program that saves by deleting and writing anew, within the watcher's

@@ -209,7 +209,7 @@ impl QueryTab {
     }
 
     /// A composition (IME) is under way in the editor.
-    fn composing(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(super) fn composing(&self, window: &mut Window, cx: &mut App) -> bool {
         self.editor.update(cx, |editor, cx| editor.marked_text_range(window, cx)).is_some()
     }
 

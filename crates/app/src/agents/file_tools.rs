@@ -570,6 +570,12 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         finish(&file, ix, Some("not edited".into()), cx);
         return Err(changed_on_disk(&file, "nothing was edited", cx));
     }
+    // The lines go by number: only into the text they were read from.
+    if cx.update(|cx| file.read(cx).sql(cx)) != before {
+        finish(&file, ix, Some("not edited".into()), cx);
+        let moved = err(Code::UnsavedChanges, format!("{name} changed just as the edit was about to be made, so nothing was edited: the line numbers may be off."));
+        return Err(moved.hint("read_file again, then edit with its version"));
+    }
     cx.update(|cx| super::session_state::news::agent_did(client, jnana_connections::acts::Did::Edited, file.entity_id(), cx));
     let edit = cx
         .update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.replace_lines(start, end, &text, window, cx)))

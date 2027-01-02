@@ -137,7 +137,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F03 | Deleted and made anew at once | as F01; never called gone | W | **real**, not yet run: `f03_a_file_made_anew_at_once_is_never_called_gone` |
 | F04 | The file goes | text stays, "File deleted or moved", closing asks, nothing brings it back unasked | F | **real**: `a_deleted_file_s_text_is_never_lost_nor_brought_back_unasked` |
 | F05 | Back from gone with the same text | Saved, no bar | W | **real**, not yet run: `f05_back_from_gone_with_the_same_text_is_saved` |
-| F06 | Back from gone with another text, also one this tab held before | taken quietly, Saved, no bar (#279) | W | **real**, not yet run: `f06_back_from_gone_with_another_text_is_taken` |
+| F06 | Back from gone with another text, also one this tab held before | taken quietly, Saved, no bar (#279). While the file is gone the tab reads unsaved, but its text was saved before the file went, so nothing of yours is asked about | W | **real**, not yet run: `f06_back_from_gone_with_another_text_is_taken` |
 
 ### B2. Typed, not yet in the file
 
@@ -152,7 +152,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F13 | The file is gone; ⌘S | written again at its place, Saved | F | **real**: as F04 |
 | F14 | The file is gone; quit | a draft is kept, the file is not brought back | F | **real**: as F04 |
 | F15 | The write fails: no rights, disk full, folder gone | "Couldn't save" with the reason; text kept, never Saved, also after a second failure; closing asks | F | **real**: `two_failed_writes_never_read_as_saved`, `closing_a_tab_whose_save_fails_asks_and_loses_nothing` |
-| F16 | Jnana crashes while you type without a pause | the text comes back, but for the last moments | F | **none**; by reading autosave waits for a pause, so unbroken typing is on no disk |
+| F16 | Jnana crashes while you type without a pause | the text comes back, but for the last moments | F | **FAILS**: autosave waits for a pause, so unbroken typing is on no disk. Test written and ignored: `f16_unbroken_typing_reaches_the_file` |
 
 ### B3. Typed and saved
 
@@ -163,6 +163,8 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F19 | Stash, then pop | the tab switches quietly at each, no bar (#279) | W | **real**, not yet run: `f19_stash_and_pop_switch_the_tab_without_asking` |
 | F20 | Late or repeated reports of the tab's own writes | no bar | F | **real**: `twenty_quick_saves_of_the_tab_never_ask`, `a_file_tab_edited_and_run_at_once_never_reports_its_own_writes` |
 | F21 | You type and press ⌘S as an automatic write has just landed | no bar, newest text saved | F | **real**: `saving_while_a_landed_write_is_not_yet_recorded_does_not_ask` |
+| F54 | You type a letter, or a dead accent or input method is still composing, in the moment the tab is about to switch | your text stays and the tab asks; a composition is waited for | F | **real**, not yet run: `f54_a_letter_typed_in_the_moment_of_the_switch_is_kept_and_asks`, `f54_a_switch_waits_for_a_composition_to_end` |
+| F56 | Two switches in a row | two Undos bring your text back | W | **real**, not yet run: `f56_two_switches_in_a_row_take_two_undos` |
 
 ### B4. The bar is up
 
@@ -194,11 +196,11 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | Id | Event | Right outcome | Level | Today |
 |---|---|---|---|---|
 | F37 | You rename the file, or its folder, in Jnana during a write | the newest text at the new place; the old one doesn't come back | F | **real** for a file: `a_write_racing_a_rename_ends_up_at_the_new_path`, `an_older_write_never_replaces_newer_text_after_a_rename` |
-| F38 | You move it to the trash in Jnana during a write | it doesn't come back; the text stays in the tab | F | **none** for the write under way; afterwards `a_tab_follows_its_file_when_renamed_and_keeps_its_text_when_trashed` |
+| F38 | You move it to the trash in Jnana during a write | it doesn't come back; the text stays in the tab | F | **real**, not yet run: `f38_a_write_under_way_never_brings_a_removed_file_back`; afterwards `a_tab_follows_its_file_when_renamed_and_keeps_its_text_when_trashed` |
 | F39 | ⌘S or close during a write | the newest text lands last | F | **real**: `a_save_by_hand_during_a_write_lands_last`, `closing_mid_write_keeps_the_newest_and_twins_do_not_overwrite` |
-| F40 | A write takes longer than 5 s | no false bar, and Saved only when it landed | F | **none** |
+| F40 | A write takes longer than 5 s | no false bar, and Saved only when it landed | F | **none**: the test's clock runs every waiting task, so no write can be held while 5 s pass |
 | F41 | ⌘S or close while a slow folder is written | the window stays alive | F | **FAILS** #252 |
-| F42 | One folder hangs | files elsewhere are saved as always | F | **none** |
+| F42 | One folder hangs | files elsewhere are saved as always | F | **part**, not yet run: `f42_a_write_that_hangs_holds_up_no_file_elsewhere` shows that no lock is shared; the test runs writes on one thread, so a hung write itself isn't shown |
 | F43 | The file's folder is made only by its first save | watched from then on | W | **real**: `a_folder_made_later_is_watched` |
 | F44 | The folder is renamed outside Jnana, and later comes back | gone, as F04, then watched again | W | **FAILS** #235: not watched again |
 
@@ -220,6 +222,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F50 | Its delete card waits while you type, or while the file changes | your text stays; the card says that the file changed | F | **real**: `a_delete_card_does_not_take_text_typed_while_it_waited`, `a_delete_card_says_the_file_changed_on_disk` |
 | F51 | The file isn't UTF-8: it edits or saves | refused, the bytes stay | F | **real**: `an_agent_never_writes_a_file_that_isnt_utf8` |
 | F53 | The file is gone: a run, the user's or an agent's, would write the queries' names into the text | no name is written and the file stays gone; the run itself goes on | F | **real**, not yet run: `f53_a_run_writes_no_name_into_a_deleted_file` |
+| F55 | An agent's edit, and the text changes (a switch, or your typing) while it shows its lines | nothing is edited, and the agent is told to read the file again | F | **real**, not yet run: `f55_an_agents_edit_in_the_moment_of_a_change_edits_nothing` |
 
 ---
 

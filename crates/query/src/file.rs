@@ -76,6 +76,8 @@ pub(crate) struct ScriptFile {
     pub(crate) not_utf8: Option<String>,
     /// The tab's text came from a read that lost letters.
     pub(crate) unread: bool,
+    /// That text, once a good one has taken its place: Undo can bring it back.
+    pub(crate) unread_text: Option<String>,
     /// The file starts with a byte order mark, kept out of the text.
     pub(crate) bom: bool,
     /// Another program deleted the file or moved it away, and nothing has

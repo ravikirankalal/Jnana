@@ -563,6 +563,58 @@ mod tests {
         assert_eq!(saver.read_with(cx, |s, _| s.state().clone()), SaveState::Saved);
     }
 
+    /// F38: a file moved to the trash while a write to it is on its way
+    /// doesn't come back.
+    #[gpui_kit::test]
+    fn f38_a_write_under_way_never_brings_a_removed_file_back(cx: &mut TestAppContext) {
+        let path = dir().join("daily.sql");
+        std::fs::write(&path, "v1").unwrap();
+        read_script(&path).unwrap();
+        let saver = cx.new(|_| Autosaver::new(path.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        removing(&path, || std::fs::remove_file(&path)).unwrap();
+        cx.run_until_parked();
+        assert!(!path.exists());
+    }
+
+    /// F42: a folder that hangs holds its own files' writes, not those of
+    /// files elsewhere. (The hang is its file's write lock, held by another
+    /// thread.)
+    #[gpui_kit::test]
+    fn f42_a_write_that_hangs_holds_up_no_file_elsewhere(cx: &mut TestAppContext) {
+        use std::sync::mpsc::channel;
+
+        let (hung, other) = (dir().join("hung.sql"), dir().join("other.sql"));
+        std::fs::write(&hung, "v1").unwrap();
+        std::fs::write(&other, "v1").unwrap();
+        read_script(&hung).unwrap();
+        read_script(&other).unwrap();
+        // One write first, so that the file has its lock.
+        let first = cx.new(|_| Autosaver::new(hung.clone()));
+        first.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        cx.run_until_parked();
+        let (held, holds) = channel();
+        let (release, released) = channel::<()>();
+        let stuck = std::thread::spawn({
+            let hung = hung.clone();
+            move || {
+                // An `Err` leaves the file counted as there.
+                let _ = removing(&hung, || {
+                    held.send(()).unwrap();
+                    released.recv().map_err(|_| ())?;
+                    Err::<(), ()>(())
+                });
+            }
+        });
+        holds.recv().unwrap();
+        let saver = cx.new(|_| Autosaver::new(other.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(read(&other), "v2");
+        release.send(()).unwrap();
+        stuck.join().unwrap();
+    }
+
     #[gpui_kit::test]
     fn a_write_to_a_path_renamed_before_it_existed_moves_there(cx: &mut TestAppContext) {
         let dir = dir();

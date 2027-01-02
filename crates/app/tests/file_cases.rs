@@ -194,6 +194,17 @@ fn f18_a_text_never_held_is_taken_and_undo_has_the_typed_one(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn f56_two_switches_in_a_row_take_two_undos(cx: &mut TestAppContext) {
+    let case = Case::open(cx, b"SELECT 1;");
+    let typed = case.type_and_save(cx, "-- mine\n");
+    case.takes(cx, "SELECT 2;");
+    case.takes(cx, "SELECT 3;");
+    case.ui.press(cx, "secondary-z");
+    assert_eq!(case.sql(cx), "SELECT 2;");
+    case.undo_brings_back(cx, &typed);
+}
+
+#[gpui_kit::test]
 fn f19_stash_and_pop_switch_the_tab_without_asking(cx: &mut TestAppContext) {
     let case = Case::open(cx, b"SELECT 1;");
     let typed = case.type_and_save(cx, "-- mine\n");
@@ -298,6 +309,8 @@ fn f32_a_badly_read_file_made_utf8_is_taken_and_undo_asks(cx: &mut TestAppContex
     case.until(cx, "taken", |c, cx| c.sql(cx) == "select 'Müller';\n");
     assert_eq!(case.asks(cx), None);
     assert!(case.tab.read_with(cx, |t, cx| !t.not_utf8() && !t.unreadable(&t.sql(cx))));
+    // The text is a good one: the sign typed there is the user's own.
+    assert!(case.tab.read_with(cx, |t, _| !t.unreadable("select '\u{FFFD}'")));
     // Undo brings the unread letters back: they are not written unasked.
     case.ui.press(cx, "secondary-z");
     assert_eq!(case.sql(cx), unread);

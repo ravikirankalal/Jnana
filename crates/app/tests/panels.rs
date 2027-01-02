@@ -418,6 +418,25 @@ fn f49_an_agent_does_not_edit_a_deleted_file(cx: &mut TestAppContext) {
     }
 }
 
+/// F55: the text changes while an agent's edit shows its lines: nothing is
+/// edited, and the agent is told to read again.
+#[gpui_kit::test]
+fn f55_an_agents_edit_in_the_moment_of_a_change_edits_nothing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent(&ui, cx);
+    open_file(&ui, cx, "moved-agent.sql");
+    let tab = ui.front(cx);
+    let task = call(&ui, cx, "edit_file", json!({ "file": "moved-agent.sql", "reason": "Keep it", "start_line": 1, "text": "select 3;" }));
+    // The lines are shown for a moment (test time stands still here).
+    cx.run_until_parked();
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.insert_at_cursor("-- meanwhile\n", window, cx)));
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    let out = wait_for(&ui, cx, task);
+    assert_eq!(out["code"], "unsaved_changes", "{out}");
+    assert!(out.to_string().contains("nothing was edited") && out.to_string().contains("read_file"), "{out}");
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), text);
+}
+
 /// A script that isn't UTF-8: an agent reads it, and neither edits nor saves
 /// over its bytes.
 #[gpui_kit::test]
