@@ -390,11 +390,13 @@ pub(super) async fn approve(
     // in the user's terminal) the agent working there as a guest.
     let who = cx.update(|cx| tab.read(cx).agent_name().map(str::to_string).or_else(|| super::Hub::global(cx).read(cx).client_name(_client)));
     // In a transaction of the user's (#282) everything but a plain read is a
-    // write, transaction control and what no server parses included.
+    // write, transaction control and what no server parses included. Asked
+    // as the send will name it, session and all.
     let (check, yours, engine) = cx.update(|cx| {
+        let token = super::Hub::global(cx).read(cx).session_token(_client);
         let t = tab.read(cx);
         let guest = t.agent_name().is_none().then_some(who.as_deref()).flatten();
-        (t.check_writes(sql, cx), matches!(joins, Joins::Terminal) && t.asks_in_yours(sql, guest), t.engine())
+        (t.check_writes(sql, cx), matches!(joins, Joins::Terminal) && t.asks_in_yours(sql, token.as_deref(), guest), t.engine())
     });
     // A file's writes are asked always, like procedural code.
     let file_writes = args.get("_file_writes").and_then(Value::as_bool).unwrap_or(false);
@@ -403,18 +405,18 @@ pub(super) async fn approve(
     let hidden = if check.writes { None } else { unproven_write(tab, sql, engine, cx).await };
     let why = hidden.map(|why| format!("{why} {reason}"));
     let asked = why.as_deref().unwrap_or(reason);
-    // Procedural code may write whatever its statements say: asked always.
-    if !yours && !check.writes && why.is_none() && !file_writes && !holds_procedural_code(sql, engine) {
-        return Ok(Approval::NotNeeded);
-    }
-    // Its only "writes" are statements no server can parse: no card, the
-    // server's syntax error comes back.
-    if !yours && !file_writes && why.is_none() && !holds_procedural_code(sql, engine) {
+    // Whether it asks wherever it is run, the user's transaction or not:
+    // procedural code may write whatever its statements say, so always; where
+    // its only "writes" are statements no server can parse, never (the
+    // server's syntax error comes back).
+    let always_asked = file_writes || why.is_some() || holds_procedural_code(sql, engine);
+    let asks_anywhere = always_asked || {
         let statements = jnana_db::sql::split_statements(sql, engine);
         let writes: Vec<&String> = statements.iter().filter(|s| jnana_db::safety::is_write(s, engine)).collect();
-        if !writes.is_empty() && writes.iter().all(|s| unparsable(s, engine) || transaction_control(s, engine)) {
-            return Ok(Approval::NotNeeded);
-        }
+        check.writes && (writes.is_empty() || !writes.iter().all(|s| unparsable(s, engine) || transaction_control(s, engine)))
+    };
+    if !asks_anywhere && !yours {
+        return Ok(Approval::NotNeeded);
     }
     // What the server refuses inside the open transaction (or one the input
     // opens) is refused at once, with the reason, as the person's terminal
@@ -428,9 +430,10 @@ pub(super) async fn approve(
     // is a write, no type of its own).
     let always = cx.update(|cx| {
         let agent = who.clone()?;
-        // A file's writes (`_file_writes`) and code blocks are writes too.
-        let kind = jnana_db::AllowKind::of_script(sql, engine)
-            .or_else(|| (yours || file_writes || why.is_some() || holds_procedural_code(sql, engine)).then_some(jnana_db::AllowKind::Writes))?;
+        // A file's writes (`_file_writes`) and code blocks are writes too, and
+        // so is what asks only for the user's transaction (a COMMIT). What no
+        // kind covers (GRANT) asks there as it does anywhere.
+        let kind = jnana_db::AllowKind::of_script(sql, engine).or_else(|| (always_asked || !asks_anywhere).then_some(jnana_db::AllowKind::Writes))?;
         // Board AC: the agent's grant, the same on every connection.
         let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, kind)?.to_string();
         Some((agent, kind, since))
@@ -475,6 +478,9 @@ pub(super) async fn approve(
             // terminal's).
             let guest = if tab.agent_name().is_none() { who.as_deref() } else { None };
             tab.ask_approval(sql, asked, None, ApprovalKind::Real { commits: false }, None, guest, window, cx)?;
+            if !asks_anywhere {
+                tab.card_offers(jnana_db::AllowKind::Writes);
+            }
             tab.label_approval_line(super::names::sent(args).into_iter().next(), asked, cx);
             Ok::<(), String>(())
         })

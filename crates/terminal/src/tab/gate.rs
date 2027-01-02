@@ -173,20 +173,13 @@ impl TerminalTab {
     /// you have run nothing in it. The user's decision (13 Dec): it is the
     /// agent's to end: no Commit bar for it, its COMMIT or ROLLBACK runs.
     pub fn agent_own_txn(&self) -> Option<String> {
-        let from = self.txn_block?;
-        // A change of yours that no block's statements show: rows brought in
-        // with \copy.
-        if self.session().is_some_and(|s| s.persons_change_open()) {
-            return None;
-        }
-        let blocks = self.blocks.iter().filter(|b| b.id >= from);
-        if self.session().is_none() {
-            return agent_began(blocks, self.engine);
-        }
-        if you_ran(blocks.clone()) {
-            return None;
-        }
-        self.opening_agent(blocks)
+        let from = self.txn_block;
+        let blocks = self.blocks.iter().filter(move |b| from.is_some_and(|from| b.id >= from));
+        // Whose it is is the session's to say; the blocks only say the
+        // program's name, and are all a simulated terminal has.
+        let Some(session) = self.session() else { return from.and_then(|_| agent_began(blocks, self.engine)) };
+        let party = session.own_txn_agent()?;
+        Some(blocks.filter(|b| b.run_by == block::RunBy::Agent).find_map(|b| b.agent.as_ref().map(|a| a.name.clone())).unwrap_or_else(|| party.name.to_string()))
     }
 
     /// Run anyway, given `by` (the bar's button is the only way: clicked,

@@ -15,7 +15,7 @@ use super::errors::{AgentError, bad_args};
 
 /// Arguments the dispatcher itself reads on any tool (code mode gives every
 /// step its `reason`), and ones removed whose own answer says so. Keys
-/// starting with "_" are Jnana's.
+/// starting with "_" are Jnana's ([`refuse_own_keys`]).
 const ANY_TOOL: [&str; 8] = ["reason", "async", "wait_ms", "wait_s", "preview_ms", "approval_wait_ms", "autocommit", "dry_run"];
 
 fn schemas() -> &'static HashMap<String, Vec<String>> {
@@ -45,6 +45,18 @@ pub(super) fn document_waits(mut tools: Vec<Value>) -> Vec<Value> {
         }
     }
     tools
+}
+
+/// Keys starting with "_" are what Jnana itself says of a call (the run and
+/// step it is part of, the request it answers): one the agent sends is
+/// refused, a batch's steps' too. Asked once, where an agent's call comes in.
+pub(super) fn refuse_own_keys(args: &Value) -> Result<(), AgentError> {
+    let own = |v: &Value| v.as_object().and_then(|o| o.keys().find(|k| k.starts_with('_')).cloned());
+    let steps = args.get("steps").and_then(Value::as_array).into_iter().flatten().filter_map(|s| s.get("args"));
+    match own(args).or_else(|| steps.filter_map(own).next()) {
+        Some(key) => Err(bad_args(&key, format!("\"{key}\" is not an argument of any tool: names starting with _ are Jnana's own. Nothing was run."))),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn refuse_unknown(tool: &str, args: &Value) -> Result<(), AgentError> {

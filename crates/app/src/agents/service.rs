@@ -137,7 +137,7 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                             log::info!("agents: client {client} {tool}");
                             // 14m: a call running keeps the activity.
                             cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.call_started()));
-                            let result = tools::run(client, &tool, &args, &target, cx).await;
+                            let result = tools::run_from_agent(client, &tool, &args, &target, cx).await;
                             cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.call_ended(client)));
                             result
                         } else {

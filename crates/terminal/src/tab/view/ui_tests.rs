@@ -551,6 +551,7 @@ fn t70_t72_an_end_unasked_is_said_with_what_to_run_again(cx: &mut TestAppContext
             statement: "update orders set status = 'y'".into(),
             how,
             yours: vec!["delete from refunds where id = 3".into(), "update t set a = 1;".into()],
+            more: false,
         };
         tab.update(cx, |t, cx| t.tell_agent_ended(ended, cx));
         tab.read_with(cx, |t, _| {

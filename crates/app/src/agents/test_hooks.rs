@@ -239,7 +239,7 @@ fn call_for_test(
     }
     let tool = tool.to_string();
     cx.spawn(async move |cx| {
-        let mut result = tools::run(TEST_CLIENT, &tool, &args, &target, cx).await;
+        let mut result = tools::run_from_agent(TEST_CLIENT, &tool, &args, &target, cx).await;
         if told {
             cx.update(|cx| {
                 if Hub::try_global(cx).is_some_and(|h| h.update(cx, |h, _| h.first_answer(TEST_CLIENT))) {

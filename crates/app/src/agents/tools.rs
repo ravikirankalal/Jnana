@@ -59,7 +59,7 @@ use terminals::{Pick, adoptable, pick_terminal};
 use terminals::{Left, may_adopt, terminal_key};
 mod transaction;
 pub(crate) use transaction::since_clock;
-pub(super) use transaction::{ABORTED, TAKEN, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
+pub(super) use transaction::{ABORTED, TAKEN, other_agents_txn, ended_in_run, last_ending, say_elsewhere, say_nothing_ended, since_word, transaction_in, transaction_of, transaction_of_file, uncommitted_elsewhere};
 #[cfg(test)]
 use transaction::{aborted_transaction, agents_own_transaction, ended_transaction, open_transaction, users_transaction};
 use block_json::INCOMPLETE_NEXT;
@@ -124,6 +124,13 @@ const MAX_LINES: usize = 200;
 
 /// A tool's answer, or its refusal in the one shape (phase 14d).
 pub(super) type Res = Result<Value, AgentError>;
+
+/// A call as an agent sent it: its own "_" keys are refused before Jnana
+/// adds any of its own.
+pub(super) async fn run_from_agent(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    super::unknown_args::refuse_own_keys(args)?;
+    run(client, tool, args, t, cx).await
+}
 
 /// Every tool call. Phase 15c (decision 10): a connection id that was
 /// merged away is read as the connection it was merged into, and the
@@ -1148,7 +1155,6 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // Always allow was chosen.
     let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
     let mut mark = jnana_terminal::RunMark {
-        approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
         names: names.clone(),
         ..Default::default()
     };
@@ -1159,33 +1165,31 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     if let Some(why) = cx.update(|cx| ticket.stopped(t, cx)) {
         return Ok(super::halt::kept_back(why, &sql));
     }
-    if !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
-        // The user, 16 Dec (item 3): Jnana's safety questions (no WHERE,
-        // TRUNCATE, a commit by itself, EXPLAIN ANALYZE that runs) never
-        // ask on an agent's statement: the write card or Always allow
-        // writes decides, and the terminal runs past the gate's question
-        // with a muted line saying so.
-        // Always allow and Read and write are permission to write, never to
-        // commit: the write leaves the agent's own transaction open for its
-        // COMMIT or ROLLBACK.
-        match super::approval::approve(client, args, &tab, &sql, &reason, super::approval::Joins::Terminal, t, cx).await? {
-            super::approval::Approval::NotNeeded => {}
-            // The user's Always allow: the block says so, and so does the
-            // answer (`by: "always_allow"`), never silent.
-            super::approval::Approval::AlwaysAllowed { how, kind, since } => {
-                mark.always_allowed = Some(how);
-                always_allowed = Some((kind, since));
-            }
-            super::approval::Approval::Approved { how, kind, always_since } => {
-                approved = true;
-                on_card = Some((kind, always_since));
-                mark.approved = Some(how);
-            }
-            super::approval::Approval::Stopped(reply) => return Ok(run_stages::record_unrun_write(args, &tab, &sql, &reason, &names, reply, cx)),
+    // The user, 16 Dec (item 3): Jnana's safety questions (no WHERE,
+    // TRUNCATE, a commit by itself, EXPLAIN ANALYZE that runs) never ask on
+    // an agent's statement: the write card or Always allow writes decides,
+    // and the terminal runs past the gate's question with a muted line
+    // saying so.
+    // Always allow and Read and write are permission to write, never to
+    // commit: the write leaves the agent's own transaction open for its
+    // COMMIT or ROLLBACK.
+    match super::approval::approve(client, args, &tab, &sql, &reason, super::approval::Joins::Terminal, t, cx).await? {
+        super::approval::Approval::NotNeeded => {}
+        // The user's Always allow: the block says so, and so does the answer
+        // (`by: "always_allow"`), never silent.
+        super::approval::Approval::AlwaysAllowed { how, kind, since } => {
+            mark.always_allowed = Some(how);
+            always_allowed = Some((kind, since));
         }
+        super::approval::Approval::Approved { how, kind, always_since } => {
+            approved = true;
+            on_card = Some((kind, always_since));
+            mark.approved = Some(how);
+        }
+        super::approval::Approval::Stopped(reply) => return Ok(run_stages::record_unrun_write(args, &tab, &sql, &reason, &names, reply, cx)),
     }
     // Without it only plain reads run in a transaction of the user's.
-    mark.may_write = approved || always_allowed.is_some() || args.get("_approved").and_then(Value::as_bool).unwrap_or(false);
+    mark.may_write = approved || always_allowed.is_some();
     let last = if approved || always_allowed.is_some() { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
     let preview = Duration::from_millis(args.get("preview_ms").and_then(Value::as_u64).unwrap_or(PREVIEW_MS).min(MAX_PREVIEW_MS));
     // Recalled from the shared history (↑ / ⌃R): the line says whose it was.
@@ -2188,15 +2192,30 @@ mod tests {
             assert_eq!(t["waits_for_user"], json!(true));
             assert_eq!(t["next"], json!("wait_transaction"));
             let message = t["message"].as_str().unwrap();
-            assert!(message.starts_with("The user has a transaction of their own open in this terminal (1 write, not committed yet)"), "{message}");
-            assert!(message.contains("don't send COMMIT or ROLLBACK") && message.contains("waits for their Commit or Roll back"), "{message}");
+            assert!(message.starts_with("The user has a transaction of their own open in this file tab (1 write, not committed yet)"), "{message}");
+            assert!(message.contains("nothing of yours is sent into it") && message.contains("wait_transaction with this file"), "{message}");
         }
         // Aborted: still the user's to roll back, not the agent's.
         let aborted = users_transaction(aborted_transaction(open_transaction(1, false, 1, true)));
         assert_eq!(aborted["next"], json!("wait_transaction"));
         assert_eq!(aborted["aborted"], json!(true));
         let message = aborted["message"].as_str().unwrap();
-        assert!(message.contains("don't send ROLLBACK yourself"), "{message}");
+        assert!(message.contains("theirs to roll back"), "{message}");
+    }
+
+    /// In a terminal the agent works in the transaction: nothing to wait on,
+    /// and another agent's is told by that agent's name, not as the user's.
+    #[test]
+    fn a_terminals_transaction_says_whose_it_is() {
+        use super::transaction::{Whose, shared_transaction};
+        for (whose, by, said) in [
+            (Whose::User, "user", "The user has a transaction of their own open"),
+            (Whose::Agent("Qa19Bot".into()), "another_agent", "Qa19Bot has a transaction open"),
+        ] {
+            let t = shared_transaction(open_transaction(1, false, 1, true), whose);
+            assert_eq!((t["opened_by"].as_str(), t.get("next")), (Some(by), None), "{t}");
+            assert!(t["message"].as_str().is_some_and(|m| m.starts_with(said)), "{t}");
+        }
     }
 
     /// The user's decision (13 Dec, C8): a transaction the agent began

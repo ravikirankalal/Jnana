@@ -352,7 +352,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                             } else if own {
                                 super::tools::transaction_in(t, cx).unwrap_or(txn)
                             } else {
-                                users_transaction(txn)
+                                users_transaction(txn, super::tools::other_agents_txn(t, cx))
                             }
                         },
                     );
@@ -442,9 +442,10 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
     }))
 }
 
-/// An open transaction of the user's in a terminal that isn't the agent's:
-/// nothing to wait on (no `next`, no waits_for_user advice).
-fn users_transaction(txn: Value) -> Value {
+/// An open transaction in a terminal that isn't the agent's, the user's or
+/// (`agent`) another agent's: nothing to wait on (no `next`, no
+/// waits_for_user advice).
+fn users_transaction(txn: Value, agent: Option<String>) -> Value {
     if txn.get("open") != Some(&json!(true)) {
         return txn;
     }
@@ -452,8 +453,8 @@ fn users_transaction(txn: Value) -> Value {
         "open": true,
         "writes": txn.get("writes").cloned().unwrap_or(Value::Null),
         "rows_changed": txn.get("rows_changed").cloned().unwrap_or(Value::Null),
-        "owner": "user",
-        "message": "The user has a transaction open in this terminal of theirs. What you run there joins it: plain reads run, everything else asks the user unless they always allow your writes. BEGIN isn't sent. Don't wait on it.",
+        "owner": if agent.is_some() { "another_agent" } else { "user" },
+        "message": format!("{} has a transaction open in this terminal. What you run there joins it: plain reads run, everything else asks the user unless they always allow your writes. BEGIN isn't sent. Don't wait on it.", agent.as_deref().unwrap_or("The user")),
     })
 }
 
@@ -490,24 +491,14 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     close_refusal(&title, running, writes, force, production)?;
     // Closing ends the session: not over the user's own statement or change,
     // nor a transaction that is theirs to end, whatever `force` says.
-    let (running_theirs, change_theirs, txn_theirs, no_writes) = cx.update(|cx| {
+    let (running_theirs, txn_theirs) = cx.update(|cx| {
         let tb = tab.read(cx);
-        // No write in it: what is the user's there are locks or a setting.
-        let no_writes = tb
-            .session_key()
-            .and_then(|key| jnana_connections::ConnectionRegistry::global(cx).read(cx).txn(key))
-            .is_some_and(|txn| txn.writes.is_empty() && !txn.uncounted());
-        (tb.persons_run_under_way(), tb.persons_change_open(), super::tools::users_txn_open(&tab, cx), no_writes)
+        (tb.persons_run_under_way(), tb.persons_change_open() || super::tools::users_txn_open(&tab, cx))
     });
-    if running_theirs || change_theirs || txn_theirs {
-        let held = match no_writes {
-            true => "its open transaction holds locks or a setting of the user's",
-            false => "its open transaction holds the user's own changes",
-        };
-        let what = match (running_theirs, change_theirs) {
-            (true, _) => "a statement the user ran is still running there",
-            (false, true) => held,
-            (false, false) => "the transaction open there is the user's to commit or roll back",
+    if running_theirs || txn_theirs {
+        let what = match running_theirs {
+            true => "a statement the user ran is still running there",
+            false => "the transaction open there is the user's",
         };
         return Err(super::errors::err(super::errors::Code::TransactionOpen, format!("{title} wasn't closed: {what}"))
             .hint("only the user can close this terminal now; ask them"));
@@ -1082,11 +1073,11 @@ mod tests {
     #[test]
     fn a_transaction_you_cant_run_in_is_the_users() {
         let txn = json!({ "open": true, "writes": 1, "rows_changed": 1, "waits_for_user": true, "next": "wait_transaction", "message": "…" });
-        let out = super::users_transaction(txn);
+        let out = super::users_transaction(txn, None);
         assert_eq!(out["owner"], "user");
         assert!(out.get("next").is_none() && out.get("waits_for_user").is_none());
         assert_eq!(out["writes"], 1);
-        assert_eq!(super::users_transaction(json!({ "open": false })), json!({ "open": false }));
+        assert_eq!(super::users_transaction(json!({ "open": false }), None), json!({ "open": false }));
     }
 
     #[test]

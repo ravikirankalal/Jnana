@@ -614,7 +614,9 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
         let txns = jnana_query::txn::Transactions::ensure(cx);
         let sent = txns.update(cx, |t, cx| {
             let free = !t.is_busy(key);
-            t.rollback(key, txn, cx);
+            // Refused by the session where something of the user's is in it
+            // by then (looked at again under its run lock).
+            t.rollback_for(key, txn, jnana_db::Who::Agent(None), cx);
             free && t.is_busy(key)
         });
         // Written down as the agent's only when it went: a session busy
@@ -644,7 +646,12 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
         let lost = if known { ", so nothing was lost" } else { "" };
         out["message"] = json!(format!("Rolled back at your request, without a card: {why}{lost}."));
     } else if !done && sent {
-        out["message"] = json!("Jnana sent the ROLLBACK, but hasn't seen the transaction end within 5 s. Call wait_transaction again to learn how it ended.");
+        let theirs = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).user_session(key).is_some_and(|s| s.persons_change_open()));
+        out["message"] = json!(if theirs {
+            "Not rolled back: something of the user's is in the transaction now. Nothing of theirs was touched."
+        } else {
+            "Jnana sent the ROLLBACK, but hasn't seen the transaction end within 5 s. Call wait_transaction again to learn how it ended."
+        });
     }
     let step = match (ours, out["status"].as_str()) {
         (true, _) if known => "rolled back (held nothing to save)",

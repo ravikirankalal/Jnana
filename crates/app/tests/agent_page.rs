@@ -1351,6 +1351,31 @@ fn only_the_agents_own_transaction_is_its_hold(cx: &mut TestAppContext) {
     assert!(!agents.is_empty(), "the agent's own transaction is its hold");
 }
 
+/// H1 (#282): in its own transaction in its own terminal an agent's
+/// SAVEPOINT and COMMIT ask nothing, without Always allow: the card's
+/// question names it as the send does. Through the `run` tool, live.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agents_own_transaction_asks_no_card_to_end(cx: &mut TestAppContext) {
+    let Some((ui, terminal)) = live_agent_terminal(cx, "Shop live own") else { return };
+    cx.update(|cx| jnana::agents::register_name_for_test("RaviBot", cx));
+    for sql in ["begin;", "savepoint a;", "commit;"] {
+        let args = serde_json::json!({ "sql": sql, "terminal": terminal.entity_id().as_u64(), "reason": "Tidy up", "approval_wait_ms": 500, "preview_ms": 0 });
+        let (window, workspace) = (ui.window, ui.workspace.clone());
+        let task = cx.update(|cx| jnana::agents::call_tool_for_test(window, workspace, "run", args, cx));
+        let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let told = answer.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| *told.borrow_mut() = Some(task.await))
+                .detach()
+        });
+        assert!(pump_until(cx, 20, |_| answer.borrow().is_some()), "{sql} is answered");
+        let out = answer.borrow_mut().take().expect("answered");
+        assert!(out.as_ref().is_ok_and(|v| v["status"] != "no_answer" && v.get("approved").is_none()), "{sql} ran with no card: {out:?}");
+    }
+    assert!(terminal.read_with(cx, |t, cx| t.txn(cx).is_none()), "committed");
+}
+
 /// A file the agent made, with the user's change open in it: the
 /// transaction is the user's, not the agent's hold. Live, as above.
 #[cfg(unix)]

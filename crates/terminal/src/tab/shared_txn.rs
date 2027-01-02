@@ -94,12 +94,14 @@ fn ended_words(parts: &SharedParts, by: Option<&str>, committed: bool) -> Option
 
 impl TerminalTab {
     /// Whether the agent's `sql` asks here because the user's transaction is
-    /// open: anything but a plain read. `guest`: an agent working in the
-    /// user's own terminal.
-    pub fn asks_in_yours(&self, sql: &str, guest: Option<&str>) -> bool {
+    /// open: anything but a plain read. `session`: its session token, by
+    /// which the send names it; `guest`: an agent working in the user's own
+    /// terminal.
+    pub fn asks_in_yours(&self, sql: &str, session: Option<&str>, guest: Option<&str>) -> bool {
         let Some(user) = self.session() else { return false };
         let Some(program) = guest.map(str::to_string).or_else(|| self.agent_name().map(str::to_string)) else { return false };
-        let who = Who::Agent(Some(AgentNote { agent_name: Some(self.shown_agent_name(&program).into()), name: program.into(), ..Default::default() }));
+        let note = AgentNote { agent_name: Some(self.shown_agent_name(&program).into()), name: program.into(), session: session.map(Into::into), ..Default::default() };
+        let who = Who::Agent(Some(note));
         jnana_db::sql::split_statements_in(sql, self.engine, user.server_settings()).iter().any(|s| matches!(user.judge(s, &who), Verdict::Write))
     }
 
@@ -213,8 +215,13 @@ impl TerminalTab {
             self.shared_seen = None;
             self.add_answer(AnswerLine { text: head, declined: true });
         }
-        if !ended.yours.is_empty() {
-            let to_run: Vec<String> = ended.yours.iter().map(|sql| format!("{};", sql.trim().trim_end_matches(';'))).collect();
+        // Something uncounted of the user's went too: never silent, and the
+        // list is never said to be all.
+        if !ended.yours.is_empty() || ended.more {
+            let mut to_run: Vec<String> = ended.yours.iter().map(|sql| format!("{};", sql.trim().trim_end_matches(';'))).collect();
+            if ended.more {
+                to_run.push("There may have been more.".into());
+            }
             self.add_answer(AnswerLine { text: format!("To run again:\n{}", to_run.join("\n")), declined: false });
         }
         if let Some(line) = head {

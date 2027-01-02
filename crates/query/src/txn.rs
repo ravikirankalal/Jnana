@@ -896,12 +896,19 @@ impl Transactions {
 
     /// Commits `txn`, the transaction on screen.
     pub fn commit(&mut self, connection: SessionKey, txn: TxnId, cx: &mut Context<Self>) {
-        self.finish(connection, txn, true, cx);
+        self.finish(connection, txn, true, None, cx);
     }
 
     /// Rolls back `txn`, the transaction on screen.
     pub fn rollback(&mut self, connection: SessionKey, txn: TxnId, cx: &mut Context<Self>) {
-        self.finish(connection, txn, false, cx);
+        self.finish(connection, txn, false, None, cx);
+    }
+
+    /// [`Self::rollback`] asked for an agent, without the user's word: the
+    /// session refuses it under its run lock where something of the user's
+    /// is in the transaction by then, and nothing is said of that to them.
+    pub fn rollback_for(&mut self, connection: SessionKey, txn: TxnId, who: jnana_db::Who, cx: &mut Context<Self>) {
+        self.finish(connection, txn, false, Some(who), cx);
     }
 
     /// Starts `txn`'s automatic-rollback countdown again; nothing is sent.
@@ -918,7 +925,7 @@ impl Transactions {
 
     /// Asks the session to commit or roll back `txn`. The projection changes
     /// only when the session publishes the end.
-    fn finish(&mut self, connection: SessionKey, txn: TxnId, commit: bool, cx: &mut Context<Self>) {
+    fn finish(&mut self, connection: SessionKey, txn: TxnId, commit: bool, agent: Option<jnana_db::Who>, cx: &mut Context<Self>) {
         if self.busy.contains_key(&connection) {
             return;
         }
@@ -953,8 +960,13 @@ impl Transactions {
         let breaks = conn.cancels_by_break();
         let informs = conn.stop_only_informs();
         let session = conn.clone();
+        let asked_for_agent = agent.is_some();
         let work = jnana_ui::on_tokio(cx, async move {
-            if commit { conn.commit(txn).await } else { conn.rollback(txn).await }
+            match agent {
+                _ if commit => conn.commit(txn).await,
+                Some(who) => conn.rollback_for(txn, &who).await,
+                None => conn.rollback(txn).await,
+            }
         });
         let task = cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -980,7 +992,11 @@ impl Transactions {
                     }
                     Err(TxnError::Failed(message)) => {
                         this.book.end_failed(connection, txn);
-                        cx.emit(TxEvent::Failed { connection, message });
+                        // The agent hears the refusal; the user asked
+                        // nothing and is told of no failure.
+                        if !(asked_for_agent && message == jnana_db::NEEDS_WORD) {
+                            cx.emit(TxEvent::Failed { connection, message });
+                        }
                     }
                     // Taken by the server: the session's event tells the
                     // unknown outcome, and this says what was sent.

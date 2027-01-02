@@ -127,6 +127,8 @@ pub(crate) struct Approval {
     /// The agent's reason: the card's one line (WC, crisp), not repeated
     /// beside the statement's title above it.
     pub reason: String,
+    /// See [`TerminalTab::card_offers`].
+    pub offers: Option<jnana_db::AllowKind>,
 }
 
 impl Approval {
@@ -308,6 +310,7 @@ impl TerminalTab {
             typed: typed.clone(),
             code_run: self.collab.code_run.clone(),
             reason: reason.trim().to_string(),
+            offers: None,
         });
         self.collab.approval_answer = None;
         // The card takes no key until the user puts the keyboard on it (a
@@ -341,13 +344,13 @@ impl TerminalTab {
             let verb = jnana_db::sql::first_keyword(&statement);
             if let Some((writes, uncounted)) = open
                 && saves.is_none()
-                && (verb == "COMMIT" || verb == "ROLLBACK" || verb == "END" && self.engine == jnana_db::Engine::Postgres)
+                && (verb == "COMMIT" || verb == "ROLLBACK" || (verb == "END" || verb == "ABORT") && self.engine == jnana_db::Engine::Postgres)
             {
                 // Back to a savepoint undoes only what came after it.
                 let to = jnana_db::sql::leading_keywords(&statement, 3).iter().any(|w| w == "TO");
                 let does = match verb.as_str() {
                     "ROLLBACK" if to => "goes back to a savepoint in",
-                    "ROLLBACK" => "undoes",
+                    "ROLLBACK" | "ABORT" => "undoes",
                     _ => "saves",
                 };
                 let mut words = format!("{verb} {does} the open transaction ({}).", jnana_db::gate::writes_words(writes, uncounted));
@@ -722,13 +725,20 @@ impl TerminalTab {
         self.save(cx);
     }
 
+    /// The waiting card's statement asks only because of the transaction it
+    /// joins (a COMMIT, a ROLLBACK), which no kind of its words says: Always
+    /// allow offers `kind`.
+    pub fn card_offers(&mut self, kind: jnana_db::AllowKind) {
+        if let Some(approval) = self.collab.approval.as_mut() {
+            approval.offers = Some(kind);
+        }
+    }
+
     /// What the card offers as Always allow for approval `a`: the kind its
     /// statement is (one kind only), on every connection (Production
-    /// too). A statement that asks only because of what is in the user's
-    /// transaction (a COMMIT, a ROLLBACK) is a write.
+    /// too), else what the app said of it ([`Self::card_offers`]).
     pub(super) fn always_offer_for(&self, a: &Approval) -> super::allow::AlwaysOffer {
-        let kind = jnana_db::AllowKind::of_script(&a.sql, self.engine())
-            .or_else(|| self.asks_in_yours(&a.sql, self.collab.card_guest.as_deref()).then_some(jnana_db::AllowKind::Writes));
+        let kind = jnana_db::AllowKind::of_script(&a.sql, self.engine()).or(a.offers);
         super::allow::always_offer(self.agent.as_ref().map(|g| g.ask_writes), kind)
     }
 
@@ -811,7 +821,7 @@ impl TerminalTab {
         rows.push(words_line.text_color(theme.muted_foreground).child(words).test_support().into_any_element());
         // A write that joins the user's open transaction: on MySQL and
         // MariaDB a clash over locks rolls all of it back (#282).
-        let ends = matches!(jnana_db::sql::first_keyword(&a.sql).as_str(), "COMMIT" | "ROLLBACK");
+        let ends = matches!(jnana_db::sql::first_keyword(&a.sql).as_str(), "COMMIT" | "ROLLBACK" | "ABORT" | "END");
         if self.engine == jnana_db::Engine::MySql && !ends && self.persons_change_open() {
             let clash = "It joins your open transaction: a clash over locks can cost your unsaved changes too.";
             let line = div().id("approval-deadlock").role(gpui_kit::Role::Label).aria_label(clash);

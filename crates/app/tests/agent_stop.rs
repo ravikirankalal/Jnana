@@ -275,7 +275,7 @@ fn an_agent_cannot_force_close_over_the_persons_open_change(cx: &mut TestAppCont
     });
     let answer = person_runs_then_agent_force_closes(&ui, cx, &tab, &sent, WRITE);
     let said = answer.to_string();
-    assert!(said.contains("holds the user's own changes"), "{said}");
+    assert!(said.contains("the transaction open there is the user's"), "{said}");
     assert!(tab.read_with(cx, |t, _| t.persons_change_open()), "the change is still there");
 }
 

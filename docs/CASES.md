@@ -172,6 +172,8 @@ On PostgreSQL one failing statement breaks the whole transaction. So Jnana sets 
 | T101 | An agent's COMMIT went at once by "Always allow" with yours in it | you are told without asking: a line in the terminal and in Activity, "RaviBot committed 3 changes, 2 of them yours" | A | **none** |
 | T102 | You close, disconnect or quit, or the idle time runs out, with changes of both | asked and told as today, with both counts; an agent's statement starts the idle time again, as yours does | A | **none** |
 | T103 | An agent limited to reading, in a transaction that can write | refused as today: on that session the server can't be held to reading | S | **none** |
+| T107 | The agent sends SAVEPOINT or COMMIT in its own transaction, without Always allow | runs with no card: the card's question names the agent as the send does | A, live | **real**: `an_agents_own_transaction_asks_no_card_to_end`, not run yet |
+| T108 | The agent passes an argument starting with `_` (a call, a batch step, a script's step) | refused, nothing sent: those are Jnana's own (`_approved` once skipped every write card) | A | **imitated**: `an_agent_cannot_pass_jnanas_own_arguments`, not run yet |
 
 ---
 

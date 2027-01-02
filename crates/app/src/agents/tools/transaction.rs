@@ -141,29 +141,60 @@ pub(in crate::agents) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &Ap
         let limit = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).and_then(|p| p.auto_rollback);
         agents_own_transaction(txn, limit)
     } else {
-        shared_transaction(txn, t.took_agents_txn())
+        let whose = match (t.took_agents_txn(), other_agents_txn(t, cx)) {
+            (true, _) => Whose::Taken,
+            (false, Some(agent)) => Whose::Agent(agent),
+            (false, None) => Whose::User,
+        };
+        shared_transaction(txn, whose)
     })
 }
 
-/// A terminal's transaction with the user in it (#282), as the agent hears
-/// it: the agent works in it; only plain reads run without permission.
-/// `taken`: it began as the agent's.
-fn shared_transaction(mut open: Value, taken: bool) -> Value {
+/// The agent that opened the transaction open in `t`, where nothing of the
+/// user's is in it: by the session's own record.
+pub(in crate::agents) fn other_agents_txn(t: &jnana_terminal::TerminalTab, cx: &App) -> Option<String> {
+    let txn = ConnectionRegistry::global(cx).read(cx).txn(t.session_key()?)?;
+    if jnana_db::persons_stake(&txn.writes) {
+        return None;
+    }
+    match &txn.held().opened_by {
+        Some(jnana_db::Party::Agent(agent)) => Some(agent.name.to_string()),
+        _ => None,
+    }
+}
+
+/// Whose a terminal's transaction is, where it isn't the agent's own.
+pub(in crate::agents) enum Whose {
+    User,
+    /// It began as the agent's, and the user ran a statement in it.
+    Taken,
+    /// Another agent's, by its name.
+    Agent(String),
+}
+
+/// A terminal's transaction that isn't the agent's own (#282), as the agent
+/// hears it: the agent works in it; only plain reads run without permission.
+/// Nothing to wait on (no `next`).
+pub(in crate::agents) fn shared_transaction(mut open: Value, whose: Whose) -> Value {
     if open["open"].as_bool() != Some(true) {
         return open;
     }
-    open["opened_by"] = json!("user");
+    open["opened_by"] = json!(if matches!(whose, Whose::Agent(_)) { "another_agent" } else { "user" });
     open["waits_for_user"] = json!(false);
-    let whose = match taken {
-        true => "The user ran a statement in your transaction: it holds their changes now".to_string(),
-        false => format!("The user has a transaction of their own open in this terminal ({}, not committed yet)", held_words(&open)),
+    if let Some(o) = open.as_object_mut() {
+        o.remove("next");
+    }
+    let (opening, theirs) = match whose {
+        Whose::Taken => ("The user ran a statement in your transaction: it holds their changes now".to_string(), "the user's changes".to_string()),
+        Whose::User => (format!("The user has a transaction of their own open in this terminal ({}, not committed yet)", held_words(&open)), "the user's changes".to_string()),
+        Whose::Agent(agent) => (format!("{agent} has a transaction open in this terminal ({}, not committed yet)", held_words(&open)), format!("{agent}'s changes")),
     };
     let works = if open["aborted"].as_bool() == Some(true) {
-        "It is aborted by an error: only ROLLBACK works, and it undoes the user's changes too."
+        format!("It is aborted by an error: only ROLLBACK works, and it undoes {theirs} too.")
     } else {
-        "What you run here joins it; COMMIT and ROLLBACK end the user's changes too. BEGIN isn't sent: it is already open."
+        format!("What you run here joins it; COMMIT and ROLLBACK end {theirs} too. BEGIN isn't sent: it is already open.")
     };
-    open["message"] = json!(format!("{whose}. {works} Only plain reads run without asking, unless the user always allows your writes."));
+    open["message"] = json!(format!("{opening}. {works} Only plain reads run without asking, unless the user always allows your writes."));
     open
 }
 
@@ -227,8 +258,8 @@ pub(in crate::agents) fn agents_own_transaction(mut open: Value, limit: Option<s
     open
 }
 
-/// A transaction the user opened and wrote in, as the agent hears it: the
-/// user's to end; the agent's writes there wait for it (phase 19 option 3).
+/// A file tab's transaction of the user's, as the agent hears it: theirs to
+/// end; nothing of the agent's is sent into it.
 pub(in crate::agents) fn users_transaction(mut open: Value) -> Value {
     if open["open"].as_bool() != Some(true) {
         return open;
@@ -238,12 +269,12 @@ pub(in crate::agents) fn users_transaction(mut open: Value) -> Value {
     open["next"] = json!("wait_transaction");
     if open["aborted"].as_bool() == Some(true) {
         // Aborted, but still the user's: they roll it back, not the agent.
-        open["message"] = json!("The user's own transaction in this terminal is aborted by an error: only ROLLBACK works. It is theirs to roll back: don't send ROLLBACK yourself. A write you run here waits until it ends; anything else isn't sent here meanwhile, so read in a terminal of your own. Call wait_transaction to learn how it ended.");
+        open["message"] = json!("The user's own transaction in this file tab is aborted by an error. It is theirs to roll back: nothing of yours is sent into it. Call wait_transaction with this file to learn how it ended.");
         return open;
     }
     let writes = held_words(&open);
     open["message"] = json!(format!(
-        "The user has a transaction of their own open in this terminal ({writes}, not committed yet). It is theirs to commit or roll back: don't send COMMIT or ROLLBACK. A write you run here waits for their Commit or Roll back before they can allow it; anything else isn't sent here meanwhile, so read in a terminal of your own. Call wait_transaction to learn how it ended."
+        "The user has a transaction of their own open in this file tab ({writes}, not committed yet). It is theirs to commit or roll back: nothing of yours is sent into it. Call wait_transaction with this file to learn how it ended."
     ));
     open
 }

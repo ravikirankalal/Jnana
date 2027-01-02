@@ -133,6 +133,7 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     if !args.is_object() {
         args = json!({});
     }
+    super::super::unknown_args::refuse_own_keys(&args).map_err(host_error)?;
     let step_reason = super::super::tools::str_arg(&args, "reason").map(str::to_string);
     // The run's reason carries every step; a step's own reason follows it.
     let (run_reason, sha) = cx.update(|cx| {
