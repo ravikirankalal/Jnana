@@ -49,9 +49,11 @@ pub fn note_contents(path: &Path, bytes: &[u8]) {
 /// Records that Jnana writes `bytes` to `path`, so no watcher reports them as
 /// an outside change.
 pub(crate) fn note_write(path: &Path, bytes: &[u8]) {
-    note_contents(path, bytes);
-    if let Ok(mut written) = WRITTEN.lock() {
-        written.insert(known_key(path), fsio::fingerprint(bytes));
+    let (key, print) = (known_key(path), fsio::fingerprint(bytes));
+    for prints in [&KNOWN, &WRITTEN] {
+        if let Ok(mut prints) = prints.lock() {
+            prints.insert(key.clone(), print);
+        }
     }
 }
 

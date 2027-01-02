@@ -240,7 +240,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F13 | The file is gone; ⌘S | written again at its place, Saved | F | **real**: as F04 |
 | F14 | The file is gone; quit | a draft is kept, the file is not brought back | F | **real**: as F04 |
 | F15 | The write fails: no rights, disk full, folder gone | "Couldn't save" with the reason; text kept, never Saved, also after a second failure; closing asks | F | **real**: `two_failed_writes_never_read_as_saved`, `closing_a_tab_whose_save_fails_asks_and_loses_nothing` |
-| F16 | Jnana crashes while you type without a pause | the text comes back, but for the last moments | F | **FAILS**: autosave waits for a pause, so unbroken typing is on no disk. Test written and ignored: `f16_unbroken_typing_reaches_the_file` |
+| F16 | Jnana crashes while you type without a pause | the text comes back, but for the last moments | F | **real**, not yet run: written at the latest 3 s after the first key not yet written: `f16_unbroken_typing_reaches_the_file`, `f16_unbroken_typing_reaches_the_draft`, `f16_the_longest_wait_lets_a_composition_end_but_not_for_ever` |
 
 ### B3. Typed and saved
 

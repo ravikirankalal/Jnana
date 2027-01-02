@@ -1093,10 +1093,9 @@ fn two_switches_at_once_do_not_ask(cx: &mut TestAppContext) {
     });
 }
 
-/// F16: typing without a pause is written too. Red: the autosave waits for a
-/// pause, so nothing of it is on disk when Jnana crashes.
+/// F16: typing without a pause is written too, about every 3 s, so that a
+/// crash costs the last moments only; the status stays unsaved meanwhile.
 #[gpui_kit::test]
-#[ignore = "F16 fails: autosave waits for a pause in typing"]
 fn f16_unbroken_typing_reaches_the_file(cx: &mut TestAppContext) {
     let path = temp_dir("unbroken").join("q.sql");
     std::fs::write(&path, "").unwrap();
@@ -1104,12 +1103,19 @@ fn f16_unbroken_typing_reaches_the_file(cx: &mut TestAppContext) {
     let file = path.clone();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
     focus_editor(&tab, cx);
-    for _ in 0..40 {
+    for i in 1..=40 {
         cx.simulate_input("x");
         cx.executor().advance_clock(Duration::from_millis(300));
         cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |t, cx| t.save_state(cx)), Some(SaveState::Pending), "never Saved between keys ({i})");
+        // Never more than 3 s of keys away from the file.
+        let written = std::fs::read_to_string(&path).unwrap().len();
+        assert!(written + 11 >= i, "key {i}: {written} written");
     }
-    assert!(std::fs::read_to_string(&path).unwrap().starts_with("xxxx"), "12 s of typing");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "x".repeat(40));
+    assert_eq!(tab.read_with(cx, |t, cx| t.save_state(cx)), Some(SaveState::Saved));
 }
 
 /// A program that saves by deleting and writing anew, within the watcher's

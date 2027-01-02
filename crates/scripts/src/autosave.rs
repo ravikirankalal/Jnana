@@ -1,6 +1,7 @@
 //! The autosaver behind a file-backed tab: edits are written about 600 ms
-//! after typing stops, through a temp file and a rename, one write at a time
-//! and always the newest text.
+//! after typing stops, and at the latest about 3 s after the first key not yet
+//! written where typing goes on, through a temp file and a rename, one write
+//! at a time and always the newest text.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,12 @@ pub struct Autosaver {
     /// started, then never happens.
     generation: Arc<AtomicU64>,
     debounce: Option<Task<()>>,
+    /// Runs from the first text not yet written, however typing goes on.
+    longest: Option<Task<()>>,
+    /// That wait is over, and its text not yet handed to a write.
+    overdue: bool,
+    /// A composition (IME, a dead accent) is under way in the editor.
+    composing: bool,
     write: Option<Task<()>>,
 }
 
@@ -121,10 +128,18 @@ impl Autosaver {
     /// How long typing must pause before the text is written.
     pub const DELAY: Duration = Duration::from_millis(600);
 
+    /// The longest a text waits while typing goes on.
+    pub const LONGEST: Duration = Duration::from_secs(3);
+
+    /// How much longer a composition under way is waited for, in steps of
+    /// [`Self::COMPOSING_STEP`].
+    const COMPOSING_STEPS: usize = 40;
+    const COMPOSING_STEP: Duration = Duration::from_millis(50);
+
     /// An autosaver for `path`, which is taken to hold the tab's text now.
     pub fn new(path: PathBuf) -> Self {
         let own = watch::known(&path);
-        Self { path, state: SaveState::Saved, pending: None, writing: false, in_flight: None, own, being_written: None, generation: Arc::default(), debounce: None, write: None }
+        Self { path, state: SaveState::Saved, pending: None, writing: false, in_flight: None, own, being_written: None, generation: Arc::default(), debounce: None, longest: None, overdue: false, composing: false, write: None }
     }
 
     /// The tab took the file's `bytes`: writing over them loses nothing.
@@ -160,7 +175,8 @@ impl Autosaver {
         self.state != SaveState::Saved
     }
 
-    /// Writes `text` once typing has paused for [`Self::DELAY`].
+    /// Writes `text` once typing has paused for [`Self::DELAY`], or, where it
+    /// goes on, [`Self::LONGEST`] after the first text not yet written.
     pub fn schedule(&mut self, text: String, cx: &mut Context<Self>) {
         self.pending = Some(text);
         self.set_state(SaveState::Pending, cx);
@@ -168,9 +184,36 @@ impl Autosaver {
             cx.background_executor().timer(Self::DELAY).await;
             _ = this.update(cx, |this, cx| {
                 this.debounce = None;
-                this.start_write(cx);
+                if this.pending.is_some() {
+                    this.start_write(cx);
+                } else if !this.writing && this.state == SaveState::Pending {
+                    // Written while typing went on; it has stopped now.
+                    this.set_state(SaveState::Saved, cx);
+                    cx.emit(AutosaveEvent::Saved);
+                }
             });
         }));
+        if self.longest.is_none() {
+            self.longest = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Self::LONGEST).await;
+                // A composition is not cut, nor waited for without end.
+                for _ in 0..Self::COMPOSING_STEPS {
+                    if !this.read_with(cx, |this, _| this.composing).unwrap_or(false) {
+                        break;
+                    }
+                    cx.background_executor().timer(Self::COMPOSING_STEP).await;
+                }
+                _ = this.update(cx, |this, cx| {
+                    this.overdue = true;
+                    this.start_write(cx);
+                });
+            }));
+        }
+    }
+
+    /// Whether the editor is composing a letter now (IME, a dead accent).
+    pub fn set_composing(&mut self, composing: bool) {
+        self.composing = composing;
     }
 
     /// Writes `text` now (⌘S, or the first save of a new file).
@@ -201,6 +244,8 @@ impl Autosaver {
         // must not write it again.
         self.in_flight = None;
         self.debounce = None;
+        self.longest = None;
+        self.overdue = false;
         if !self.writing {
             self.set_state(SaveState::Saved, cx);
         }
@@ -234,6 +279,9 @@ impl Autosaver {
             return;
         }
         let Some(text) = self.pending.take() else { return };
+        // The next text not written starts the longest wait anew.
+        self.longest = None;
+        self.overdue = false;
         self.writing = true;
         self.in_flight = Some(text.clone());
         self.being_written = Some(fsio::fingerprint(text.as_bytes()));
@@ -287,6 +335,8 @@ impl Autosaver {
                 log::warn!("scripts: {} changed on disk: not written over", path.display());
                 self.pending = None;
                 self.debounce = None;
+                self.longest = None;
+                self.overdue = false;
                 cx.emit(AutosaveEvent::Changed(String::from_utf8_lossy(&found).into_owned()));
             }
             Wrote::Failed(e) if !overtaken && !discarded => {
@@ -297,6 +347,8 @@ impl Autosaver {
                     self.pending = Some(text);
                 }
                 self.debounce = None;
+                self.longest = None;
+                self.overdue = false;
                 self.set_state(SaveState::Failed(reason.clone()), cx);
                 cx.emit(AutosaveEvent::Failed(reason));
             }
@@ -315,14 +367,16 @@ impl Autosaver {
                 }
                 if self.pending.is_some() {
                     // Newer text arrived meanwhile: write it unless its
-                    // debounce is still running.
-                    if self.debounce.is_none() {
+                    // debounce is still running and it isn't overdue.
+                    if self.debounce.is_none() || self.overdue {
                         self.start_write(cx);
                     }
-                } else {
+                } else if self.debounce.is_none() {
                     self.set_state(SaveState::Saved, cx);
                     cx.emit(AutosaveEvent::Saved);
                 }
+                // Else typing goes on: the status doesn't change at every
+                // write, and the pause that follows says Saved.
             }
         }
     }
@@ -561,6 +615,33 @@ mod tests {
         saver.update(cx, |s, cx| s.discard(cx));
         cx.run_until_parked();
         assert_eq!(saver.read_with(cx, |s, _| s.state().clone()), SaveState::Saved);
+    }
+
+    /// F16: the longest wait doesn't cut a letter being composed, and doesn't
+    /// wait for it without end.
+    #[gpui_kit::test]
+    fn f16_the_longest_wait_lets_a_composition_end_but_not_for_ever(cx: &mut TestAppContext) {
+        let path = dir().join("daily.sql");
+        std::fs::write(&path, "v").unwrap();
+        read_script(&path).unwrap();
+        let saver = cx.new(|_| Autosaver::new(path.clone()));
+        let mut text = String::from("v");
+        // Keys 300 ms apart, a composition open all along.
+        let mut type_for = |keys: usize, cx: &mut TestAppContext| {
+            for _ in 0..keys {
+                text.push('x');
+                saver.update(cx, |s, cx| {
+                    s.set_composing(true);
+                    s.schedule(text.clone(), cx);
+                });
+                cx.executor().advance_clock(Duration::from_millis(300));
+                cx.run_until_parked();
+            }
+        };
+        type_for(13, cx);
+        assert_eq!(read(&path), "v", "3.9 s: still composing");
+        type_for(6, cx);
+        assert!(read(&path).len() > 1, "5.7 s: written all the same");
     }
 
     /// F38: a file moved to the trash while a write to it is on its way

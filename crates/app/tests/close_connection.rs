@@ -766,6 +766,28 @@ fn held_text_is_drafted_while_typing(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;");
 }
 
+/// F16, held text: typing without a pause reaches the draft too.
+#[gpui_kit::test]
+fn f16_unbroken_typing_reaches_the_draft(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let (_, path, _) = a_script_changed_on_disk(&ui, cx, "unbroken.sql");
+    for _ in 0..20 {
+        ui.type_text(cx, "x");
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    let draft = saved.tabs.iter().find_map(|t| match t {
+        jnana::restore::SavedTab::Draft(draft) => Some(draft.clone()),
+        _ => None,
+    });
+    let kept = draft.map(|d| std::fs::read_to_string(d).unwrap()).expect("a draft");
+    assert!(kept.contains("xxxxxxxxxx"), "6 s of typing, no pause: {kept:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;", "a held file keeps a draft, not a write");
+}
+
 /// A file opened by its name and through a link is one file to both tabs.
 #[cfg(unix)]
 #[gpui_kit::test]

@@ -306,8 +306,15 @@ impl QueryTab {
 
     /// After an edit: the file saves once typing pauses; the first edit
     /// creates it (see [`Self::new_file_target`]).
-    pub(super) fn schedule_save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let body = self.sql(cx);
+        if self.file.is_some() {
+            // A letter being composed isn't cut by the longest wait.
+            let composing = self.composing(window, cx);
+            if let Some(file) = &self.file {
+                file.saver.update(cx, |saver, _| saver.set_composing(composing));
+            }
+        }
         if let Some(file) = &mut self.file {
             // Back at the text with the unread letters (Undo): it is that again.
             if file.unread_text.as_ref() == Some(&body) {
