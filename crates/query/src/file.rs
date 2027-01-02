@@ -72,6 +72,9 @@ pub(crate) struct ScriptFile {
     pub(crate) unread: bool,
     /// The file starts with a byte order mark, kept out of the text.
     pub(crate) bom: bool,
+    /// Another program deleted the file or moved it away, and nothing has
+    /// written it since.
+    pub(crate) gone: bool,
     /// `path` with links followed: how two tabs know they have one file.
     pub(crate) real: PathBuf,
     /// Jnana named the file itself (`Query 3.sql`, on a first edit or ⌘S in

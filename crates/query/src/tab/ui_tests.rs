@@ -717,6 +717,42 @@ fn undo_brings_the_text_back_after_reload(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), mine);
 }
 
+/// Undo after Reload brings a badly read text back over a file that reads
+/// well by now: it is asked about, never written unasked. A kept text never
+/// brings a byte order mark with it; a deleted file is said.
+#[gpui_kit::test]
+fn a_badly_read_text_undone_back_is_asked_about(cx: &mut TestAppContext) {
+    let path = temp_dir("undo-unread").join("names.sql");
+    std::fs::write(&path, b"select 'M\xfcller';\n").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- x\n");
+    cx.run_until_parked();
+    std::fs::write(&path, "select 'Müller';\n").unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("select 'Müller';\n".into()), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("disk-reload", cx);
+    });
+    cx.run_until_parked();
+    focus_editor(&tab, cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 'Müller';\n", "not written unasked");
+    assert!(tab.read_with(cx, |t, _| t.disk_version().is_some()), "the bar asks");
+
+    tab.update_in(cx, |t, window, cx| t.restore_unwritten("\u{feff}select 3;\n".into(), false, window, cx));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "select 3;\n");
+
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Removed, cx));
+    assert!(tab.read_with(cx, |t, _| t.file_gone()));
+}
+
 /// Another program makes a badly read file UTF-8 under typed text: the tab
 /// still holds the badly read letters, so they stay unsendable until Reload
 /// or Keep mine.

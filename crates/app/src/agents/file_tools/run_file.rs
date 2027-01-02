@@ -172,9 +172,12 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             // Nothing from a SQL*Plus command on is sent, so none of it is
             // asked about.
             let sent = |s: &str| engine != jnana_db::Engine::Oracle || jnana_db::console::sqlplus_command(s).is_none();
-            let writes: Vec<&str> = chosen.iter().take_while(|s| sent(s)).filter(|s| asks(s)).map(|s| s.as_str()).collect();
+            // Nor from a statement with unread letters on (#246): the card
+            // shows only what will run.
+            let readable = unread.map_or(usize::MAX, |(k, _)| k);
+            let writes: Vec<&str> = chosen.iter().take(readable).take_while(|s| sent(s)).filter(|s| asks(s)).map(|s| s.as_str()).collect();
             // The statements the one card covers (the writes together).
-            covered = numbered.iter().take_while(|(_, s)| sent(s)).filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
+            covered = numbered.iter().take(readable).take_while(|(_, s)| sent(s)).filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
             if !writes.is_empty() {
                 let reason = str_arg(args, "reason").unwrap_or("").to_string();
                 match approve_file_writes(client, &file, &writes, engine, &reason, args, t, cx).await? {
@@ -188,7 +191,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
                                     // Withdrawn (its tab closed, a stop): the
                                     // user answered nothing.
                                     _ if reply["status"] == "cancelled" => "the approval card was cancelled, so nothing ran",
-                                    _ if asks(s) => "on the card the user answered",
+                                    _ if asks(s) && *n <= readable => "on the card the user answered",
                                     _ => "the card comes before anything in the file runs",
                                 });
                                 v

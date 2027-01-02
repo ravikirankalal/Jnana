@@ -59,7 +59,8 @@ pub fn load(cx: &App) -> HashMap<PathBuf, Place> {
         .filter_map(|line| {
             let mut fields = line.splitn(4, '\t');
             let cursor = fields.next()?.parse().ok()?;
-            let scroll = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+            let number = |field: &str| field.parse::<f32>().ok().filter(|n| n.is_finite());
+            let scroll = (number(fields.next()?)?, number(fields.next()?)?);
             Some((PathBuf::from(fields.next()?), Place { cursor, scroll }))
         })
         .collect()

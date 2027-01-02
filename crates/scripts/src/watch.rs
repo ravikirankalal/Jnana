@@ -186,7 +186,8 @@ pub fn watch<T: 'static>(
                 tried = false;
             }
             let change = match read {
-                Ok(bytes) if is_own_contents(&file, &bytes) => {
+                // (A file put back after it went is said, whatever it holds.)
+                Ok(bytes) if is_own_contents(&file, &bytes) && last != Some(DiskChange::Removed) => {
                     last = None;
                     continue;
                 }
