@@ -101,7 +101,7 @@ pub(crate) fn hold_outside_quit(cx: &mut App) -> bool {
                 return false;
             }
             // An install that hangs must not need Force Quit.
-            if !Self::installing(cx) {
+            if !Workspace::installing(cx) {
                 if cx.has_global::<HeldForInstall>() {
                     cx.remove_global::<HeldForInstall>();
                 }
