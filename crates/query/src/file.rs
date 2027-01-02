@@ -68,6 +68,9 @@ pub(crate) struct ScriptFile {
     pub(crate) disk_change: Option<String>,
     /// A Keep mine or Replace found yet another version and wrote nothing.
     pub(crate) changed_again: bool,
+    /// Why the last Reload took nothing (the file gone or unreadable), said
+    /// on the bar.
+    pub(crate) reload_failed: Option<SharedString>,
     /// The file isn't UTF-8 text, so it is never written: the text it was
     /// read as (empty where that isn't known), to tell what was typed since.
     pub(crate) not_utf8: Option<String>,

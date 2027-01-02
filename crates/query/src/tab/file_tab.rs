@@ -142,6 +142,7 @@ impl QueryTab {
             _watch: watch,
             disk_change: None,
             changed_again: false,
+            reload_failed: None,
             not_utf8: None,
             auto_named: false,
             _subscriptions: subscriptions,
@@ -630,6 +631,7 @@ impl QueryTab {
         let text = file.text_of(body);
         file.disk_change = None;
         file.changed_again = false;
+        file.reload_failed = None;
         file.checking = false;
         file.note_sent(&text);
         // Through the saver, so that a write still under way can't land after.
@@ -673,6 +675,10 @@ impl QueryTab {
             // Deleted or moved away: the next edit writes it again.
             return;
         }
+        // Another report: what the last Reload met is past.
+        if file.reload_failed.take().is_some() {
+            cx.notify();
+        }
         // What the file holds now decides, not what the event carried: the
         // event may be late, in any order, about a write of this tab's own.
         let Ok(bytes) = std::fs::read(&file.path) else { return };
@@ -690,16 +696,29 @@ impl QueryTab {
             }
             // The tab holds this version: writing over it loses nothing.
             file.saver.update(cx, |saver, _| saver.holds(&bytes));
+            // Nothing left to ask: the bar goes.
+            if file.disk_change.take().is_some() {
+                file.changed_again = false;
+                let text = file.text_of(&body);
+                file.note_sent(&text);
+                file.note_saved();
+                cx.emit(QueryTabEvent::SaveStateChanged);
+                cx.notify();
+            }
             return;
         }
-        // What this tab last read or wrote: nothing happened to it.
-        if file.saver.read(cx).is_own(&bytes) {
+        // What this tab last read or wrote: nothing happened to it. A bar
+        // already up takes it as the version it asks about.
+        if file.disk_change.is_none() && file.saver.read(cx).is_own(&bytes) {
             return;
         }
         // A check is under way: it reads the file itself when it ends.
         if file.checking {
             return;
         }
+        // Noted, so that the watcher reports the next change even where it
+        // puts back what Jnana wrote.
+        jnana_scripts::note_contents(&file.path, &bytes);
         // Text typed over a file that isn't written waits in no saver: it
         // must not be taken for none and reloaded over.
         let typed = file.not_utf8.as_ref().is_some_and(|read| *read != self.editor.read(cx).value().as_ref());
@@ -836,6 +855,7 @@ impl QueryTab {
                     if let Some(file) = this.file.as_mut() {
                         file.disk_change = None;
                         file.changed_again = false;
+                        file.reload_failed = None;
                         file.checking = false;
                         file.bom = jnana_scripts::has_bom(&file.path);
                         let text = file.text_of(&body_text);
@@ -864,11 +884,26 @@ impl QueryTab {
         .detach();
     }
 
-    /// Reload: the file's text replaces the unsaved edits; Undo brings them
-    /// back.
+    /// Reload: what the file holds as it is pressed replaces the tab's text;
+    /// Undo brings that back. A file that can't be read then is said on the
+    /// bar, and the tab keeps its text.
     fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
-        if let Some(body) = self.file.as_mut().and_then(|f| f.disk_change.clone()) {
-            self.take_file_text(body, true, cx);
+        let Some(file) = self.file.as_mut().filter(|f| f.disk_change.is_some()) else { return };
+        match std::fs::read(&file.path) {
+            Ok(bytes) => {
+                let body = body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned());
+                self.take_file_text(body, true, cx);
+            }
+            Err(e) => {
+                let name = file.file_name().unwrap_or_default();
+                let said = if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("{name} was deleted or moved. Your text is kept.")
+                } else {
+                    format!("Couldn\u{2019}t read {name}: {}. Your text is kept.", describe_io_error(&e))
+                };
+                file.reload_failed = Some(said.into());
+                cx.notify();
+            }
         }
     }
 
@@ -927,11 +962,7 @@ impl QueryTab {
         if file.saver.read(cx).is_own(&bytes) {
             return None;
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        if file.was_sent(&text) {
-            return None;
-        }
-        Some(body_of(&file.header, text)).filter(|disk| disk != body)
+        Some(body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned())).filter(|disk| disk != body)
     }
 
     /// What the file holds where `body` has the marks of a bad read (Undo
@@ -988,6 +1019,7 @@ impl QueryTab {
     fn ask_about(&mut self, disk: String, cx: &mut Context<Self>) {
         let Some(file) = self.file.as_mut() else { return };
         file.disk_change = Some(disk);
+        file.reload_failed = None;
         file.saver.update(cx, |saver, cx| saver.discard(cx));
         cx.emit(QueryTabEvent::SaveStateChanged);
         cx.notify();
@@ -1103,7 +1135,7 @@ impl QueryTab {
             // Said again where a Keep mine found another version and wrote
             // nothing.
             let again = if file.changed_again { " again" } else { "" };
-            let message = SharedString::from(format!("{name} changed on disk{again}."));
+            let message = file.reload_failed.clone().unwrap_or_else(|| format!("{name} changed on disk{again}.").into());
             bars.push(
                 bar("disk-changed", theme.warning.opacity(if dark { 0.12 } else { 0.09 }))
                     .role(gpui_kit::Role::Status)
