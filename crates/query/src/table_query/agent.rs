@@ -520,7 +520,7 @@ impl ResultsControls {
 
     /// Shows the table's rows again (⌘0).
     pub fn agent_show_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_table(window, cx);
+        self.run_table_for(false, window, cx);
     }
 
     /// Whether the check that the table can be edited is still running.

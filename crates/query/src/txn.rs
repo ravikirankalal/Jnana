@@ -44,6 +44,10 @@ use crate::esc_stops::EscStops;
 /// parser couldn't count (14n); the terminal's `prompt::NOT_COUNTED`.
 pub const NOT_COUNTED: &str = "writes not counted";
 
+/// What is said of one with no write counted where that is no proof of none
+/// ([`jnana_db::zero_is_unknown`]).
+pub const HOLDS_UNKNOWN: &str = "Whether it holds changes isn’t known.";
+
 /// Whether runs on `profile` wait for Commit: every connection does.
 pub fn confirms_commits(profile: &ConnectionProfile) -> bool {
     profile.confirms_commits()
@@ -129,6 +133,9 @@ pub struct OpenTxn<T: TxnView = TxnInfo> {
     /// Who made its writes, in order of their first write: `None` is the
     /// user, `Some(name)` an agent (phase 14, Always allow).
     writers: Vec<Option<String>>,
+    /// Its engine's 0 counted is no proof of none
+    /// ([`jnana_db::zero_is_unknown`]).
+    zero_unknown: bool,
 }
 
 /// An open transaction as the app shows it.
@@ -143,7 +150,7 @@ impl OpenTxn<TxnInfo> {
 
 impl<T: TxnView> OpenTxn<T> {
     fn new(info: T, confirms: bool) -> Self {
-        Self { info, confirms, tab: None, marks: Vec::new(), writers: Vec::new() }
+        Self { info, confirms, tab: None, marks: Vec::new(), writers: Vec::new(), zero_unknown: false }
     }
 
     /// Who made its writes, as the runs that made them said (`None` is the
@@ -202,6 +209,17 @@ impl<T: TxnView> OpenTxn<T> {
         self.info.write_count() > 0 || self.info.uncounted()
     }
 
+    /// It has no write counted, and whether it holds one isn't known.
+    pub fn holds_unknown(&self) -> bool {
+        self.zero_unknown && !self.has_writes()
+    }
+
+    /// Ending it may save or lose something of the user's: it holds writes,
+    /// or that isn't known. Whatever would end it asks first.
+    pub fn may_hold_writes(&self) -> bool {
+        self.has_writes() || self.holds_unknown()
+    }
+
     /// The connection confirms commits (Production, "Confirm commits").
     pub fn confirms(&self) -> bool {
         self.confirms
@@ -224,6 +242,9 @@ impl<T: TxnView> OpenTxn<T> {
         } else {
             ""
         };
+        if self.holds_unknown() {
+            return format!("Transaction open in {connection}. {HOLDS_UNKNOWN}{why}");
+        }
         format!("Transaction open in {connection}, nothing written yet.{why}")
     }
 
@@ -353,6 +374,9 @@ pub struct TxnHeld {
     pub inside: bool,
     /// It is prepared ([`Ended::Prepared`]).
     pub prepared: bool,
+    /// No write was counted in it, and whether it held one isn't known
+    /// ([`jnana_db::zero_is_unknown`]).
+    pub unknown: bool,
 }
 
 /// Every connection's open transaction, built only from session events:
@@ -443,14 +467,18 @@ impl<T: TxnView> Book<T> {
             self.ending.remove(&connection);
             return notes;
         }
+        // One with nothing counted where that is no proof of none: its end is
+        // told too, when nobody asked for it.
+        let unknown = matches!(how, Ended::RolledBack(RollbackCause::Timeout | RollbackCause::Server | RollbackCause::SessionLost))
+            && ended.as_ref().is_some_and(|p| p.holds_unknown());
         if let Some(p) = ended
-            && (p.info.write_count() > 0 || p.info.uncounted())
+            && (p.info.write_count() > 0 || p.info.uncounted() || unknown)
         {
             // Read here, while the transaction is still in hand: afterwards
             // it is out of the book and nothing could say what it held.
             let inside = matches!(how, Ended::EndedInside);
             let prepared = matches!(how, Ended::Prepared);
-            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec(), inside, prepared };
+            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec(), inside, prepared, unknown };
             notes.push(Note::Ended { txn, how, tab: p.tab, held });
         }
         notes
@@ -641,11 +669,11 @@ impl Transactions {
         }
     }
 
-    /// `connection`'s open transaction with writes in it, whether or not
-    /// the connection confirms commits: what a query tab's Commit bar
-    /// shows (see [`OpenTxn::has_writes`]).
+    /// `connection`'s open transaction with writes in it, or where that
+    /// isn't known, whether or not the connection confirms commits: nothing
+    /// ends it without asking (see [`OpenTxn::may_hold_writes`]).
     pub fn uncommitted(&self, connection: SessionKey) -> Option<&PendingCommit> {
-        self.book.open(connection).filter(|p| p.has_writes())
+        self.book.open(connection).filter(|p| p.may_hold_writes())
     }
 
     /// Any open transaction of `connection` (also one the user's BEGIN
@@ -785,12 +813,17 @@ impl Transactions {
 
     /// Reads `connection`'s open transaction from Connections' projection.
     fn refresh_from(&mut self, connections: &Entity<ConnectionRegistry>, connection: SessionKey, cx: &mut Context<Self>) {
-        let (txn, confirms) = {
+        let (txn, confirms, zero_unknown) = {
             let c = connections.read(cx);
-            let confirms = ProfileStore::global(cx).read(cx).profile(connection.connection).is_some_and(confirms_commits);
-            (c.txn(connection).cloned(), confirms)
+            let profile = ProfileStore::global(cx).read(cx).profile(connection.connection);
+            let confirms = profile.is_some_and(confirms_commits);
+            let zero_unknown = profile.is_some_and(|p| jnana_db::zero_is_unknown(p.engine));
+            (c.txn(connection).cloned(), confirms, zero_unknown)
         };
         let notes = self.book.set(connection, txn.as_ref(), confirms);
+        if let Some(open) = self.book.open.get_mut(&connection) {
+            open.zero_unknown = zero_unknown;
+        }
         self.publish(connection, notes, cx);
     }
 
@@ -893,7 +926,7 @@ impl Transactions {
         let tab = open.and_then(|p| p.tab());
         let writes = open.filter(|p| !p.uncounted()).map(|p| (p.statements(), p.rows()));
         // What it holds now, for the line that says what the end undid.
-        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false, prepared: false };
+        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false, prepared: false, unknown: false };
         // PostgreSQL answers COMMIT in a failed transaction with ROLLBACK:
         // asked for here, it is sent and told as the rollback it is, never
         // "Committed".
@@ -1117,6 +1150,7 @@ pub fn guard(
         let open = transactions.read(cx).open(connection).filter(|p| Some(p.id()) == txn);
         let remaining = open.and_then(|p| p.remaining(Instant::now()));
         let failed = open.is_some_and(|p| p.aborted());
+        let unknown = open.is_some_and(|p| p.holds_unknown());
         let answer = |commit: bool| {
             let then = then.clone();
             let transactions = transactions.clone();
@@ -1133,7 +1167,11 @@ pub fn guard(
             .title(DialogWords::new("tx-guard-title", title.clone()))
             .child(
                 v_flex().child({
-                    let body: SharedString = guard_body(reason, remaining, failed).into();
+                    let mut body = guard_body(reason, remaining, failed);
+                    if unknown {
+                        body = format!("{HOLDS_UNKNOWN} {body}");
+                    }
+                    let body: SharedString = body.into();
                     div()
                         .id("tx-guard-body")
                         .test_support()
@@ -1702,7 +1740,7 @@ mod tests {
         assert_eq!(book.set(CONN, None, true), vec![Note::Changed]);
         assert!(book.open(CONN).is_none());
         let notes = book.end(CONN, 1, Ended::Committed);
-        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new(), inside: false, prepared: false };
+        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new(), inside: false, prepared: false, unknown: false };
         assert_eq!(notes, vec![Note::Ended { txn: 1, how: Ended::Committed, tab: None, held }], "what it held, read as it ended");
         assert!(book.end(CONN, 1, Ended::Committed).is_empty(), "never twice");
         // An end for a transaction it never saw says nothing.
@@ -1740,7 +1778,7 @@ mod tests {
             let notes = book.end(CONN, 4, Ended::RolledBack(cause));
             // What it held travels with the end: the line that says what was
             // undone cannot ask afterwards, since the book no longer has it.
-            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None], inside: false, prepared: false };
+            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None], inside: false, prepared: false, unknown: false };
             assert_eq!(
                 notes,
                 vec![Note::Changed, Note::Ended { txn: 4, how: Ended::RolledBack(cause), tab: Some(tab(10)), held }]

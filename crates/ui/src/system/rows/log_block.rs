@@ -34,7 +34,7 @@ use gpui_kit::{
 
 use crate::system::{
     AgentMark, BlockFrame, BlockHead, BlockLine, BlockOutcome, BlockTime, CappedLine, GridBox, MarkKind, NoRows, OnClick, OutputSurface, ResultBar, RowReveal,
-    ShowAllLine, StatementLines, StatementRow, Tone, UNIT_ROW, WhoMark, YouMark,
+    ShowAllLine, Sight, StatementLines, StatementRow, Tone, UNIT_ROW, WhoMark, YouMark,
 };
 use crate::sql_hl::{self, Styles};
 
@@ -97,6 +97,7 @@ pub struct LogBlock {
     offers: Vec<(SharedString, SharedString, OnClick)>,
     actions: Vec<(SharedString, OnClick)>,
     opens: Option<(usize, BlockOpen)>,
+    sight: Option<Sight>,
 }
 
 impl LogBlock {
@@ -135,7 +136,20 @@ impl LogBlock {
             offers: Vec::new(),
             actions: Vec::new(),
             opens: None,
+            sight: None,
         }
+    }
+
+    /// The lines of the statement, for [`crate::system::LinesInSight`].
+    pub fn statement_len(&self) -> usize {
+        self.sql.split('\n').count()
+    }
+
+    /// A very long statement: the runs of lines out of sight only hold their
+    /// place.
+    pub fn in_sight(mut self, sight: Sight) -> Self {
+        self.sight = Some(sight);
+        self
     }
 
     /// The result has `rows` rows and is read in a tab, never opened out
@@ -361,12 +375,17 @@ impl LogBlock {
 }
 
 /// The statement's lines in their syntax colours (muted when never sent).
-fn statement_rows(sql: &str, styles: &Styles, unsent: bool) -> Vec<StatementRow> {
+fn statement_rows(sql: &str, styles: &Styles, unsent: bool, sight: Option<&Sight>) -> Vec<StatementRow> {
     let mut offset = 0;
     sql.split('\n')
-        .map(|text| {
+        .enumerate()
+        .map(|(li, text)| {
             let range = offset..offset + text.len();
             offset = range.end + 1;
+            // Out of sight: its place, and nothing built for it.
+            if sight.is_some_and(|s| s.skips(li)) {
+                return StatementRow::Faded(String::new());
+            }
             let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
             if unsent {
                 return StatementRow::Faded(text);
@@ -440,8 +459,12 @@ impl RenderOnce for LogBlock {
         }
         if !self.sql.is_empty() {
             let styles = self.styles.unwrap_or_else(|| Rc::new(sql_hl::highlights(&self.sql, cx.theme()).full_styles.clone()));
-            let rows = statement_rows(&self.sql, &styles, self.unsent);
-            frame = frame.content(StatementLines::new(rows).labelled(eid("sql"), self.sql.clone()));
+            let rows = statement_rows(&self.sql, &styles, self.unsent, self.sight.as_ref());
+            let mut lines = StatementLines::new(rows).labelled(eid("sql"), self.sql.clone());
+            if let Some(sight) = self.sight {
+                lines = lines.in_sight(sight);
+            }
+            frame = frame.content(lines);
         }
         if let Some(running) = self.running {
             frame = frame.content(BlockLine::new(eid("running"), running).labelled().indented());

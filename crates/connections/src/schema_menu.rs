@@ -56,8 +56,8 @@ impl SchemaMenu {
                 PopupMenuItem::element(move |_, cx| {
                     let hover = hover.clone();
                     let hover_name = hover_name.clone();
-                    h_flex()
-                        .id(ElementId::Name(format!("schema-choice-{hover_name}").into()))
+                    let row = h_flex().id(ElementId::Name(format!("schema-choice-{hover_name}").into()));
+                    jnana_ui::system::named_in_menu(row, format!("{row_name}, {meta}"))
                         .w_full()
                         .gap_3()
                         .on_hover(move |hovered, window, _| {
@@ -88,7 +88,16 @@ impl SchemaMenu {
                 // Word by word, so the sentence wraps inside the menu; the
                 // statement in the editor's font.
                 let words = |text: &str| text.split_whitespace().map(|w| div().child(w.to_string())).collect::<Vec<_>>();
-                let note = h_flex().w(rems(15.)).flex_wrap().gap_x_1().text_xs().text_color(theme.muted_foreground);
+                let said = match &sql {
+                    Some(sql) => format!("Switching runs {sql} on this session."),
+                    None => "Switching changes the schema of this session only.".to_string(),
+                };
+                let note = jnana_ui::system::named_in_menu(h_flex().id("schema-switch-note"), said)
+                    .w(rems(15.))
+                    .flex_wrap()
+                    .gap_x_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground);
                 match sql {
                     Some(sql) => note
                         .children(words("Switching runs"))

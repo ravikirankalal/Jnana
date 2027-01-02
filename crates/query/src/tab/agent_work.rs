@@ -357,6 +357,7 @@ impl QueryTab {
     /// its rows, connecting): that run carries it into Activity.
     pub fn set_agent_table_run(&mut self, note: jnana_db::AgentNote) {
         self.agent_table_run = Some(note);
+        self.table_run_yours = false;
     }
 
     /// The call ended: with no run of the tab's on its way, the next table
@@ -369,7 +370,8 @@ impl QueryTab {
 
     /// Takes who the table query starting now is for.
     pub(super) fn take_table_run_agent(&mut self) -> Option<jnana_db::AgentNote> {
-        let agent = self.agent_note.clone().or_else(|| self.agent_table_run.take());
+        // A load you asked for is yours, whatever step of an agent's is here.
+        let agent = if self.table_run_yours { None } else { self.agent_note.clone().or_else(|| self.agent_table_run.take()) };
         #[cfg(any(test, feature = "test-support"))]
         self.table_run_agents.push(agent.clone());
         agent
@@ -576,7 +578,7 @@ impl QueryTab {
         cx.notify();
         let job = cx.background_spawn({
             let path = path.clone();
-            async move { trash::delete(&path).map_err(|e| e.to_string()) }
+            async move { jnana_scripts::removing(&path, || trash::delete(&path)).map_err(|e| e.to_string()) }
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;

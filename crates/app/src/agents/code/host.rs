@@ -868,7 +868,7 @@ pub(crate) fn waits_for_user(v: &Value) -> bool {
     if held_unrun(v) {
         return false;
     }
-    matches!(v.get("status").and_then(Value::as_str), Some("needs_user" | "pending" | "waiting")) || v.get("pending") == Some(&json!(true))
+    matches!(v.get("status").and_then(Value::as_str), Some("needs_user" | "pending" | "waiting" | "waits_for_user")) || v.get("pending") == Some(&json!(true))
 }
 
 /// An answer's `status` saying nothing of the step happened: the user said

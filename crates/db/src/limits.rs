@@ -37,6 +37,11 @@ impl Limit {
 /// itself when the socket closes, so nothing depends on the answer.
 pub static QUIT_ROLLBACK: Limit = Limit::secs(3);
 
+/// While an update is put in place a quit from macOS is refused this long: an
+/// exit between the swap's two renames leaves no app where it was. A swap
+/// that stands longer is taken to hang.
+pub static INSTALL_HOLDS_QUIT: Limit = Limit::secs(30);
+
 /// One job on the metadata session, its opening included. Every other catalog
 /// read queues behind it; a large dictionary answers well within this.
 pub static META_JOB: Limit = Limit::secs(60);

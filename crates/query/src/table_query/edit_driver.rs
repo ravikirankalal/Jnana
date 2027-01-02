@@ -657,6 +657,8 @@ impl ResultsControls {
     fn gone(&mut self, cx: &mut Context<Self>) {
         self.edits.txn = None;
         self.edits.db = None;
+        // The user's Undo that emptied it must not go on holding an agent.
+        self.edits.journal.transaction_closed();
         self.edits.snapshots.clear();
         self.edits.as_of = None;
         if let Some(grid) = &self.edits.grid {

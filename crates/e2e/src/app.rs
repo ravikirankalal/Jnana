@@ -173,6 +173,8 @@ impl App {
         }
     }
 
+    /// For finding the app's window; macOS takes its shots another way.
+    #[cfg(not(target_os = "macos"))]
     pub fn pid(&self) -> u32 {
         self.child.id()
     }

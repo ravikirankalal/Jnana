@@ -89,6 +89,9 @@ pub struct Entry {
     pub agent_name: Option<String>,
     /// The tab's name as it was, for a restored row whose tab is gone.
     pub place: Option<String>,
+    /// Who ended the transaction this line waited on, where no block of its
+    /// own says it ("you", "Jnana"); else whose row it is.
+    pub ended_by: Option<String>,
 }
 
 /// The tag of a presence line: an agent connected, stopped or left.
@@ -664,7 +667,7 @@ fn answered_end(outcome: &str) -> Option<crate::agents::code::run::StepEnd> {
         "declined" | "not now" | "cancelled at the confirmation" => StepEnd::Declined,
         o if o.starts_with("not run: the user chose") => StepEnd::Declined,
         o if o.starts_with("not run") || o.starts_with("cancelled") || o == "stopped" => StepEnd::Cancelled,
-        "error" | "failed" | "not sent" => StepEnd::Failed,
+        "error" | "failed" | "not sent" | "outcome unknown" => StepEnd::Failed,
         "refused" => StepEnd::Refused,
         "done" | "ran" | "turned on" | "committed" | "committed automatically" | "approved" | "confirmed" | "rolled back" => StepEnd::Done,
         _ => return None,

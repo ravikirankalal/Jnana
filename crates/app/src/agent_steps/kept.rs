@@ -81,6 +81,7 @@ pub(super) struct Row {
     waited_ms: Option<u64>,
     failed_statements: Option<u32>,
     agent_name: Option<String>,
+    ended_by: Option<String>,
     terminal: Option<Uuid>,
     block: Option<(u64, u64)>,
     /// As [`short`] writes it: no home folder's name in the file.
@@ -241,6 +242,7 @@ fn record(steps: &AgentSteps, connection: Uuid, ix: usize, cx: &App) -> Option<W
         waited_ms: e.waited.map(|d| d.as_millis() as u64),
         failed_statements: e.failed_statements,
         agent_name: e.agent_name.clone(),
+        ended_by: e.ended_by.clone(),
         terminal: seen.as_ref().filter(|_| linkable).map(|s| s.terminal),
         block: e.block.zip(seen.as_ref().and_then(|s| s.check)).filter(|_| linkable),
         file: file.as_ref().and_then(|f| f.read(cx).file_path().map(|p| short(p, cx))),
@@ -335,6 +337,7 @@ fn restore(stored: &StoredActivity) -> Option<(Entry, DateTime<Local>, Option<To
         waited: row.waited_ms.map(Duration::from_millis),
         failed_statements: row.failed_statements,
         agent_name: row.agent_name,
+        ended_by: row.ended_by,
         place: row.place,
         ..Entry::default()
     };

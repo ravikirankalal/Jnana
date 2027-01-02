@@ -69,6 +69,82 @@ fn a_commit_under_way_is_not_said_to_roll_back(cx: &mut TestAppContext) {
     assert_eq!(db.calls().last().map(String::as_str), Some("commit"), "no roll back behind a commit");
 }
 
+/// What a log out or the Dock's Quit finds.
+fn from_outside(ui: &Ui, cx: &mut TestAppContext) -> bool {
+    let mut held = false;
+    ui.act(cx, |_, _| ());
+    cx.update(|cx| held = jnana::hold_outside_quit(cx));
+    cx.run_until_parked();
+    held
+}
+
+#[gpui_kit::test]
+fn a_quit_from_outside_goes_on_when_nothing_is_at_stake(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    assert!(!from_outside(&ui, cx));
+    assert!(!warned(&ui, cx) && !quitting(cx), "the system quits it: nothing asked, nothing of its own");
+}
+
+#[gpui_kit::test]
+fn a_quit_from_outside_is_held_for_the_open_transaction_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = crate::connections::confirming_session(&ui, cx);
+    crate::connections::open_txn(cx, id, &tab, vec![0]);
+    assert!(from_outside(&ui, cx), "held for the question ⌘Q shows");
+    assert!(!quitting(cx));
+    // Asked again with the question up: Jnana goes, and asks nothing more.
+    assert!(!from_outside(&ui, cx));
+}
+
+#[gpui_kit::test]
+fn a_quit_from_outside_is_held_for_an_edit_not_applied(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    unapplied_edit(&ui, cx);
+    assert!(from_outside(&ui, cx));
+    assert!(warned(&ui, cx) && !quitting(cx));
+    ui.click(cx, "quit-warning-primary");
+    assert!(quitting(cx), "answered, Jnana quits by itself");
+}
+
+#[gpui_kit::test]
+fn a_quit_during_an_install_goes_on_only_once_it_has_stood_thirty_seconds(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    cx.update(|cx| jnana::update::updater(cx).update(cx, |u, cx| u.installing(cx)));
+    assert!(from_outside(&ui, cx));
+    assert!(from_outside(&ui, cx), "two quick presses don't end a swap under way");
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    assert!(!from_outside(&ui, cx), "an install that hangs needs no Force Quit");
+}
+
+/// A quit from outside while the app is in the middle of something.
+fn from_outside_while_busy(ui: &Ui, cx: &mut TestAppContext) -> (bool, bool) {
+    let window = ui.window;
+    let held = cx.update(|cx| {
+        let mut app = cx.to_async();
+        (jnana::quit_events::outside_quit(&mut app, window), jnana::quit_events::outside_quit(&mut app, window))
+    });
+    cx.run_until_parked();
+    held
+}
+
+#[gpui_kit::test]
+fn a_quit_while_the_app_is_busy_is_asked_about_when_it_is_free(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    unapplied_edit(&ui, cx);
+    // Held, and a second one goes through.
+    assert_eq!(from_outside_while_busy(&ui, cx), (true, false));
+    assert!(warned(&ui, cx) && !quitting(cx), "the question, once the app was free");
+}
+
+#[gpui_kit::test]
+fn a_quit_while_the_app_is_busy_quits_when_nothing_is_at_stake(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    assert!(from_outside_while_busy(&ui, cx).0);
+    assert!(quitting(cx) && !warned(&ui, cx));
+}
+
 #[gpui_kit::test]
 fn with_nothing_at_stake_it_quits_without_asking(cx: &mut TestAppContext) {
     let ui = boot(cx);

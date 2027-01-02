@@ -62,6 +62,7 @@ use super::words::{
     CommitBar, commit_bar, failed_txn_what, pid_word, short_version_line, txn_count_line,
 };
 use super::{TerminalEvent, TerminalTab};
+pub(in crate::tab) use statement::QueryText;
 use crate::block::{self, Block, CodeRunStep, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
 use crate::highlight;
 use crate::prompt::{self, PillKind, Tone, TxnShown};

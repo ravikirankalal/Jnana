@@ -36,6 +36,9 @@ fn main() {
     // forward.
     let application = gpui_kit::application().with_assets(jnana_ui::JnanaAssets).with_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
     application.on_reopen(jnana::reopen);
+    // Before AppKit's delegate is set: a log out, or the Dock's Quit, is put
+    // to the user when quitting would lose something.
+    jnana::quit_events::install();
     application.run(move |cx: &mut App| {
             gpui_kit::init(cx);
             jnana::init(cx);
@@ -61,10 +64,11 @@ fn main() {
                 Ok(opened) => opened,
                 Err(e) => {
                     say_the_window_would_not_open(&format!("{e:#}"));
-                    cx.quit();
+                    jnana::quit_now(cx);
                     return;
                 }
             };
+            jnana::quit_events::attach(_window.into(), cx);
             // Agents over MCP: listens while Preferences › Agents allows it.
             #[cfg(unix)]
             jnana::agents::start(_window, _startup.clone(), cx);

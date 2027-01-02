@@ -98,6 +98,7 @@ impl RenderOnce for AllowChip {
                         // sizes to its content, so the words carry the
                         // limit (the menu's 21 rem less its check column
                         // and padding).
+                        // Its `Label` node names the menu's item, once.
                         words(label.clone()).id(("allow-kind", ix)).secondary(detail.clone()).text_sm().max_w(rems(17.5)).whitespace_normal()
                     });
                     menu = menu.item(item.checked(on).on_click(move |_, window, cx| toggle(window, cx)));

@@ -27,11 +27,12 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subs
 use jnana_connections::{ProfileEvent, ProfileStore};
 use uuid::Uuid;
 
-pub use autosave::{AutosaveEvent, Autosaver, NOT_UTF8, SaveState, not_utf8, read_script, write_script};
+pub use autosave::{AutosaveEvent, Autosaver, BOM, NOT_UTF8, SaveState, has_bom, not_utf8, read_script, removing, without_bom, write_script};
+pub use fsio::canonical;
 pub use header::{ScriptHeader, parse_header, write_header};
 pub use settings::SaveNewMode;
 pub use view::{SCRIPTS_TREE_CONTEXT, ScriptsView, ScriptsViewEvent};
-pub use watch::{DiskChange, FileWatch, forget_contents, is_own_contents, move_contents, note_contents, watch};
+pub use watch::{DiskChange, FileWatch, forget_contents, move_contents, note_contents, watch};
 
 struct GlobalScripts(Entity<Scripts>);
 impl Global for GlobalScripts {}

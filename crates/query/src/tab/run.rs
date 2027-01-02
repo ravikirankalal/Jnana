@@ -67,7 +67,20 @@ pub(super) fn shown_script(script: &str) -> String {
 }
 
 impl QueryTab {
+    /// A press: yours, unless it is made as an agent's
+    /// ([`Self::set_next_run_reason`] to [`Self::end_agent_press`]).
     pub(super) fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        let by_agent = std::mem::take(&mut self.reason_is_new);
+        self.begin(kind, Some(by_agent), window, cx);
+    }
+
+    /// The same run going on (its connection came, its question was
+    /// answered): no press, so it stays whose it was.
+    pub(super) fn resume(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin(kind, None, window, cx);
+    }
+
+    fn begin(&mut self, kind: RunKind, by_agent: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         // Every run (keys, buttons, the gutter) closes the suggestions.
         self.clear_suggestions(cx);
         // While more rows load, nothing runs, and nothing of this press is
@@ -76,6 +89,25 @@ impl QueryTab {
             self.next_run_reason = None;
             self.preconfirmed = None;
             return;
+        }
+        // A run waiting for its connection is its starter's. An agent's press
+        // doesn't join yours; yours takes the place of an agent's, which is
+        // told its run didn't start.
+        if let Some(by_agent) = by_agent
+            && self.is_waiting_for_connection()
+        {
+            if by_agent && self.run_by.is_none() {
+                self.next_run_reason = None;
+                return;
+            }
+            if !by_agent && self.run_by.is_some() {
+                self.end_wait(cx);
+                self.pending = None;
+                // Nor its answered questions: on the same statement, you
+                // are still asked yours.
+                self.preconfirmed = None;
+                self.agent_wait_replaced = true;
+            }
         }
         // A new run of its own: not the rest of a stopped file run (nor one
         // that waits in line for a connection).
@@ -89,15 +121,21 @@ impl QueryTab {
             self.left = None;
             self.commit_allowed_for = None;
         }
+        // Your press carries no agent's reason, nor its answered questions,
+        // whatever was left behind (its wait failed, or you ended it).
+        let fresh = self.running.is_none() && self.confirming.is_none() && !self.append_outputs;
+        if fresh && by_agent == Some(false) {
+            self.next_run_reason = None;
+            self.preconfirmed = None;
+        }
         // A run no agent gave a reason for is held to no agent's card.
-        if self.next_run_reason.is_none() && self.running.is_none() && self.confirming.is_none() && !self.append_outputs {
+        if self.next_run_reason.is_none() && fresh {
             self.card = None;
         }
-        // Who runs it: an agent gives a reason for each of its runs
-        // ([`Self::set_next_run_reason`]) and works under its strip; the
-        // rest (the continuation of a stopped file run included) keep it.
-        if self.running.is_none() && self.confirming.is_none() && !self.append_outputs {
-            self.run_by = self.next_run_reason.as_ref().map(|_| self.agent_strip.as_ref().map_or_else(|| "The agent".to_string(), |s| s.agent.clone()));
+        // Who runs it is who pressed; a run going on keeps its starter.
+        if fresh && let Some(by_agent) = by_agent {
+            self.run_by = by_agent.then(|| self.agent_strip.as_ref().map_or_else(|| "The agent".to_string(), |s| s.agent.clone()));
+            self.run_by_you = !by_agent;
         }
         // An earlier answer is for this statement's run only.
         if self.preconfirmed.as_ref().is_some_and(|(ix, _)| kind != RunKind::Numbered(*ix)) {
@@ -117,7 +155,7 @@ impl QueryTab {
         if kind != RunKind::Table {
             let tab = cx.entity().downgrade();
             let again = move |window: &mut Window, cx: &mut App| {
-                _ = tab.update(cx, |tab, cx| tab.start(kind, window, cx));
+                _ = tab.update(cx, |tab, cx| tab.resume(kind, window, cx));
             };
             if !self.results_ui.update(cx, |c, cx| c.allow_user_run(again, window, cx)) {
                 return;
@@ -137,7 +175,7 @@ impl QueryTab {
     /// letters is sent. A file run stops before the first one; `None`:
     /// nothing is sent, and the tab says why.
     fn before_unreadable(&mut self, kind: RunKind, cx: &mut Context<Self>) -> Option<RunKind> {
-        if kind == RunKind::Table || !self.not_utf8() {
+        if kind == RunKind::Table || !self.has_unread_letters() {
             return Some(kind);
         }
         let file = match kind {
@@ -192,6 +230,8 @@ impl QueryTab {
         // statements it replays (and race the reconnect).
         if self.running.is_some() || self.awaiting_reconnect.is_some() || self.is_paging(cx) {
             if self.running.is_some() {
+                // A reason that started nothing marks nothing later.
+                self.next_run_reason = None;
                 self.run_ignored = true;
                 cx.notify();
             } else if self.awaiting_reconnect.is_some() {
@@ -345,7 +385,7 @@ impl QueryTab {
         };
         // A part of a file run that asks keeps its place through a wait.
         let Some(lease) = self.lease_or_wait(id, statement, window, cx, move |this, window, cx| {
-            if this.confirm_stop.is_some() || this.sqlplus_stop.is_some() || this.unread_rest.is_some() { this.start_checked(kind, window, cx) } else { this.start(kind, window, cx) }
+            if this.confirm_stop.is_some() || this.sqlplus_stop.is_some() || this.unread_rest.is_some() { this.start_checked(kind, window, cx) } else { this.resume(kind, window, cx) }
         }) else {
             return;
         };

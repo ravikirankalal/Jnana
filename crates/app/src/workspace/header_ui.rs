@@ -1042,10 +1042,8 @@ fn switcher_menu(
                 if let Some(word) = &row.down {
                     label.push_str(&format!(", {}", word.label()));
                 }
-                h_flex()
-                    .id(SharedString::from(format!("switcher-row-{}", row.id)))
+                jnana_ui::system::named_in_menu(h_flex().id(SharedString::from(format!("switcher-row-{}", row.id))), label)
                     .test_support()
-                    .aria_label(SharedString::from(label))
                     .w_full()
                     .min_w_0()
                     .gap(rems(0.5))

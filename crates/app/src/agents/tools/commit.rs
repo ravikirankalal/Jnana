@@ -40,14 +40,15 @@ pub(in crate::agents) async fn commit_now(tab: &Entity<TerminalTab>, commit: &st
     }
     let connection = cx.update(|cx| tab.read(cx).connection());
     if !started {
-        let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+        let txn = cx.update(|cx| super::transaction_in(tab.read(cx), cx));
         let mut held = held_commit_answer(commit, txn);
         // Nothing open: nothing to commit, and nothing to wait for (P20-7).
         if held["commit"]["status"] != json!("waits_for_user") {
             return held;
         }
+        let wait = if held["commit"].get("next").is_some() { " Call wait_transaction." } else { "" };
         held["commit"]["message"] = json!(format!(
-            "Your commits are always allowed here, but this transaction can't commit by itself (it holds the user's writes too, or it failed), so your {commit} wasn't run: it waits for the user's Commit or Roll back. Call wait_transaction."
+            "Your commits are always allowed here, but this transaction can't commit by itself (it holds the user's writes too, or it failed), so your {commit} wasn't run: it waits for the user's Commit or Roll back.{wait}"
         ));
         return held;
     }
@@ -129,7 +130,16 @@ pub(in crate::agents) fn split_held_commit(
             match hold_commit(&sql, engine) {
                 HeldCommit::None => (sql, None, allowed),
                 HeldCommit::AtEnd { rest, commit } => (rest, Some(commit), allowed),
-                HeldCommit::InMiddle(commit) => return Err(commit_in_middle(&commit, &agent)),
+                HeldCommit::InMiddle(commit) => {
+                    let refused = commit_in_middle(&commit, &agent);
+                    // In the user's own terminal nothing of it runs and there
+                    // is no wait to call (#230).
+                    return Err(if cx.update(|cx| tab.read(cx).agent_name().is_none()) {
+                        refused.hint(format!("The open transaction is the user's, so {agent} can't commit it: run your statements in a terminal of your own (run with connection, without terminal)."))
+                    } else {
+                        refused
+                    });
+                }
             }
         }
         _ => (sql, None, None),
@@ -153,15 +163,17 @@ pub(in crate::agents) fn users_txn_refusal(tab: &Entity<TerminalTab>, cx: &App) 
         return None;
     }
     let t = tab.read(cx);
+    // wait_transaction takes only an agent's terminals: in the user's own it
+    // isn't named (#230).
     let elsewhere = match t.agent_name() {
-        Some(_) => "Run it in another terminal (open_terminal, then run with its terminal)".to_string(),
+        Some(_) => "Run it in another terminal (open_terminal, then run with its terminal), or call wait_transaction".to_string(),
         None => {
             let connection = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).map(|p| p.display_name()).unwrap_or_default();
             format!("Run it in a terminal of your own (run with connection \"{connection}\", without terminal)")
         }
     };
     let why = if t.took_agents_txn() { super::TAKEN } else { "The user has a transaction open in this terminal" };
-    Some(err(Code::NeedsUser, format!("{why}: nothing was run here. {elsewhere}, or call wait_transaction.")))
+    Some(err(Code::NeedsUser, format!("{why}: nothing was run here. {elsewhere}.")))
 }
 
 /// A run whose whole input was the agent's COMMIT, held by Confirm commits
@@ -176,7 +188,9 @@ pub(in crate::agents) async fn run_held_commit_only(args: &Value, tab: &Entity<T
     let out = if let Some((agent, since)) = allowed {
         commit_now(tab, commit, agent, since, Some(step), true, Some(args), t, cx).await
     } else {
-        let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+        // As the terminal tells it: in the user's own there is nothing to
+        // wait on by tool.
+        let txn = cx.update(|cx| super::transaction_in(tab.read(cx), cx));
         held_commit_answer(commit, txn)
     };
     // Live QA C8: this answer had no `blocks` (the agent's code threw
@@ -197,6 +211,14 @@ pub(in crate::agents) async fn run_held_commit_only(args: &Value, tab: &Entity<T
         _ => "not committed",
     };
     cx.update(|cx| crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome.into()), cx)));
+    // Its line says how the transaction ended, once it does.
+    if outcome == "waits for your Commit" {
+        cx.update(|cx| {
+            if let Some(key) = tab.read(cx).session_key() {
+                crate::agents::held_commits::waits(key, connection, entry, "waits for your Commit", cx);
+            }
+        });
+    }
     out["step"] = json!(step);
     out
 }
@@ -375,19 +397,27 @@ pub(in crate::agents) fn commit_in_middle(commit: &str, agent: &str) -> AgentErr
 /// sends the agent to wait_transaction on nothing.
 pub(in crate::agents) fn held_commit_answer(commit: &str, transaction: Option<Value>) -> Value {
     let Some(transaction) = transaction.filter(|t| t.get("open").and_then(Value::as_bool) != Some(false)) else { return nothing_to_commit(commit) };
-    let transaction = Some(transaction);
     let mut v = json!({
         "commit": {
             "status": "waits_for_user",
-            "message": format!("The transaction is the user's to commit or roll back, so your {commit} wasn't run: it waits for them. Call wait_transaction to hear how it ends."),
-            "next": "wait_transaction",
+            "message": format!("The transaction is the user's to commit or roll back, so your {commit} wasn't run: it waits for them."),
         },
         "not_run": [commit],
     });
-    if let Some(txn) = transaction {
-        v["transaction"] = txn;
+    // Told as in the user's own terminal (no `next`): there is nothing of it
+    // the agent can wait on by tool (#230).
+    if !in_the_users_terminal(&transaction) {
+        v["commit"]["message"] = json!(format!("The transaction is the user's to commit or roll back, so your {commit} wasn't run: it waits for them. Call wait_transaction to hear how it ends."));
+        v["commit"]["next"] = json!("wait_transaction");
     }
+    v["transaction"] = transaction;
     v
+}
+
+/// Whether [`super::transaction_in`] told `txn` as one in the user's own
+/// terminal: the user's, with no wait to call.
+fn in_the_users_terminal(txn: &Value) -> bool {
+    txn["opened_by"] == "user" && txn.get("next").is_none()
 }
 
 /// A COMMIT with no transaction open: nothing to commit, so Jnana didn't

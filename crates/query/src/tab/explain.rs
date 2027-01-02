@@ -34,7 +34,14 @@ impl QueryTab {
         if self.is_table_tab() {
             return;
         }
-        let req = self.run_request(cx);
+        // Nor does its wait stand under the last run's agent (one of the
+        // agent's going or waiting keeps its name).
+        if !self.is_running() && !self.is_waiting_for_connection() && self.confirming.is_none() {
+            self.run_by = None;
+            self.run_by_you = true;
+        }
+        // Explain is yours alone: never tagged with an agent's step here.
+        let req = RunRequest { agent: None, ..self.run_request(cx) };
         self.explain_with(analyze, req, window, cx);
     }
 
@@ -67,7 +74,7 @@ impl QueryTab {
         // of the connection the tab got.
         let statement = self.cursor_statement;
         let Some(lease) = self.lease_or_wait(id, statement, window, cx, move |this, window, cx| {
-            let req = RunRequest { token: None, ..this.run_request(cx) };
+            let req = RunRequest { token: None, agent: None, ..this.run_request(cx) };
             this.explain_with(analyze, req, window, cx)
         }) else {
             return;
@@ -125,7 +132,7 @@ impl QueryTab {
                         let tab = cx.entity().downgrade();
                         this.ask_confirmation(confirmation, window, cx, |_, _| {}, move |token, window, cx| {
                             _ = tab.update(cx, |tab, cx| {
-                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..tab.source_request() };
+                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn, agent: None, ..tab.source_request() };
                                 tab.explain_with(analyze, req, window, cx);
                             });
                         });

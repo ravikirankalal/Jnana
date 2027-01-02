@@ -161,7 +161,19 @@ impl TerminalTab {
     pub fn took_agents_txn(&self) -> bool {
         let Some(from) = self.txn_block else { return false };
         let blocks = self.blocks.iter().filter(|b| b.id >= from);
-        you_ran(blocks.clone()) && agent_opened(blocks, self.engine).is_some()
+        you_ran(blocks.clone()) && self.opening_agent(blocks).is_some()
+    }
+
+    /// The agent whose statement opened the transaction, `blocks` being those
+    /// since it was first seen. The session says whether an agent's did; their
+    /// order can't (yours may have no block, or come late). With no session
+    /// (a simulated terminal), the blocks' own words are all there is.
+    fn opening_agent<'a>(&self, blocks: impl Iterator<Item = &'a crate::Block> + Clone) -> Option<String> {
+        let Some(session) = self.session() else { return agent_opened(blocks, self.engine) };
+        if !session.agent_opened_txn() {
+            return None;
+        }
+        blocks.filter(|b| b.run_by == block::RunBy::Agent).find_map(|b| b.agent.as_ref().map(|a| a.name.clone()))
     }
 
     /// The agent whose own transaction is open here: it began it on
@@ -175,7 +187,14 @@ impl TerminalTab {
         if self.session().is_some_and(|s| s.persons_change_open()) {
             return None;
         }
-        agent_began(self.blocks.iter().filter(|b| b.id >= from), self.engine)
+        let blocks = self.blocks.iter().filter(|b| b.id >= from);
+        if self.session().is_none() {
+            return agent_began(blocks, self.engine);
+        }
+        if you_ran(blocks.clone()) {
+            return None;
+        }
+        self.opening_agent(blocks)
     }
 
     /// Whether `sql` (one input) begins a transaction on purpose before

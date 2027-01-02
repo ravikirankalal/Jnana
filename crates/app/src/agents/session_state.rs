@@ -117,7 +117,7 @@ fn state_json(connection: Uuid, state: &str, why: Option<String>, cx: &App) -> V
 /// The connection's own state, for a file or table tab.
 fn connection_word(connection: Uuid, cx: &App) -> (&'static str, Option<String>) {
     let registry = ConnectionRegistry::global(cx).read(cx);
-    if registry.is_lost(connection) {
+    if super::tools::connection_lost(registry, connection) {
         return ("lost", None);
     }
     if registry.waits_for_keychain(connection) {

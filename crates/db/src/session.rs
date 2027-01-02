@@ -415,12 +415,19 @@ impl SessionCore {
                     // gives a transaction its id at `SAVEPOINT`, before the
                     // first write, and keeps it after `ROLLBACK TO`.
                     let server = match server {
-                        Some(ServerTxn::Open { wrote: true }) if SavepointOp::of(&statement).is_some() => Some(ServerTxn::Open { wrote: false }),
+                        // With none tracked, a savepoint alone opens none.
+                        Some(ServerTxn::Open { wrote: true }) if SavepointOp::of(&statement).is_some() => {
+                            before.is_some().then_some(ServerTxn::Open { wrote: false })
+                        }
                         server => server,
                     };
                     self.finished(statement, class, step, origin, purpose, ok, rows_changed, server_rolled_back, now, policy, &mut out);
+                    // Nor is one opened from what the server says after a
+                    // statement of Jnana's own.
+                    let own_open = origin != Origin::User && self.txn.is_none() && server == Some(ServerTxn::Open { wrote: false });
                     if let Some(server) = server
                         && purpose == Purpose::Statement
+                        && !own_open
                     {
                         self.merge_server(server, before, now, policy, &mut out);
                     }
@@ -774,8 +781,9 @@ impl SessionCore {
     ///   where it isn't known that nothing was written it may have (the
     ///   savepoint statements themselves write nothing);
     /// - **open, wrote, writes counted:** as counted;
-    /// - **open without writes** (MySQL: a read in an open transaction): as
-    ///   counted;
+    /// - **open without writes:** as counted. With none tracked (MySQL: a
+    ///   `SET @x = f()` with autocommit off), the transaction opens
+    ///   (`Implicit`): the server's word, not the statement's, says one is;
     /// - **none, with writes counted or uncounted:** it ended on the server
     ///   (a raw COMMIT the parser did not read; a read-only PL/SQL block
     ///   counted as a write). The counts clear: a transaction this
@@ -817,7 +825,14 @@ impl SessionCore {
                     t.writes.uncounted = true;
                 }
             }
-            ServerTxn::Open { wrote: false } => {}
+            // One the server reports and the statement's words didn't open
+            // (MySQL: `SET @x = f()`): it is there, and is the one's who ran
+            // the statement.
+            ServerTxn::Open { wrote: false } => {
+                if self.txn.is_none() {
+                    self.open_txn(TxnOrigin::Implicit, now, policy, out);
+                }
+            }
             ServerTxn::None => {
                 let Some(t) = &self.txn else { return };
                 if t.writes.is_empty() && !t.writes.uncounted {
@@ -1510,8 +1525,12 @@ mod tests {
     fn the_server_without_writes_leaves_the_counts() {
         let engine = Engine::MySql;
         let mut h = Harness::new();
-        // A read in an open InnoDB transaction: nothing opens.
-        h.checked("SELECT * FROM t FOR UPDATE", engine, true, 0, ServerTxn::Open { wrote: false });
+        // The server says one is open after a statement whose words opened
+        // none (`SET @x = f()`): it is open, nothing counted.
+        h.checked("SET @x = f()", engine, true, 0, ServerTxn::Open { wrote: false });
+        let t = h.txn();
+        assert_eq!((t.opened_by, t.writes.len(), t.uncounted()), (TxnOrigin::Implicit, 0, false));
+        h.checked("ROLLBACK", engine, true, 0, ServerTxn::None);
         assert!(h.core.snapshot().txn.is_none());
         h.checked("START TRANSACTION", engine, true, 0, ServerTxn::None);
         h.checked("DELETE FROM t WHERE 1 = 0", engine, true, 0, ServerTxn::Open { wrote: false });

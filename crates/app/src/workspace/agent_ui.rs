@@ -724,6 +724,7 @@ impl Workspace {
                     block,
                     agent: actor,
                     waited: e.waited,
+                    ended_by: e.ended_by.clone(),
                 };
                 let mut line = Line::new(ix, at, facts);
                 // Another agent's refusal is not the panel's agent's, whose

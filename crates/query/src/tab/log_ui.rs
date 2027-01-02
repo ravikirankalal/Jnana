@@ -733,6 +733,14 @@ impl QueryTab {
                 commands = drawn.command_menu();
                 opener = drawn.opener();
             }
+            // A very long statement builds the lines near the view alone.
+            let (lines, at) = (drawn.statement_len(), drawn_blocks.len());
+            let width = self.log.scroll.bounds().size.width;
+            let sight = self.log.sights.entry(key.clone()).or_default().frame(at as u64, lines, width, &self.log.scroll, window.current_view(), cx);
+            let drawn = match sight {
+                Some(sight) => drawn.in_sight(sight),
+                None => drawn,
+            };
             let tab = cx.weak_entity();
             let first = keys.first() == Some(key);
             let key = key.clone();

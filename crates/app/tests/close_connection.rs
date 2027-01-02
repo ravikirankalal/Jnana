@@ -191,8 +191,10 @@ fn two_tables_of_one_name_are_told_apart(cx: &mut TestAppContext) {
     }
     ui.click(cx, "tab-list");
     ui.look(cx, |w, _| {
+        // Each row's name is its value, which the menu's item takes.
+        let rows: Vec<String> = (0..8).filter_map(|ix| w.try_find(format!("tab-list-row-{ix}")).and_then(|row| row.value().map(str::to_string))).collect();
         for name in ["public.orders", "lab.orders"] {
-            assert!(has_visible_label(w, name), "{name} in the list");
+            assert!(rows.iter().any(|row| row == name), "{name} in the list: {rows:?}");
         }
     });
     ui.press(cx, "escape");
@@ -742,6 +744,128 @@ fn one_file_in_two_tabs_never_loses_either_text(cx: &mut TestAppContext) {
     cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx)));
 }
 
+/// Text a changed file may not take is drafted while it is typed, so that a
+/// crash doesn't lose it.
+#[gpui_kit::test]
+fn held_text_is_drafted_while_typing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let (tab, path, _) = a_script_changed_on_disk(&ui, cx, "typing.sql");
+    ui.type_text(cx, " -- more");
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    // Nothing quit or closed: what the session names is what a crash leaves.
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    let draft = saved.tabs.iter().find_map(|t| match t {
+        jnana::restore::SavedTab::Draft(draft) => Some(draft.clone()),
+        _ => None,
+    });
+    assert_eq!(draft.map(|d| std::fs::read_to_string(d).unwrap()), Some(text));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;");
+}
+
+/// A file opened by its name and through a link is one file to both tabs.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn two_spellings_of_a_file_are_one(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let dir = config_dir().join(format!("linked-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (path, link) = (dir.join("real.sql"), dir.join("link.sql"));
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let open = |cx: &mut TestAppContext, path: &std::path::Path| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, path, window, cx)));
+        ui.front(cx)
+    };
+    let a = open(cx, &path);
+    let b = open(cx, &link);
+    assert_ne!(a, b);
+    ui.type_text(cx, " -- through the link");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(a.read_with(cx, |t, cx| t.sql(cx)), b.read_with(cx, |t, cx| t.sql(cx)));
+}
+
+/// The cursor comes back where it stood, after a quit and a new start.
+#[gpui_kit::test]
+fn the_cursor_comes_back_where_it_was(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let dir = config_dir().join(format!("place-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("place.sql");
+    std::fs::write(&path, "SELECT 1;\nSELECT 2;\nSELECT 3;\n").unwrap();
+    // Tests beside this one write the shared places file with their own tabs.
+    cx.update(|cx| jnana::keep_places_in_for_test(dir.clone(), cx));
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+    let tab = ui.front(cx);
+    ui.act(cx, |_, cx| {
+        let editor = tab.read(cx).editor().clone();
+        editor.update(cx, |editor, cx| editor.set_selected_range(14..14, cx));
+    });
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+
+    let again = boot_bare(next, false);
+    next.update(|cx| jnana::keep_places_in_for_test(dir.clone(), cx));
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    let back = again.tabs(next).into_iter().find(|t| t.read_with(next, |t, _| t.file_path() == Some(path.as_path()))).expect("the file's tab");
+    assert_eq!(back.read_with(next, |t, cx| t.editor().read(cx).cursor()), 14, "the place was kept and read");
+    // A tab closed and reopened comes back at its place too.
+    again.press(next, "secondary-w");
+    again.press(next, "secondary-shift-t");
+    let reopened = again.front(next);
+    assert_eq!(reopened.read_with(next, |t, cx| t.editor().read(cx).cursor()), 14);
+}
+
+/// A script another program deleted: closing asks and never brings the file
+/// back, quitting keeps the text, ⌘S writes it again at its place.
+#[gpui_kit::test]
+fn a_deleted_file_s_text_is_never_lost_nor_brought_back_unasked(cx: &mut TestAppContext, next: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let dir = config_dir().join(format!("deleted-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open_deleted = |cx: &mut TestAppContext, name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, "SELECT 1;").unwrap();
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+        std::fs::remove_file(&path).unwrap();
+        path
+    };
+
+    let closed = open_deleted(cx, "closed.sql");
+    ui.press(cx, "secondary-w");
+    assert!(there(&ui, cx, "unsaved-save"), "closing asks");
+    ui.click(cx, "unsaved-dont-save");
+    assert!(!closed.exists());
+
+    let saved_again = open_deleted(cx, "saved.sql");
+    ui.press(cx, "secondary-s");
+    assert_eq!(std::fs::read_to_string(&saved_again).unwrap(), "SELECT 1;");
+
+    let quit = open_deleted(cx, "quit.sql");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_quit(window, cx)));
+    assert!(!there(&ui, cx, "quit-warning"), "the text is kept");
+    assert!(!quit.exists(), "not brought back");
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    let again = boot_bare(next, false);
+    let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
+    again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    next.run_until_parked();
+    assert!(again.tabs(next).iter().any(|t| t.read_with(next, |t, cx| t.file_path().is_none() && t.sql(cx) == "SELECT 1;")), "the text came back");
+    assert!(!quit.exists());
+}
+
 /// Delete connection says when text typed there goes with it, and only then.
 #[gpui_kit::test]
 fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {
@@ -918,6 +1042,8 @@ fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
     assert_eq!(said(&ui, cx), "orders.sql changed on disk: not saved");
     assert_eq!(disk(&path), "SELECT 2;");
 
+    assert!(!there(&ui, cx, "status-saved"), "its file hasn't the tab's text");
+
     // The output maximized: the bar is out of sight, and comes back with
     // the question. Cancel writes nothing and gives the editor the keys.
     command(&ui, cx, ShellCommand::MaximizeOutput);
@@ -940,6 +1066,7 @@ fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
     ui.click(cx, "ok");
     assert!(disk(&path).contains("mine"), "Replace");
     assert!(!there(&ui, cx, "disk-keep"));
+    assert!(!there(&ui, cx, "save-status"), "Save all's \"not saved\" is no longer true");
 
     // The bar's own button is the answer.
     cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("SELECT 4;", cx)));

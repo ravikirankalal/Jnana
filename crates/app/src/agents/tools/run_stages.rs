@@ -41,7 +41,8 @@ pub(in crate::agents) fn name_statements(args: &Value, tab: &Entity<TerminalTab>
 /// The user's terminal may not be open yet (restored ones open when shown):
 /// bring it forward and wait for its connection.
 pub(in crate::agents) async fn open_guest_terminal(tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
-    if cx.update(|cx| tab.read(cx).session().is_none()) {
+    // (A real terminal with no session is never open.)
+    if cx.update(|cx| tab.read(cx).session().is_none() && !linked(tab.read(cx))) {
         show_tab(tab, t, cx)?;
         cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
         let begun = Instant::now();

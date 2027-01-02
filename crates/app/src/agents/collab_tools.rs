@@ -120,7 +120,7 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
         out["stopped_at_step"] = json!(at);
         out["not_run_steps"] = json!((at + 1..steps.len()).collect::<Vec<_>>());
         out["message"] = json!(format!(
-            "Step {at} stopped at a question for the user (or they declined it); the steps after it didn't run. Collect its request with wait if it has one, then call again for the rest."
+            "Step {at} waits for the user (a question, or a COMMIT held for them), or they declined it; the steps after it didn't run. Collect its request with wait if it has one, then call again for the rest."
         ));
     }
     Ok(out)
@@ -134,7 +134,8 @@ fn opened_by(yours: bool) -> &'static str {
 /// Whether a step's answer `v` waits for the user's answer (Run it, Run
 /// anyway): its request to collect.
 fn step_waits(v: &Value) -> bool {
-    matches!(v["status"].as_str(), Some("needs_user" | "no_answer")) || v["pending"] == json!(true)
+    // A held COMMIT waits too, a file's (`status`) or a terminal's.
+    matches!(v["status"].as_str(), Some("needs_user" | "no_answer" | "waits_for_user")) || v["commit"]["status"] == json!("waits_for_user") || v["pending"] == json!(true)
 }
 
 /// Whether a batch ends at step answer `v`, whatever stop_on_error says:
@@ -354,8 +355,25 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 // next: wait_transaction after Release).
                 // {open: false} when none is open, as files say it (live
                 // MariaDB retest: terminals said null).
+                // In the user's terminal, one holding only this agent's own
+                // writes is told as its run answers tell it: its to end.
+                // Of this session, not merely of its program: another session
+                // of the same program is not told to commit it.
+                let open = t.session_key().and_then(|key| registry.txn(key)).map(|x| x.id);
+                let own = !yours && me.is_some() && t.agent_own_txn() == me && open.is_some() && super::unsaved::builds_on(client, t.session_key(), cx) == open;
                 let transaction = super::tools::transaction_of(t.session_key(), t.connection(), cx)
-                    .map_or_else(|| json!({ "open": false }), |txn| if yours { txn } else { users_transaction(txn) });
+                    .map_or_else(
+                        || json!({ "open": false }),
+                        |txn| {
+                            if yours {
+                                txn
+                            } else if own {
+                                super::tools::transaction_in(t, cx).unwrap_or(txn)
+                            } else {
+                                users_transaction(txn)
+                            }
+                        },
+                    );
                 json!({
                     // 14k: what you have, before opening more; 14g: t1, t2…
                     "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),
@@ -453,7 +471,7 @@ fn users_transaction(txn: Value) -> Value {
         "writes": txn.get("writes").cloned().unwrap_or(Value::Null),
         "rows_changed": txn.get("rows_changed").cloned().unwrap_or(Value::Null),
         "owner": "user",
-        "message": "The user's transaction, in a tab you can't run in: nothing for you to do. Don't wait on it, commit or roll it back.",
+        "message": "The user's transaction, in a terminal that isn't yours: nothing for you to do. Don't wait on it, commit or roll it back.",
     })
 }
 
@@ -475,12 +493,17 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
     let (title, running, writes, production) = cx.update(|cx| {
         let tb = tab.read(cx);
-        let production = jnana_connections::ConnectionRegistry::global(cx)
-            .read(cx)
-            .profile(tb.connection())
-            .is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
-        // Writes the parser couldn't count are never "0 writes".
-        (tb.title().to_string(), tb.is_running(), tb.txn(cx).map(|x| if x.uncounted { x.writes.max(UNCOUNTED) } else { x.writes }), production)
+        let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(tb.connection());
+        let production = profile.is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
+        let unknown = profile.is_some_and(|p| super::wait_tools::zero_is_unknown(p.engine));
+        // Writes the parser couldn't count are never "0 writes", nor is a 0
+        // that can't be vouched for.
+        let writes = tb.txn(cx).map(|x| match (x.uncounted, x.writes) {
+            (true, n) => n.max(UNCOUNTED),
+            (false, 0) if unknown => UNKNOWN_ZERO,
+            (false, n) => n,
+        });
+        (tb.title().to_string(), tb.is_running(), writes, production)
     });
     close_refusal(&title, running, writes, force, production)?;
     // Closing ends the session: not over the user's own statement or change,
@@ -609,6 +632,8 @@ fn step_failed(v: &Value) -> bool {
 /// `close_refusal`'s write count for a transaction whose writes the parser
 /// couldn't count (phase 14n).
 const UNCOUNTED: usize = usize::MAX;
+/// The same for 0 counted where that is no proof of none (MySQL).
+const UNKNOWN_ZERO: usize = usize::MAX - 1;
 
 pub(super) fn close_refusal(title: &str, running: bool, writes: Option<usize>, force: bool, production: bool) -> Result<(), AgentError> {
     if !running && writes.is_none() {
@@ -621,6 +646,7 @@ pub(super) fn close_refusal(title: &str, running: bool, writes: Option<usize>, f
         (true, _) => "a statement is still running there".to_string(),
         (false, Some(0)) => "its transaction is open (0 writes: ROLLBACK or force-close loses nothing)".to_string(),
         (false, Some(UNCOUNTED)) => "its transaction is open (writes not counted)".to_string(),
+        (false, Some(UNKNOWN_ZERO)) => format!("its transaction is open: {}; ROLLBACK or force-close undoes whatever it holds", super::wait_tools::WRITES_UNKNOWN),
         (false, Some(1)) => "its transaction is open (1 write)".to_string(),
         (false, Some(n)) => format!("its transaction is open ({n} writes)"),
         (false, None) => unreachable!("checked above"),

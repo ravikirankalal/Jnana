@@ -951,7 +951,8 @@ impl QueryTab {
         // borrowed again (it is free, else held by this tab).
         let key = self.own_session_key(cx);
         let Some(lease) = self.lease_for_replay(key, epoch, cx) else { return };
-        let req = self.run_request(cx);
+        // Your press: never tagged with an agent's step here.
+        let req = RunRequest { agent: None, ..self.run_request(cx) };
         self.start_replay(lease, epoch, req, window, cx);
     }
 
@@ -1001,7 +1002,7 @@ impl QueryTab {
                     this.ask_confirmation(confirmation, window, cx, |_, _| {}, move |token, window, cx| {
                         _ = tab.update(cx, |tab, cx| {
                             let Some(lease) = tab.lease_for_replay(key, epoch, cx) else { return };
-                            let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..tab.source_request() };
+                            let req = RunRequest { token: Some(token), expect_epoch, expect_txn, agent: None, ..tab.source_request() };
                             tab.start_replay(lease, epoch, req, window, cx);
                         });
                     });
@@ -1089,6 +1090,8 @@ impl QueryTab {
         if kind == RunKind::Table {
             self.pending = Some(kind);
         } else {
+            // Nothing starts: an agent's reason goes with it.
+            self.next_run_reason = None;
             let name = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
             self.show_problem(&format!("{name} isn’t connected"), Some("Connect it first: click its tab, or Connect in the window.".into()), cx);
         }
@@ -1171,7 +1174,10 @@ impl QueryTab {
         let open = writers.is_some() || ConnectionRegistry::global(cx).read(cx).txn(key).is_some();
         let writers = writers.unwrap_or_default();
         let agents = !self.users_ran && writers.iter().all(Option::is_some) && (self.agents_txn || !writers.is_empty());
-        open && !agents
+        // One the session says is the person's, whatever run it was first
+        // seen at (found open on the server, MySQL).
+        let persons = || ConnectionRegistry::global(cx).read(cx).user_session(key).is_some_and(|s| s.persons_change_open());
+        open && (!agents || persons())
     }
 
     /// Whether an agent's run of statements `first..=last` (1-based) here
@@ -1309,7 +1315,7 @@ impl QueryTab {
                 // listed as undone (phase 23). It does not open the panel —
                 // a commit is what the user asked for, not news that
                 // interrupts them.
-                let held = crate::txn::TxnHeld { writes: None, writers, inside: false, prepared: false };
+                let held = crate::txn::TxnHeld { writes: None, writers, inside: false, prepared: false, unknown: false };
                 let row = super::not_sent::transaction_ended(TxnEnding::Committed, &line, &held);
                 self.add_not_sent(row, false, cx);
                 self.messages.push(Message::new(Tone::Success, line, None));

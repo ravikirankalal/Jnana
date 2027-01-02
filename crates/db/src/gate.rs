@@ -233,8 +233,9 @@ pub enum Guard {
     /// Run as is: already in a transaction, a session or transaction
     /// statement, or not a confirm-commits connection.
     None,
-    /// PostgreSQL `BEGIN READ ONLY` / MySQL `START TRANSACTION READ ONLY`,
-    /// the statement, then `ROLLBACK` (decision D1).
+    /// PostgreSQL `BEGIN READ ONLY`, the statement, then `ROLLBACK` / MySQL
+    /// `START TRANSACTION READ ONLY`, the statement, then `COMMIT`, which
+    /// keeps only temporary tables' rows (decision D1).
     ReadTxn,
     /// PostgreSQL `BEGIN` / MySQL `START TRANSACTION`: the transaction
     /// waits for Commit (`TxnOrigin::Confirming`).
@@ -759,7 +760,9 @@ fn fold(in_txn: bool, stmt: &str, engine: Engine, adds_begin: bool) -> bool {
 /// guard's ROLLBACK), and so does a PostgreSQL statement that cannot run in a
 /// transaction block (`VACUUM`…: Jnana asks before it, as for DDL that
 /// commits by itself). A read-only connection has the server's read-only
-/// mode and needs no wrap.
+/// mode and needs no wrap, but for a MySQL read: autocommit is off there too,
+/// so it is ended like any other, else it would leave a transaction open and
+/// later reads would see the first one's snapshot.
 ///
 /// A read pays no extra round trip when its text calls nothing that could
 /// write (keywords and listed built-ins only): PostgreSQL gets it alone, and
@@ -771,7 +774,8 @@ fn fold(in_txn: bool, stmt: &str, engine: Engine, adds_begin: bool) -> bool {
 /// typed SQL and Jnana's own, Production included.
 pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_txn: bool) -> Guard {
     let caps = engine.capabilities();
-    if !mode.confirm_commits || mode.read_only || !caps.begins_explicitly || in_txn {
+    let ends_a_read = engine == Engine::MySql && class == StatementClass::Read;
+    if !mode.confirm_commits || mode.read_only && !ends_a_read || !caps.begins_explicitly || in_txn {
         return Guard::None;
     }
     if safety::outside_transaction_verb(stmt, engine).is_some() {
@@ -1250,12 +1254,15 @@ mod tests {
             assert_eq!(sent(Postgres, stmt, false, CC), (Some("BEGIN READ ONLY"), Some("ROLLBACK")), "{stmt}");
         }
         for stmt in ["SELECT get_lock('a', 1)", "SELECT NEXT VALUE FOR s", "SELECT s.nextval", "SELECT /*!50000 f() */ 1", "SELECT `f`()"] {
-            assert_eq!(sent(MySql, stmt, false, CC), (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")), "{stmt}");
+            assert_eq!(sent(MySql, stmt, false, CC), (Some("START TRANSACTION READ ONLY"), Some("COMMIT")), "{stmt}");
         }
         for stmt in ["SELECT 1", "SELECT f()"] {
             for engine in [Postgres, MySql, Oracle] {
                 assert_eq!(sent(engine, stmt, true, CC), none, "{engine:?} in a transaction: {stmt}");
-                assert_eq!(sent(engine, stmt, false, RO), none, "{engine:?} read-only: {stmt}");
+                // MySQL's read is ended all the same: autocommit is off.
+                let read_only = if engine == MySql { sent(engine, stmt, false, CC) } else { none };
+                // As the app has it: every connection confirms commits.
+                assert_eq!(sent(engine, stmt, false, mode(true, true)), read_only, "{engine:?} read-only: {stmt}");
             }
             assert_eq!(sent(Oracle, stmt, false, CC), none, "{stmt}");
         }
@@ -1427,7 +1434,7 @@ mod tests {
         assert_eq!(guard_of(CC, Postgres, "CREATE INDEX CONCURRENTLY i ON t (a)"), Guard::None);
         assert_eq!(guard(CC, Postgres, "UPDATE t SET a = 1", StatementClass::Write, true), Guard::None, "inside a transaction");
         assert_eq!(guard_statements(Guard::ReadTxn, Postgres), (Some("BEGIN READ ONLY"), Some("ROLLBACK")));
-        assert_eq!(guard_statements(Guard::ReadTxn, MySql), (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")));
+        assert_eq!(guard_statements(Guard::ReadTxn, MySql), (Some("START TRANSACTION READ ONLY"), Some("COMMIT")));
         assert_eq!(guard_statements(Guard::Begin, MySql), (Some("START TRANSACTION"), None));
     }
 

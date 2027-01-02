@@ -36,6 +36,8 @@ pub enum NotWritten {
     Failed(String),
     /// The file isn't UTF-8 text: never written over.
     NotUtf8,
+    /// The file was deleted or moved away: brought back only when asked.
+    Gone,
 }
 
 impl NotWritten {
@@ -47,6 +49,7 @@ impl NotWritten {
             Self::BeingChecked => format!("{name} is being checked for changes on disk; your edits aren\u{2019}t saved yet"),
             Self::Failed(reason) => format!("{name} couldn\u{2019}t be saved: {reason}"),
             Self::NotUtf8 => format!("{name} isn\u{2019}t UTF-8 text; your edits aren\u{2019}t saved"),
+            Self::Gone => format!("{name} was deleted or moved; your text isn\u{2019}t saved"),
         }
     }
 }
@@ -65,20 +68,30 @@ pub(crate) struct ScriptFile {
     pub(crate) disk_change: Option<String>,
     /// A Keep mine or Replace found yet another version and wrote nothing.
     pub(crate) changed_again: bool,
+    /// Why the last Reload took nothing (the file gone or unreadable), said
+    /// on the bar.
+    pub(crate) reload_failed: Option<SharedString>,
     /// The file isn't UTF-8 text, so it is never written: the text it was
     /// read as (empty where that isn't known), to tell what was typed since.
     pub(crate) not_utf8: Option<String>,
+    /// The tab's text came from a read that lost letters.
+    pub(crate) unread: bool,
+    /// The file starts with a byte order mark, kept out of the text.
+    pub(crate) bom: bool,
+    /// Another program deleted the file or moved it away, and nothing has
+    /// written it since.
+    pub(crate) gone: bool,
+    /// `path` with links followed: how two tabs know they have one file.
+    pub(crate) real: PathBuf,
     /// Jnana named the file itself (`Query 3.sql`, on a first edit or ⌘S in
     /// "Save to the Jnana folder" mode): the first ⌘S asks the user to
     /// confirm or change the name.
     pub(crate) auto_named: bool,
     pub(crate) _subscriptions: Vec<Subscription>,
-    /// The texts this tab last handed to the file (autosave, ⌘S, Keep
-    /// mine), newest last. The watcher remembers only Jnana's latest write,
-    /// so a change event for an earlier write of ours (the file still held
-    /// it when the event was read, the next write not landed yet) must not
-    /// count as a change made elsewhere: a name written just after an
-    /// autosave would otherwise show "changed on disk".
+    /// The texts this tab last handed to the file or took from it, newest
+    /// last. A file that holds an earlier one again was put back by another
+    /// program (a checkout, a restore): the tab asks rather than reloads. A
+    /// quiet reload empties it.
     pub(crate) sent: std::collections::VecDeque<u64>,
     /// What the file holds, as far as the tab knows (its hash): the text
     /// it opened with, then each text its saves wrote. An edit that puts
@@ -124,6 +137,13 @@ impl ScriptFile {
     /// newest text it handed to it.
     pub(crate) fn last_wrote(&self, text: &str) -> bool {
         self.holds(text) || self.sent.back() == Some(&text_hash(text))
+    }
+
+    /// The file's whole text with `body` in it: the byte order mark it had,
+    /// the header line, the body.
+    pub(crate) fn text_of(&self, body: &str) -> String {
+        let text = file_text(self.header.as_ref(), body);
+        if self.bom { format!("{}{text}", jnana_scripts::BOM) } else { text }
     }
 
     /// Whether `text` is one this tab wrote recently.

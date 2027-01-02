@@ -972,6 +972,35 @@ fn a_step_along_the_trail_is_told_and_stops_the_next_call(cx: &mut TestAppContex
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
+/// The user takes back the agent's only change: the transaction that held it
+/// is closed. The agent's next edit is told once; the one after asks as
+/// usual, waiting on nobody. The stand-in publishes no session events, so
+/// what is told here is the tab's own `tab_changed`; on a server's session
+/// the transaction's end says `transaction_lost` and why.
+#[gpui_kit::test]
+fn after_the_user_undoes_the_agents_only_change_its_next_edit_goes_on(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let task = start(&ui, cx, &tab, "table_edit", json!({ "delete": [{ "key": { "id": "2" } }], "reason": "r" }));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+    ui.click(cx, "undo-row-1");
+    pump(&ui, cx, |_| db.calls().iter().any(|c| c.starts_with("roll back")));
+    assert!(!controls.read_with(cx, |c, _| c.agent_users_hand()), "nothing open is nobody's");
+    let told = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(told["code"], "tab_changed", "{told}");
+    assert!(told["changed_since"].to_string().contains("the transaction ended"), "{told}");
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    assert_eq!(out["status"], "ran", "{out}");
+}
+
 /// A changed row the query no longer returns is told by its key, can't be
 /// named by it until shown, and is still the agent's to undo by id.
 #[gpui_kit::test]
@@ -1004,6 +1033,21 @@ fn an_agents_queries_are_its_own(cx: &mut TestAppContext) {
     let agents = tab.read_with(cx, |t, _| t.table_run_agents().to_vec());
     let last = agents.last().and_then(|a| a.as_ref()).expect("the agent's run");
     assert_eq!(last.agent_name.as_deref(), Some("RaviBot"));
+}
+
+/// A load you ask for while an agent's step is on the table tab is yours.
+#[gpui_kit::test]
+fn your_reload_during_an_agents_step_is_yours(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_query", json!({ "limit": 2, "reason": "Two of them" }));
+    let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.set_agent_note(Some(note))));
+    let before = tab.read_with(cx, |t, _| t.table_run_agents().len());
+    run_again(&ui, cx, &tab);
+    let agents = tab.read_with(cx, |t, _| t.table_run_agents().to_vec());
+    assert_eq!(agents.len(), before + 1, "your load ran");
+    assert_eq!(agents.last(), Some(&None));
 }
 
 /// public.users open with its rows and nothing read of its columns: the edit

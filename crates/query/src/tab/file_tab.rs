@@ -34,7 +34,7 @@ impl QueryTab {
     /// thread, for a folder that is slow).
     pub fn open_read(path: PathBuf, read: std::io::Result<String>, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = match read {
-            Ok(text) => text,
+            Ok(text) => jnana_scripts::without_bom(&text).to_string(),
             Err(e) => {
                 let mut this = Self::new(Some(connection), String::new(), false, window, cx);
                 let name = crate::file::file_title(&path).unwrap_or_default();
@@ -116,6 +116,8 @@ impl QueryTab {
                 && file.disk_change.is_none()
             {
                 file.note_saved();
+                // A write landed: the file is there again.
+                file.gone &= !file.path.exists();
             }
             cx.emit(QueryTabEvent::SaveStateChanged);
             cx.notify();
@@ -130,12 +132,17 @@ impl QueryTab {
             old.saver.update(cx, |saver, cx| saver.discard(cx));
         }
         self.file = Some(ScriptFile {
+            real: jnana_scripts::canonical(&path),
+            unread: false,
+            bom: jnana_scripts::has_bom(&path),
+            gone: false,
             path,
             saver,
             header,
             _watch: watch,
             disk_change: None,
             changed_again: false,
+            reload_failed: None,
             not_utf8: None,
             auto_named: false,
             _subscriptions: subscriptions,
@@ -149,7 +156,8 @@ impl QueryTab {
         let loaded = self.sql(cx);
         if let Some(file) = self.file.as_mut() {
             file.not_utf8 = jnana_scripts::not_utf8(&file.path).then(|| loaded.clone());
-            let text = file_text(file.header.as_ref(), &loaded);
+            file.unread = file.not_utf8.is_some();
+            let text = file.text_of(&loaded);
             file.note_sent(&text);
             file.note_saved();
         }
@@ -191,6 +199,8 @@ impl QueryTab {
         file.saver.update(cx, |saver, cx| saver.set_path(path.clone(), cx));
         file._watch = Self::watch_file(&path, cx);
         if let Some(file) = self.file.as_mut() {
+            file.real = jnana_scripts::canonical(&path);
+            file.gone = false;
             file.path = path;
         }
         self.update_title(cx);
@@ -308,9 +318,22 @@ impl QueryTab {
                 cx.emit(QueryTabEvent::SaveStateChanged);
                 return;
             }
-            let text = file_text(file.header.as_ref(), &body);
-            file.note_sent(&text);
-            file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
+            let text = file.text_of(&body);
+            // Nothing to write where the file holds this text already (the
+            // text Reload took): a write would only stand in the way of a
+            // change made meanwhile.
+            if file.holds(&text) && !file.saver.read(cx).is_dirty() {
+                cx.emit(QueryTabEvent::SaveStateChanged);
+                return;
+            }
+            if let Some(disk) = self.badly_read_over(&body) {
+                self.ask_about(disk, cx);
+                return;
+            }
+            if let Some(file) = &mut self.file {
+                file.note_sent(&text);
+                file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
+            }
             return;
         }
         // A trashed file is not recreated behind the user's back.
@@ -341,6 +364,12 @@ impl QueryTab {
         self.file.as_ref()?;
         if self.changed_on_disk() {
             return Some(if self.asks_about_disk() { NotWritten::ChangedOnDisk } else { NotWritten::BeingChecked });
+        }
+        // A file someone deleted isn't brought back by closing: the text is
+        // asked about as a never-saved tab's is (`gone_with_text`).
+        self.look_for_file(cx);
+        if self.gone_with_text(cx) {
+            return None;
         }
         if self.not_utf8_edited(cx) {
             return Some(NotWritten::NotUtf8);
@@ -386,11 +415,17 @@ impl QueryTab {
     /// and asks (Reload or Keep mine) instead.
     pub fn restore_unwritten(&mut self, text: String, changed_on_disk: bool, window: &mut Window, cx: &mut Context<Self>) {
         let disk = self.sql(cx);
+        // A draft kept by an earlier version may hold the byte order mark,
+        // which a save writes by itself.
+        let text = jnana_scripts::without_bom(&text).to_string();
         if let Some(file) = &mut self.file
             && changed_on_disk
             && disk != text
             && file.not_utf8.is_none()
         {
+            // A kept text with the marks of a bad read, over a file that now
+            // reads without them.
+            file.unread = text.contains('\u{FFFD}') && !disk.contains('\u{FFFD}');
             file.disk_change = Some(disk);
         }
         self.editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
@@ -419,8 +454,8 @@ impl QueryTab {
                 // A pending save of the text the file already holds (an
                 // edit undone, the typo taken out again) leaves nothing
                 // unsaved.
-                let back_to_disk = *state == SaveState::Pending && f.holds(&file_text(f.header.as_ref(), &self.sql(cx)));
-                f.disk_change.is_some() || f.checking || self.not_utf8_edited(cx) || (crate::file::is_unsaved(state) && !back_to_disk)
+                let back_to_disk = *state == SaveState::Pending && f.holds(&f.text_of(&self.sql(cx)));
+                f.disk_change.is_some() || f.checking || self.not_utf8_edited(cx) || self.gone_with_text(cx) ||(crate::file::is_unsaved(state) && !back_to_disk)
             }
             // A trashed script, or an edited tab that waits for its first
             // ⌘S in "Ask where to save" mode.
@@ -447,7 +482,34 @@ impl QueryTab {
     /// Whether `sql` may not be sent: it holds letters that couldn't be read
     /// from the tab's file. (In a UTF-8 file that sign is the user's own.)
     pub fn unreadable(&self, sql: &str) -> bool {
-        self.not_utf8() && sql.contains('\u{FFFD}')
+        self.has_unread_letters() && sql.contains('\u{FFFD}')
+    }
+
+    /// Whether the tab's text came from a read that lost letters: until
+    /// Reload or Keep mine, also where the file reads well by now.
+    pub(super) fn has_unread_letters(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.unread)
+    }
+
+    /// Whether another program deleted the tab's file or moved it away.
+    pub fn file_gone(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.gone)
+    }
+
+    /// The file behind the tab, by the one spelling two tabs of it share.
+    pub fn real_path(&self) -> Option<&Path> {
+        self.file.as_ref().map(|f| f.real.as_path())
+    }
+
+    /// Jnana wrote a line of its own into `before` (a query's name): on a
+    /// file that is never written it is not text the user typed.
+    pub(super) fn jnana_wrote(&mut self, before: &str, cx: &gpui_kit::App) {
+        let now = self.sql(cx);
+        if let Some(file) = &mut self.file
+            && file.not_utf8.as_deref() == Some(before)
+        {
+            file.not_utf8 = Some(now);
+        }
     }
 
     fn not_utf8_edited(&self, cx: &gpui_kit::App) -> bool {
@@ -455,9 +517,26 @@ impl QueryTab {
     }
 
     /// Whether the tab holds text its file may not take, kept as a draft:
-    /// the file changed on disk under it, or isn't UTF-8.
+    /// the file changed on disk under it, isn't UTF-8, or is gone.
     pub fn holds_text(&self, cx: &gpui_kit::App) -> bool {
-        self.changed_on_disk() || self.not_utf8_edited(cx)
+        self.changed_on_disk() || self.not_utf8_edited(cx) || self.gone_with_text(cx)
+    }
+
+    /// Whether the tab has text and its file was deleted or moved away by
+    /// another program: the text is then nowhere else.
+    pub fn gone_with_text(&self, cx: &gpui_kit::App) -> bool {
+        self.file_gone() && !self.sql(cx).trim().is_empty()
+    }
+
+    /// Notices a file gone before the watcher has said so.
+    fn look_for_file(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else { return };
+        // Not one whose first write is still to come.
+        if !file.gone && file.on_disk.is_some() && !file.saver.read(cx).is_dirty() && !file.path.exists() {
+            file.gone = true;
+            cx.emit(QueryTabEvent::SaveStateChanged);
+            cx.notify();
+        }
     }
 
     /// A tab in "Ask where to save" mode with text that was never saved: ⌘S
@@ -483,7 +562,11 @@ impl QueryTab {
             }
             let Some((path, header, auto_named)) = self.new_file_target(cx) else { return SaveOutcome::NothingToSave };
             self.attach_new_file(path, header, auto_named, cx);
-        } else if !self.reread_encoding() && !self.is_unsaved(cx) {
+        } else if {
+            // ⌘S writes a deleted file again, noticed by the watcher or not.
+            self.look_for_file(cx);
+            !self.reread_encoding() && !self.is_unsaved(cx)
+        } {
             self.clear_agent_tint(cx);
             return SaveOutcome::NothingToSave;
         }
@@ -492,7 +575,7 @@ impl QueryTab {
         }
         // Never over a version someone else wrote, whether or not the watcher
         // has said so.
-        if let Some(disk) = self.foreign_version(&body) {
+        if let Some(disk) = self.badly_read_over(&body).or_else(|| self.foreign_version(&body, cx)) {
             self.ask_about(disk, cx);
             return SaveOutcome::Failed("it changed on disk".into());
         }
@@ -508,7 +591,8 @@ impl QueryTab {
     pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> SaveOutcome {
         let body = self.sql(cx);
         let header = self.file.as_ref().and_then(|f| f.header.clone());
-        let text = file_text(header.as_ref(), &body);
+        // A copy keeps the file's byte order mark.
+        let text = self.file.as_ref().map_or_else(|| body.clone(), |f| f.text_of(&body));
         match jnana_scripts::write_script(&path, &text) {
             Ok(()) => {
                 // The Scripts tree lists it at once, even in a folder that
@@ -544,16 +628,19 @@ impl QueryTab {
             cx.notify();
             return SaveOutcome::Failed(jnana_scripts::NOT_UTF8.into());
         }
-        let text = file_text(file.header.as_ref(), body);
+        let text = file.text_of(body);
         file.disk_change = None;
         file.changed_again = false;
+        file.reload_failed = None;
         file.checking = false;
         file.note_sent(&text);
-        let outcome = match jnana_scripts::write_script(&file.path, &text) {
+        // Through the saver, so that a write still under way can't land after.
+        let outcome = match file.saver.update(cx, |saver, cx| saver.write_through(&text, cx)) {
             Ok(()) => {
-                // Behind a write still under way, so that this text lands last.
-                file.saver.update(cx, |saver, cx| saver.written(text, cx));
                 file.note_saved();
+                file.gone = false;
+                // The file holds this text as it stands.
+                file.unread = false;
                 let path = file.path.clone();
                 jnana_scripts::note_written(&path, cx);
                 SaveOutcome::Saved
@@ -570,39 +657,68 @@ impl QueryTab {
         outcome
     }
 
-    /// The watcher saw the file change outside Jnana. Without unsaved edits
-    /// the tab takes the new text quietly; with them, the bar asks.
+    /// The watcher saw the file change. What it holds now decides: nothing to
+    /// do for the tab's own, a quiet reload for a new text over saved edits,
+    /// and the bar asks where taking it would lose the tab's text.
     pub(super) fn on_disk_change(&mut self, change: DiskChange, cx: &mut Context<Self>) {
-        let DiskChange::Changed(text) = change else {
+        let Some(file) = self.file.as_mut() else { return };
+        // The watcher says a file is gone only where it stayed away past its
+        // settling time: one made anew at once is an ordinary change.
+        let was_gone = file.gone;
+        let gone = matches!(change, DiskChange::Removed);
+        if file.gone != gone {
+            file.gone = gone;
+            cx.emit(QueryTabEvent::SaveStateChanged);
+            cx.notify();
+        }
+        if gone {
             // Deleted or moved away: the next edit writes it again.
             return;
-        };
-        let Some(file) = self.file.as_mut() else { return };
-        // A late event for an earlier write of this tab's own (see
-        // `ScriptFile::sent`): never a change made elsewhere.
-        if file.was_sent(&text) {
-            return;
         }
-        let body = match (&file.header, jnana_scripts::parse_header(&text)) {
-            (Some(_), Some((_, body))) => body.to_string(),
-            _ => text,
-        };
+        // Another report: what the last Reload met is past.
+        if file.reload_failed.take().is_some() {
+            cx.notify();
+        }
+        // What the file holds now decides, not what the event carried: the
+        // event may be late, in any order, about a write of this tab's own.
+        let Ok(bytes) = std::fs::read(&file.path) else { return };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        // A text this tab wrote before is no proof the file is its own: a
+        // checkout or a restore brings one back.
+        let earlier = file.was_sent(&text);
+        let body = body_of(&file.header, text);
         if body == self.editor.read(cx).value().to_string() {
+            file.bom = jnana_scripts::has_bom(&file.path);
             if !jnana_scripts::not_utf8(&file.path) {
                 file.not_utf8 = None;
+                // The file holds this very text.
+                file.unread = false;
             }
             // The tab holds this version: writing over it loses nothing.
-            if let Ok(bytes) = std::fs::read(&file.path)
-                && body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned()) == body
-            {
-                jnana_scripts::note_contents(&file.path, &bytes);
+            file.saver.update(cx, |saver, _| saver.holds(&bytes));
+            // Nothing left to ask: the bar goes.
+            if file.disk_change.take().is_some() {
+                file.changed_again = false;
+                let text = file.text_of(&body);
+                file.note_sent(&text);
+                file.note_saved();
+                cx.emit(QueryTabEvent::SaveStateChanged);
+                cx.notify();
             }
+            return;
+        }
+        // What this tab last read or wrote: nothing happened to it. A bar
+        // already up takes it as the version it asks about.
+        if file.disk_change.is_none() && file.saver.read(cx).is_own(&bytes) {
             return;
         }
         // A check is under way: it reads the file itself when it ends.
         if file.checking {
             return;
         }
+        // Noted, so that the watcher reports the next change even where it
+        // puts back what Jnana wrote.
+        jnana_scripts::note_contents(&file.path, &bytes);
         // Text typed over a file that isn't written waits in no saver: it
         // must not be taken for none and reloaded over.
         let typed = file.not_utf8.as_ref().is_some_and(|read| *read != self.editor.read(cx).value().as_ref());
@@ -630,14 +746,23 @@ impl QueryTab {
             }
             return;
         }
+        // Where the tab's text would then stand nowhere else (a file back
+        // from gone, or put back to an earlier text), the user is asked.
+        if was_gone || earlier {
+            self.ask_about(body, cx);
+            return;
+        }
+        // Taken as it is: the texts before it are no longer this tab's, so a
+        // file put back to one of them (a branch switched back) is not asked.
+        file.sent.clear();
         self.reload_with(body, cx);
     }
 
     /// After a change reported under unsaved edits: once the tab's write in
-    /// flight (if any) has landed, reads the file. Text the tab wrote (or
-    /// opened with), or its current text, means the change was its own: the
-    /// held edits are saved as usual. Anything else was written elsewhere:
-    /// the bar asks, Reload or Keep mine.
+    /// flight (if any) has landed, reads the file. What the tab last read or
+    /// wrote, or its current text, means the change was its own: the held
+    /// edits are saved as usual. Anything else, an earlier text of the tab's
+    /// too, was written elsewhere: the bar asks, Reload or Keep mine.
     fn check_disk_after_writes(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             // At most ~5 s for a write to land; then decide on what is there.
@@ -664,20 +789,19 @@ impl QueryTab {
             return;
         }
         file.checking = false;
+        // Ours: what this tab last read or wrote, or its text as it is. An
+        // earlier text of its own, put back, is not.
         let ours = |file: &ScriptFile, text: &str| {
-            let body = match (&file.header, jnana_scripts::parse_header(text)) {
-                (Some(_), Some((_, body))) => body.to_string(),
-                _ => text.to_string(),
-            };
-            (file.was_sent(text) || body == current).then_some(()).ok_or(body)
+            let body = body_of(&file.header, text.to_string());
+            (file.saver.read(cx).is_own(text.as_bytes()) || body == current).then_some(()).ok_or(body)
         };
         match disk.as_deref().map(|text| ours(file, text)) {
             // Gone, or ours: the held edits are saved as usual.
             None | Some(Ok(())) => {
                 if let Some(text) = &disk {
-                    jnana_scripts::note_contents(&file.path, text.as_bytes());
+                    file.saver.update(cx, |saver, _| saver.holds(text.as_bytes()));
                 }
-                let text = file_text(file.header.as_ref(), &current);
+                let text = file.text_of(&current);
                 if disk.as_deref() != Some(text.as_str()) {
                     file.note_sent(&text);
                     file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
@@ -706,6 +830,13 @@ impl QueryTab {
     /// Replaces the editor's text with the file's (Reload, or a quiet
     /// reload), keeping the cursor where it was as far as the text allows.
     fn reload_with(&mut self, body: String, cx: &mut Context<Self>) {
+        self.take_file_text(body, false, cx);
+    }
+
+    /// `asked`: the user chose Reload over text of their own, so Undo brings
+    /// it back. A quiet reload has nothing of theirs to give back, and Undo
+    /// there would write an old text over the other program's.
+    fn take_file_text(&mut self, body: String, asked: bool, cx: &mut Context<Self>) {
         let window = self.window_handle;
         cx.spawn(async move |this, cx| {
             _ = cx.update_window(window, |_, window, cx| {
@@ -714,23 +845,32 @@ impl QueryTab {
                     let cursor = this.editor.read(cx).cursor().min(body.len());
                     let cursor = (0..=cursor).rev().find(|i| body.is_char_boundary(*i)).unwrap_or(0);
                     this.editor.update(cx, |editor, cx| {
-                        editor.set_value(body, window, cx);
+                        if asked {
+                            editor.replace_all(body, window, cx);
+                        } else {
+                            editor.set_value(body, window, cx);
+                        }
                         editor.set_selected_range(cursor..cursor, cx);
                     });
                     if let Some(file) = this.file.as_mut() {
                         file.disk_change = None;
                         file.changed_again = false;
+                        file.reload_failed = None;
                         file.checking = false;
-                        let text = file_text(file.header.as_ref(), &body_text);
+                        file.bom = jnana_scripts::has_bom(&file.path);
+                        let text = file.text_of(&body_text);
                         file.note_sent(&text);
                         file.note_saved();
                         file.saver.update(cx, |saver, cx| saver.discard(cx));
                         file.not_utf8 = jnana_scripts::not_utf8(&file.path).then(|| body_text.clone());
+                        // Undo after Reload brings the badly read letters
+                        // back: they stay unsendable.
+                        file.unread = file.not_utf8.is_some() || (asked && file.unread);
                         // The next write compares with what was taken.
                         if let Ok(bytes) = std::fs::read(&file.path)
                             && body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned()) == body_text
                         {
-                            jnana_scripts::note_contents(&file.path, &bytes);
+                            file.saver.update(cx, |saver, _| saver.holds(&bytes));
                         }
                     }
                     this.ran_range.clear(cx);
@@ -744,10 +884,26 @@ impl QueryTab {
         .detach();
     }
 
-    /// Reload: the file's text replaces the unsaved edits.
+    /// Reload: what the file holds as it is pressed replaces the tab's text;
+    /// Undo brings that back. A file that can't be read then is said on the
+    /// bar, and the tab keeps its text.
     fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
-        if let Some(body) = self.file.as_mut().and_then(|f| f.disk_change.clone()) {
-            self.reload_with(body, cx);
+        let Some(file) = self.file.as_mut().filter(|f| f.disk_change.is_some()) else { return };
+        match std::fs::read(&file.path) {
+            Ok(bytes) => {
+                let body = body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned());
+                self.take_file_text(body, true, cx);
+            }
+            Err(e) => {
+                let name = file.file_name().unwrap_or_default();
+                let said = if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("{name} was deleted or moved. Your text is kept.")
+                } else {
+                    format!("Couldn\u{2019}t read {name}: {}. Your text is kept.", describe_io_error(&e))
+                };
+                file.reload_failed = Some(said.into());
+                cx.notify();
+            }
         }
     }
 
@@ -779,7 +935,7 @@ impl QueryTab {
             cx.notify();
             return true;
         }
-        if let Some(disk) = self.foreign_version(&body).filter(|disk| disk != about)
+        if let Some(disk) = self.foreign_version(&body, cx).filter(|disk| disk != about)
             && let Some(file) = self.file.as_mut()
         {
             file.disk_change = Some(disk);
@@ -799,28 +955,35 @@ impl QueryTab {
 
     /// What the file holds where someone else wrote it: neither what Jnana
     /// last read or wrote nor the tab's text (`body`).
-    fn foreign_version(&self, body: &str) -> Option<String> {
+    fn foreign_version(&self, body: &str, cx: &gpui_kit::App) -> Option<String> {
         let file = self.file.as_ref()?;
         let bytes = std::fs::read(&file.path).ok()?;
-        if jnana_scripts::is_own_contents(&file.path, &bytes) {
+        // This tab's own, not another tab's of the same file.
+        if file.saver.read(cx).is_own(&bytes) {
             return None;
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        if file.was_sent(&text) {
-            return None;
-        }
-        Some(body_of(&file.header, text)).filter(|disk| disk != body)
+        Some(body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned())).filter(|disk| disk != body)
+    }
+
+    /// What the file holds where `body` has the marks of a bad read (Undo
+    /// after Reload brought them back) and the file reads without them: those
+    /// marks are written only where the user says so.
+    fn badly_read_over(&self, body: &str) -> Option<String> {
+        let file = self.file.as_ref().filter(|f| f.unread && body.contains('\u{FFFD}'))?;
+        let text = std::fs::read_to_string(&file.path).ok()?;
+        (!text.contains('\u{FFFD}')).then(|| body_of(&file.header, text))
     }
 
     /// Reads the file now, before leaving it: where someone else wrote it
     /// under unsaved edits and nothing has said so, the tab asks from here
     /// on, as if the watcher had.
     pub fn check_disk_now(&mut self, cx: &mut Context<Self>) {
+        self.look_for_file(cx);
         if self.changed_on_disk() || self.not_utf8() || !self.is_unsaved(cx) {
             return;
         }
         let body = self.sql(cx);
-        if let Some(disk) = self.foreign_version(&body) {
+        if let Some(disk) = self.foreign_version(&body, cx) {
             self.ask_about(disk, cx);
         }
     }
@@ -840,7 +1003,7 @@ impl QueryTab {
         }
         let body = body_of(&file.header, text);
         if body == current {
-            jnana_scripts::note_contents(&file.path, &bytes);
+            file.saver.update(cx, |saver, _| saver.holds(&bytes));
         } else if file.disk_change.is_some() {
             file.disk_change = Some(body);
             cx.notify();
@@ -856,6 +1019,7 @@ impl QueryTab {
     fn ask_about(&mut self, disk: String, cx: &mut Context<Self>) {
         let Some(file) = self.file.as_mut() else { return };
         file.disk_change = Some(disk);
+        file.reload_failed = None;
         file.saver.update(cx, |saver, cx| saver.discard(cx));
         cx.emit(QueryTabEvent::SaveStateChanged);
         cx.notify();
@@ -880,7 +1044,7 @@ impl QueryTab {
         // The tab's own text already (a check under way reads the file
         // itself).
         if disk == current {
-            jnana_scripts::note_contents(&file.path, found.as_bytes());
+            file.saver.update(cx, |saver, _| saver.holds(found.as_bytes()));
         }
         file.saver.update(cx, |saver, cx| saver.discard(cx));
     }
@@ -971,7 +1135,7 @@ impl QueryTab {
             // Said again where a Keep mine found another version and wrote
             // nothing.
             let again = if file.changed_again { " again" } else { "" };
-            let message = SharedString::from(format!("{name} changed on disk{again}."));
+            let message = file.reload_failed.clone().unwrap_or_else(|| format!("{name} changed on disk{again}.").into());
             bars.push(
                 bar("disk-changed", theme.warning.opacity(if dark { 0.12 } else { 0.09 }))
                     .role(gpui_kit::Role::Status)
@@ -1009,11 +1173,13 @@ impl QueryTab {
     }
 }
 
-/// A file's text as the editor holds it: without the header line of a tab
-/// that writes one.
+/// A file's text as the editor holds it: without its byte order mark, and
+/// without the header line of a tab that writes one.
 fn body_of(header: &Option<ScriptHeader>, text: String) -> String {
-    match (header, jnana_scripts::parse_header(&text)) {
+    let unmarked = jnana_scripts::without_bom(&text);
+    match (header, jnana_scripts::parse_header(unmarked)) {
         (Some(_), Some((_, body))) => body.to_string(),
+        _ if unmarked.len() < text.len() => unmarked.to_string(),
         _ => text,
     }
 }

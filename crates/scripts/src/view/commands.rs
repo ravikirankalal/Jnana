@@ -111,7 +111,8 @@ impl ScriptsView {
         let target = path.to_path_buf();
         let job = cx.background_spawn({
             let target = target.clone();
-            async move { trash::delete(&target) }
+            // Between writes, so that one under way can't bring it back.
+            async move { crate::autosave::removing(&target, || trash::delete(&target)) }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;

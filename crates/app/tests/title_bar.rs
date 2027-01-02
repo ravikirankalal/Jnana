@@ -82,7 +82,9 @@ fn the_switcher_lists_the_names_and_a_pick_brings_one_forward(cx: &mut TestAppCo
             assert!(row.is_some(), "a row for {id}");
         }
         let first = window.find(format!("switcher-row-{}", profile().id));
-        assert!(first.label().is_some_and(|l| l.starts_with(PROFILE_NAME)), "named: {:?}", first.label());
+        // A value and no label: the menu's item takes its name from it, once.
+        assert!(first.value().is_some_and(|l| l.starts_with(PROFILE_NAME)) && first.label().is_none(), "named: {first:?}");
+        assert_eq!(first.role(), Some(gpui_kit::Role::Label));
     });
     // The last one, found by its name in the switcher's search.
     let (last_id, last_name) = extra.last().cloned().expect("connections");

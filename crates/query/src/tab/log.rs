@@ -284,6 +284,8 @@ pub(super) struct TabLog {
     /// Blocks drawn as spacers that were on screen after all: drawn in full
     /// next frame.
     pub(super) seen: Rc<RefCell<HashSet<Key>>>,
+    /// A very long statement's runs of lines, by block.
+    pub(super) sights: HashMap<Key, jnana_ui::system::LinesInSight>,
     /// A block was scrolled to on purpose: this frame doesn't pull the view
     /// back to the foot.
     pub(super) aimed: bool,
@@ -342,6 +344,7 @@ impl TabLog {
             scroll: ScrollHandle::new(),
             items: Vec::new(),
             seen: Default::default(),
+            sights: HashMap::new(),
             aimed: false,
             scrolls: 0,
             measured: HashSet::new(),
@@ -366,6 +369,7 @@ impl TabLog {
         self.words.borrow_mut().clear();
         self.items.clear();
         self.seen.borrow_mut().clear();
+        self.sights.clear();
         self.measured.clear();
         self.styles.borrow_mut().1.clear();
         self.selected = None;

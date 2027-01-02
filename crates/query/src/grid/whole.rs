@@ -190,10 +190,6 @@ impl ResultsGrid {
         self.paneled = false;
     }
 
-    pub(crate) fn is_paneled(&self) -> bool {
-        self.paneled
-    }
-
     /// Why this grid's rows can't be edited, said under a value read here.
     pub(crate) fn set_value_note(&mut self, note: Option<SharedString>) {
         self.value_note = note;

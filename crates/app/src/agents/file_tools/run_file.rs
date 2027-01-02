@@ -66,7 +66,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         return Err(crate::agents::tools::keychain_wait_on(&name));
     }
     // An agent's call connects a connection that waits to be connected.
-    if let Some(e) = crate::agents::reconnect::connect_tab(client, &file, &reason, cx).await {
+    if let Some(e) = crate::agents::reconnect::connect_tab(client, &file, &reason, t, cx).await {
         return Err(e);
     }
     // Stuck fix: a lost or connecting connection, or one that needs its
@@ -172,9 +172,12 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             // Nothing from a SQL*Plus command on is sent, so none of it is
             // asked about.
             let sent = |s: &str| engine != jnana_db::Engine::Oracle || jnana_db::console::sqlplus_command(s).is_none();
-            let writes: Vec<&str> = chosen.iter().take_while(|s| sent(s)).filter(|s| asks(s)).map(|s| s.as_str()).collect();
+            // Nor from a statement with unread letters on (#246): the card
+            // shows only what will run.
+            let readable = unread.map_or(usize::MAX, |(k, _)| k);
+            let writes: Vec<&str> = chosen.iter().take(readable).take_while(|s| sent(s)).filter(|s| asks(s)).map(|s| s.as_str()).collect();
             // The statements the one card covers (the writes together).
-            covered = numbered.iter().take_while(|(_, s)| sent(s)).filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
+            covered = numbered.iter().take(readable).take_while(|(_, s)| sent(s)).filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
             if !writes.is_empty() {
                 let reason = str_arg(args, "reason").unwrap_or("").to_string();
                 match approve_file_writes(client, &file, &writes, engine, &reason, args, t, cx).await? {
@@ -188,7 +191,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
                                     // Withdrawn (its tab closed, a stop): the
                                     // user answered nothing.
                                     _ if reply["status"] == "cancelled" => "the approval card was cancelled, so nothing ran",
-                                    _ if asks(s) => "on the card the user answered",
+                                    _ if asks(s) && *n <= readable => "on the card the user answered",
                                     _ => "the card comes before anything in the file runs",
                                 });
                                 v
@@ -226,6 +229,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     }
     if paging {
         return Err(busy("the file's tab is still loading more rows, so nothing ran; wait for them, or the user can stop it with Esc"));
+    }
+    if cx.update(|cx| file.read(cx).users_run_waits()) {
+        return Err(busy("the user's run in this file waits for its connection, so nothing ran; wait for it"));
     }
     // A tab that lost its session sends nothing: said, never taken as a run.
     if let Some(why) = cx.update(|cx| file.update(cx, |f, cx| f.hold_send(cx))) {
@@ -570,6 +576,12 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             "message": "The open transaction is the user's to end, so your COMMIT wasn't run (nor anything after it): it waits for the user's Commit. Call wait_transaction with this file.",
             "next": "wait_transaction",
         });
+        // Never "done" while something waits for the user (#231). A failure
+        // or a Stop keeps its own word: `commit` says the rest.
+        if out["status"] == json!("done") {
+            out["status"] = json!("waits_for_user");
+            out["message"] = out["commit"]["message"].clone();
+        }
     }
     if let Some((kind, since)) = &always_allowed {
         out["by"] = json!("always_allow");
@@ -618,6 +630,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         if all.ran.is_empty() { "not run: the file changed".to_string() } else { "stopped: the file changed".to_string() }
     } else if all.halted.is_some_and(|why| why.starts_with("the tab ")) {
         if all.ran.is_empty() { "not run: session lost".to_string() } else { "stopped: session lost".to_string() }
+    } else if all.halted.is_some() && out["status"] == json!("cancelled") {
+        // A part kept back: never "done".
+        if all.ran.is_empty() { "not run".to_string() } else { "stopped".to_string() }
     } else if all.left.is_some() && out["status"] == json!("cancelled") {
         "stopped".to_string()
     } else if all.left.is_some() && out["status"] == json!("unknown") {
@@ -628,7 +643,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         "still running".to_string()
     } else if out["status"] == json!("declined") {
         "cancelled at the confirmation".to_string()
-    } else if out["status"] == json!("no_answer") {
+    } else if out["status"] == json!("no_answer") || out["status"] == json!("waits_for_user") {
         "waits for the user".to_string()
     } else if out["status"] == json!("nothing_to_commit") {
         "nothing to commit".to_string()
@@ -672,6 +687,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             for s in ss.iter_mut().filter(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| q.trim_start().to_ascii_uppercase().starts_with("ROLLBACK") && !q.to_ascii_uppercase().contains(" TO "))) {
                 s["rolled_back"] = json!({ "writes": writes, "rows_changed": rows });
                 s["note"] = json!(match writes {
+                    Some(0) if crate::agents::wait_tools::zero_is_unknown(engine) => format!("Rolled back the open transaction: {}.", crate::agents::wait_tools::WRITES_UNKNOWN),
                     Some(0) => "Rolled back the open transaction: it held no writes, so nothing was undone.".to_string(),
                     Some(n) => format!("Rolled back {n} write{} ({} changed): none of it is saved.", if n == 1 { "" } else { "s" }, jnana_terminal::write_report::rows_word(rows)),
                     None => "Rolled back the open transaction and the writes Jnana couldn't count in it: none of it is saved.".to_string(),
@@ -705,7 +721,18 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if moved > 0 {
         out["lines_moved"] = json!(format!("Jnana added {moved} -- jnana: name line(s), so lines below moved: read_file before edit_file."));
     }
+    // A held COMMIT's line says how its transaction ended, once it does.
+    let waiting = outcome == "waits for the user" && all.held.is_some();
     finish(&file, ix, Some(outcome), cx);
+    if waiting {
+        cx.update(|cx| {
+            let f = file.read(cx);
+            // The session its run used: a file tab may have given it back.
+            if let (Some(key), Some(connection)) = (f.own_session_key(cx), f.connection(cx)) {
+                crate::agents::held_commits::waits(key, connection, ix, "waits for the user", cx);
+            }
+        });
+    }
     if timed_out {
         // The statement the step's last word waits on: the one running, or
         // the first of the part still waiting for its connection.

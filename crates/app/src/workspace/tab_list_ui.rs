@@ -16,7 +16,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    Anchor, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Anchor, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
     WeakEntity, Window, div, rems,
 };
 use jnana_connections::ConnectionRegistry;
@@ -210,10 +210,8 @@ fn tab_list_menu(
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
                 let r = &shown;
-                h_flex()
-                    .id(SharedString::from(format!("tab-list-row-{ix}")))
+                jnana_ui::system::named_in_menu(h_flex().id(SharedString::from(format!("tab-list-row-{ix}"))), r.title.clone())
                     .test_support()
-                    .aria_label(r.title.clone())
                     .w_full()
                     .min_w_0()
                     .gap(rems(0.5))
@@ -250,7 +248,8 @@ fn tab_list_menu(
             // and the names one line; such a row draws its own key.
             let item = PopupMenuItem::element(move |window, cx| {
                 let key = last.then(|| Kbd::binding_for_action(&ReopenClosedTab, None, window)).flatten();
-                h_flex()
+                jnana_ui::system::named_in_menu(h_flex().id(SharedString::from(format!("tab-list-closed-{ix}"))), title.clone())
+                    .test_support()
                     .w_full()
                     .min_w_0()
                     .gap(rems(0.5))

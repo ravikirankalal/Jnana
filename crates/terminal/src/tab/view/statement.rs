@@ -1,13 +1,16 @@
 //! A block's query: its lines in the SQL palette with Jnana's notes, folded
 //! when it is long (board `terminal-long-query`) and opened or folded again.
 //!
-//! Only the lines in sight are built and laid out; each frame still copies
-//! and counts the whole text of a long query in view. The result of the same
-//! block is `result_grid.rs`'s.
+//! Only the lines in sight are built and laid out, of an opened one by runs
+//! (`jnana_ui::system::LinesInSight`), and the whole text is copied, counted
+//! and coloured only when it changes. The result of the same block is
+//! `result_grid.rs`'s.
 //!
 //! Not here: the rule of what folds and how the lines and their fold line are
 //! drawn (`jnana_ui::system`: `StatementFold`, `StatementLines`,
 //! `ShowAllLine`), which line an error names (`messages::failed_line`).
+
+use std::cell::RefCell;
 
 use gpui_kit::{FocusHandle, Window};
 use jnana_ui::system::{ShowAllLine, StatementFold, fold_in_place};
@@ -18,25 +21,66 @@ use super::*;
 /// built: twice what folds.
 const SHOWN_CHARS_ROWS: usize = 32;
 
-/// The lines of the query as typed: not the blank ends or the lines Jnana
-/// noted after them (a joined COMMIT).
-fn own_lines(block: &Block) -> impl Iterator<Item = &str> {
-    let lines: Vec<&str> = block.input.split('\n').collect();
-    let mut end = lines.len();
-    while end > 1 && (lines[end - 1].trim().is_empty() || block.line_note(lines[end - 1]).is_some()) {
-        end -= 1;
+/// A block's query as drawn, made once and kept while what it is made from
+/// stands: a frame only compares that, and neither copies nor counts the text.
+pub(in crate::tab) struct QueryText {
+    input: String,
+    joined: Vec<block::JoinedLine>,
+    added: Option<(Vec<String>, Option<bool>)>,
+    finished: Option<chrono::DateTime<chrono::Local>>,
+    /// The input with Jnana's notes after their lines.
+    text: String,
+    /// The characters of each line as typed: not the blank ends or the lines
+    /// Jnana noted after them (a joined COMMIT).
+    own: Vec<usize>,
+    /// Its colours, with the theme's they were made in.
+    styles: RefCell<Option<(usize, Rc<SqlStyles>)>>,
+}
+
+impl QueryText {
+    fn of(block: &Block) -> Self {
+        let lines: Vec<&str> = block.input.split('\n').collect();
+        let mut end = lines.len();
+        while end > 1 && (lines[end - 1].trim().is_empty() || block.line_note(lines[end - 1]).is_some()) {
+            end -= 1;
+        }
+        Self {
+            input: block.input.clone(),
+            joined: block.joined.clone(),
+            added: block.agent.as_ref().map(|a| (a.added.clone(), a.autocommit)),
+            finished: block.finished,
+            text: block.input_with_notes(),
+            own: lines[..end].iter().map(|line| line.chars().count()).collect(),
+            styles: RefCell::default(),
+        }
     }
-    lines.into_iter().take(end)
+
+    fn stands(&self, block: &Block) -> bool {
+        self.input == block.input
+            && self.joined == block.joined
+            && self.added.as_ref().map(|(lines, auto)| (lines, *auto)) == block.agent.as_ref().map(|a| (&a.added, a.autocommit))
+            && self.finished == block.finished
+    }
 }
 
 impl TerminalTab {
+    fn query_text(&self, block: &Block) -> Rc<QueryText> {
+        let mut kept = self.statement_shown.borrow_mut();
+        if let Some(shown) = kept.get(&block.id).filter(|shown| shown.stands(block)) {
+            return shown.clone();
+        }
+        let shown = Rc::new(QueryText::of(block));
+        kept.insert(block.id, shown.clone());
+        shown
+    }
+
     /// How block's query folds at the transcript's width; `None`: shown whole,
     /// as a short one is, and one the user is asked to decide on.
     pub(super) fn statement_fold(&self, block: &Block) -> Option<StatementFold> {
         if self.pending_confirm().is_some_and(|(id, ..)| id == block.id) {
             return None;
         }
-        StatementFold::of(own_lines(block).map(|line| line.chars().count()), self.statement_room, block.error_line)
+        StatementFold::of(self.query_text(block).own.iter().copied(), self.statement_room, block.error_line)
     }
 
     /// What the block's menu offers for its query: `Some(true)` "Show fewer
@@ -82,31 +126,52 @@ impl TerminalTab {
         // `-- who · when` comment. Sent on purpose (typed, the Commit bar,
         // the agent's own): highlighted SQL, the comment italic. Sent by
         // Jnana on its own: the whole line faded.
-        let typed: Vec<&str> = block.input.split('\n').collect();
-        let shown = block.input_with_notes();
-        let styles = self.sql_styles(&shown, theme);
+        let mut typed = block.input.split('\n');
+        let shown = self.query_text(block);
+        let styles = {
+            let theme_id = Arc::as_ptr(&theme.highlight_theme) as *const () as usize;
+            let mut kept = shown.styles.borrow_mut();
+            match &*kept {
+                Some((of, styles)) if *of == theme_id => styles.clone(),
+                _ => {
+                    let styles = self.sql_styles(&shown.text, theme);
+                    *kept = Some((theme_id, styles.clone()));
+                    styles
+                }
+            }
+        };
         // Jnana's noted lines come after these and are never cut.
-        let fold_lines = own_lines(block).count();
+        let fold_lines = shown.own.len();
+        // A very long query shown whole builds the runs in sight alone; the
+        // find bar scrolls to matches, so it has them all.
+        let whole = (open || fold.is_none()) && self.search.is_none() && !self.draw_all_blocks;
+        let sight = whole
+            .then(|| self.statement_sight.borrow_mut().entry(id).or_default().frame(id, fold_lines, self.statement_width, &self.scroll, cx.entity_id(), cx))
+            .flatten();
         let mut offset = 0;
         let comment = HighlightStyle { color: Some(syntax(theme, "comment", theme.muted_foreground)), font_style: Some(FontStyle::Italic), ..Default::default() };
         let mut rows: Vec<StatementRow> = shown
+            .text
             .split('\n')
             .enumerate()
             .map(|(li, text)| {
+                let typed = typed.next();
                 let mut range = offset..offset + text.len();
                 offset = range.end + 1;
                 // Behind the fold: its place, and nothing built for it.
-                if !open && fold.is_some_and(|fold| !fold.draws(li)) {
+                if !open && fold.is_some_and(|fold| !fold.draws(li)) || sight.as_ref().is_some_and(|s| li < fold_lines && s.skips(li)) {
                     return StatementRow::Faded(String::new());
                 }
-                let note = typed.get(li).and_then(|line| block.line_note(line));
+                #[cfg(test)]
+                self.statement_rows_built.set(self.statement_rows_built.get() + 1);
+                let note = typed.and_then(|line| block.line_note(line));
                 if note.as_ref().is_some_and(block::LineNote::faded) {
                     return StatementRow::Faded(text.to_string());
                 }
                 // An endless line behind the fold is cut well past what shows,
                 // so it is never shaped whole.
                 let text = match text.char_indices().nth(self.statement_room * SHOWN_CHARS_ROWS) {
-                    Some((cut, _)) if !open && fold.is_some_and(|fold| li < fold_lines) => {
+                    Some((cut, _)) if !open && fold.is_some() && li < fold_lines => {
                         range.end = range.start + cut;
                         &text[..cut]
                     }
@@ -140,7 +205,10 @@ impl TerminalTab {
         if let Some(note) = block.autocommit_note(txn, self.block_writes(block)) {
             rows.push(StatementRow::Comment { id: ("terminal-autocommit-note", id as usize).into(), said: None, text: note.into() });
         }
-        let lines = StatementLines::new(rows);
+        let mut lines = StatementLines::new(rows);
+        if let Some(sight) = sight {
+            lines = lines.in_sight(sight);
+        }
         let Some(fold) = fold else { return lines };
         let focus = self.statement_focus(id, cx);
         let tab = cx.weak_entity();

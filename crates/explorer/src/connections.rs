@@ -22,7 +22,7 @@
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex,
-    button::{Button, ButtonVariants as _},
+    button::Button,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,

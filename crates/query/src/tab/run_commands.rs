@@ -235,6 +235,7 @@ impl QueryTab {
         }
         // Stopped while its connection was opening: nothing more is to come.
         if self.pending.take().is_some() {
+            self.next_run_reason = None;
             self.give_rows_keyboard_back_if_idle(cx);
         }
         if self.waiting.is_some() {

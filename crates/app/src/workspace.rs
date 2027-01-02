@@ -446,8 +446,8 @@ pub struct Workspace {
     /// Query tabs closed this session, oldest first, for ⌘⇧T (phase 21).
     closed_tabs: Vec<(Uuid, reopen_ui::Closed)>,
     /// Where each of `closed_tabs` stood in its bar (0-based): ⌘⇧T puts it
-    /// back there (board TB).
-    closed_at: Vec<usize>,
+    /// back there (board TB). With it, a query tab's cursor and scroll.
+    closed_at: Vec<(usize, Option<crate::places::Place>)>,
     /// Each connection's state and how long it has lasted, for the tabs,
     /// the sidebar header and the status bar.
     sessions: crate::session::SessionWatch,
@@ -1610,11 +1610,15 @@ impl Workspace {
             // draft that kept the text.
             if matches!(event, QueryTabEvent::SaveStateChanged) {
                 this.drop_held_draft(&tab, cx);
-                // The same file open twice (two connections): what one tab
-                // wrote is a change made elsewhere to the other.
-                if let Some(path) = tab.read(cx).file_path().map(std::path::Path::to_path_buf) {
+                this.settle_save_status(cx);
+                // Text its file may not take is kept from here on.
+                this.draft_soon(&tab, cx);
+                // The same file open twice (two connections, or two spellings
+                // of it): what one tab wrote is a change made elsewhere to
+                // the other.
+                if let Some(path) = tab.read(cx).real_path().map(std::path::Path::to_path_buf) {
                     for other in this.all_query_tabs() {
-                        if other != tab && other.read(cx).file_path() == Some(path.as_path()) {
+                        if other != tab && other.read(cx).real_path() == Some(path.as_path()) {
                             other.update(cx, |t, cx| t.written_by_another_tab(cx));
                         }
                     }

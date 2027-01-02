@@ -104,7 +104,7 @@ pub(crate) fn sql_lines(lines: &[&'static str], cx: &App) -> Vec<(&'static str, 
 }
 
 /// The code, with the caret in a line, before its `at`th byte.
-fn code(id: &'static str, lines: &[&'static str], caret: Option<(usize, usize)>, cx: &App) -> AnyElement {
+pub(crate) fn code(id: &'static str, lines: &[&'static str], caret: Option<(usize, usize)>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (size, line_height) = sql_type(cx);
     let drawn = sql_lines(lines, cx).into_iter().enumerate().map(|(n, (line, styles))| {

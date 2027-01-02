@@ -64,12 +64,13 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
     // (the table's schema is read from it).
     let idle = cx.update(|cx| {
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        !registry.is_lost(connection)
-            && !registry.waits_for_keychain(connection)
-            && matches!(registry.status(connection), jnana_connections::ConnStatus::Idle | jnana_connections::ConnStatus::Failed(_))
-            && registry.metadata(connection).is_none()
+        !registry.waits_for_keychain(connection)
+            && (crate::agents::reconnect::reconnects_for_call(registry, connection)
+                || !registry.is_lost(connection)
+                    && matches!(registry.status(connection), jnana_connections::ConnStatus::Idle | jnana_connections::ConnStatus::Failed(_))
+                    && registry.metadata(connection).is_none())
     });
-    if idle && let Some(e) = crate::agents::reconnect::connect_for_call(client, connection, &reason, cx).await {
+    if idle && let Some(e) = crate::agents::reconnect::connect_for_call(client, connection, &reason, t, cx).await {
         return Err(e);
     }
     // Stuck fix: never a table query on a lost or connecting connection.
@@ -248,7 +249,7 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     let path = file_in(&folder, &name)?;
     let created = !path.exists();
     // `text` for a file that exists is not written: said, never silent.
-    let ignored = !created && args.get("text").and_then(Value::as_str).is_some_and(|given| !given.trim().is_empty() && std::fs::read_to_string(&path).is_ok_and(|kept| kept.trim_end() != given.trim_end()));
+    let ignored = !created && args.get("text").and_then(Value::as_str).is_some_and(|given| !given.trim().is_empty() && std::fs::read_to_string(&path).is_ok_and(|kept| jnana_scripts::without_bom(&kept).trim_end() != given.trim_end()));
     let engine = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine));
     let mut answers = Vec::new();
     let mut jnana_named: Vec<String> = Vec::new();
@@ -304,7 +305,7 @@ pub(super) fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     let mut out = cx.update(|cx| file_json_named(client, &file, engine, cx));
     // Not loaded yet: what the user's edits are told against is the file.
     if let Ok(kept) = std::fs::read_to_string(&path) {
-        cx.update(|cx| saw_file(&file, kept, cx));
+        cx.update(|cx| saw_file(&file, jnana_scripts::without_bom(&kept).to_string(), cx));
     }
     out["step"] = json!(step);
     out["created"] = json!(created);

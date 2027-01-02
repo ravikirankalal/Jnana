@@ -433,6 +433,13 @@ pub struct TerminalTab {
     /// only; each folded query's line has the keyboard focus kept here.
     open_statements: std::collections::HashSet<u64>,
     statement_focus: RefCell<HashMap<u64, FocusHandle>>,
+    /// Each drawn query's text and line lengths, by block.
+    statement_shown: RefCell<HashMap<u64, Rc<view::QueryText>>>,
+    /// A very long opened query's runs of lines, by block.
+    statement_sight: RefCell<HashMap<u64, jnana_ui::system::LinesInSight>>,
+    /// How many query lines the last frames built (headless tests).
+    #[cfg(test)]
+    statement_rows_built: std::cell::Cell<usize>,
     /// The characters a drawn row of a query has, and the transcript's width
     /// they were counted from.
     statement_room: usize,
@@ -742,6 +749,10 @@ impl TerminalTab {
             expanded_blocks: std::collections::HashSet::new(),
             open_statements: std::collections::HashSet::new(),
             statement_focus: RefCell::default(),
+            statement_sight: RefCell::default(),
+            statement_shown: RefCell::default(),
+            #[cfg(test)]
+            statement_rows_built: Default::default(),
             statement_room: 0,
             statement_width: gpui_kit::px(0.),
             folded: None,

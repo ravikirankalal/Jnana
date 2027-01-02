@@ -519,7 +519,11 @@ impl Workspace {
             );
         }
         // A script whose file holds the tab's text.
-        if editor_front && self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved)) {
+        // Not where the tab holds text its file hasn't taken (changed on
+        // disk, not UTF-8), whatever the last write came to.
+        if editor_front && self.active_tab().is_some_and(|t| t.read(cx).file_gone()) {
+            bar = bar.right(segment("status-gone", "File deleted or moved".into()).text_color(muted));
+        } else if editor_front && self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved) && !t.read(cx).is_unsaved(cx)) {
             bar = bar.right(segment("status-saved", "Saved".into()).text_color(muted));
         }
         // A table tab's query line can't be typed in: no cursor to tell.

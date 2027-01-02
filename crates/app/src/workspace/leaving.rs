@@ -2,14 +2,18 @@
 //! path. Everything is saved and Jnana quits without asking, unless quitting
 //! would lose something: a running statement or code, grid edits not
 //! committed (they roll back), a file that couldn't be saved, or a
-//! transaction with writes (its own question). Also Dock reopening, and Quit
-//! with a dialog focused.
+//! transaction with writes (its own question). Also Dock reopening, Quit
+//! with a dialog focused, whether a quit from outside is held for that
+//! question, and [`quit_now`], the one way Jnana tells the platform to quit.
 //!
 //! Not here: writing the files, drafts and session (`files.rs`,
-//! `restore_ui.rs`), the update's restart card (`update_ui.rs`).
+//! `restore_ui.rs`), the update's restart card (`update_ui.rs`), hearing the
+//! system's quit (`quit_events.rs`).
 
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
@@ -58,6 +62,69 @@ pub(crate) fn quit_requested(cx: &App) -> bool {
     cx.has_global::<Quitting>()
 }
 
+/// Set for good once Jnana has asked the platform to quit.
+static OURS: AtomicBool = AtomicBool::new(false);
+
+/// Jnana's own decision to quit. Nothing else calls the platform's quit, so a
+/// quit of its own (an update's restart too) is never held.
+pub(crate) fn quit_now(cx: &mut App) {
+    OURS.store(true, Ordering::SeqCst);
+    cx.set_global(Quitting);
+    cx.quit();
+}
+
+/// Whether [`quit_now`] has run.
+pub(crate) fn ours() -> bool {
+    OURS.load(Ordering::SeqCst)
+}
+
+/// A quit from outside was held while the install that began then was under
+/// way.
+struct HeldForInstall(Instant);
+
+impl Global for HeldForInstall {}
+
+/// A quit that comes from outside (log out, restart, shut down, the Dock,
+/// another program). `true`: it is held, and the question ⌘Q shows is up.
+/// `false`, it goes on: nothing is at stake, there is no window to ask in, or
+/// it was held already for the question still there (asked twice, Jnana
+/// goes). During an install a second one goes on only once the install has
+/// stood [`jnana_db::limits::INSTALL_HOLDS_QUIT`].
+pub(crate) fn hold_outside_quit(cx: &mut App) -> bool {
+    let Some((window, workspace)) = cx.try_global::<MainWindow>().map(|m| (m.window, m.workspace.clone())) else { return false };
+    if cx.try_global::<Asking>().is_some_and(|a| a.0.upgrade().is_some()) {
+        return false;
+    }
+    let held = window.update(cx, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            // Writing is what quitting does anyway; a file that can't be
+            // written is one of the things ⌘Q asks about.
+            let unsaved = this.save_for_leaving(cx);
+            if unsaved.is_empty() && !this.would_ask(cx) {
+                return false;
+            }
+            // An install that hangs must not need Force Quit, and two quick
+            // presses must not end one that is swapping the app.
+            if let Some(since) = crate::update::updater(cx).read(cx).installing_since() {
+                let again = cx.try_global::<HeldForInstall>().is_some_and(|held| held.0 == since);
+                let stood = cx.background_executor().now().duration_since(since);
+                if again && stood >= jnana_db::limits::INSTALL_HOLDS_QUIT.get() {
+                    return false;
+                }
+                cx.set_global(HeldForInstall(since));
+            }
+            this.request_quit(window, cx);
+            window.activate_window();
+            true
+        })
+    });
+    let held = matches!(held, Ok(Ok(true)));
+    if held {
+        cx.activate(true);
+    }
+    held
+}
+
 /// Quit and Close Window from anywhere the workspace's own handlers don't
 /// reach (a dialog, the palette, a second window). Call once at startup.
 pub(crate) fn init(cx: &mut App) {
@@ -76,12 +143,12 @@ fn quit(cx: &mut App) {
     // Deferred: the action may be dispatched while the window is borrowed.
     cx.defer(|cx| {
         let Some((window, workspace)) = cx.try_global::<MainWindow>().map(|m| (m.window, m.workspace.clone())) else {
-            cx.quit();
+            quit_now(cx);
             return;
         };
         let asked = window.update(cx, |_, window, cx| workspace.update(cx, |this, cx| this.request_quit(window, cx)).is_ok());
         if !matches!(asked, Ok(true)) {
-            cx.quit();
+            quit_now(cx);
         }
     });
 }
@@ -116,19 +183,14 @@ impl Workspace {
             window.activate_window();
             return;
         }
-        if *crate::update::updater(cx).read(cx).phase() == crate::update::Phase::Installing {
+        if Self::installing(cx) {
             self.show_note("Installing the update: Jnana restarts when it is done.", window, cx);
             return;
         }
         let asking = Rc::new(());
         cx.set_global(Asking(Rc::downgrade(&asking)));
-        // A schema change being applied is the first line.
-        let mut lost = self.applying_ends(cx);
-        lost.extend(self.save_for_leaving(cx));
-        lost.extend(self.running_now(cx));
-        lost.extend(Self::exporting_now(cx));
-        lost.extend(self.unapplied_edits(cx));
-        lost.extend(self.commits_under_way(None, cx).into_iter().map(|(_, what, then)| (what, then)));
+        let unsaved = self.save_for_leaving(cx);
+        let lost = self.ends(unsaved, cx);
         if lost.is_empty() {
             self.leave(asking, window, cx);
             return;
@@ -158,6 +220,29 @@ impl Workspace {
             // The card is its own frame.
             dialog.w(width).p_0().close_button(false).bg(transparent_black()).border_0().shadow_none().child(card)
         });
+    }
+
+    /// What quitting would end, the question's lines: a schema change being
+    /// applied first, then the files that couldn't be written (`unsaved`).
+    /// Reads only.
+    fn ends(&self, unsaved: Vec<Ends>, cx: &App) -> Vec<Ends> {
+        let mut lost = self.applying_ends(cx);
+        lost.extend(unsaved);
+        lost.extend(self.running_now(cx));
+        lost.extend(Self::exporting_now(cx));
+        lost.extend(self.unapplied_edits(cx));
+        lost.extend(self.commits_under_way(None, cx).into_iter().map(|(_, what, then)| (what, then)));
+        lost
+    }
+
+    /// Whether [`Self::request_quit`] would put something to the user rather
+    /// than quit, files that can't be written apart. Reads only.
+    fn would_ask(&self, cx: &mut Context<Self>) -> bool {
+        Self::installing(cx) || !self.ends(Vec::new(), cx).is_empty() || !self.transactions_asked(&[], cx).is_empty()
+    }
+
+    fn installing(cx: &mut App) -> bool {
+        *crate::update::updater(cx).read(cx).phase() == crate::update::Phase::Installing
     }
 
     /// The last step: each grid's uncommitted edits roll back (said by the
@@ -218,8 +303,7 @@ impl Workspace {
                 let _asking = asking;
                 if go_on {
                     jnana_query::abandon_exports(cx);
-                    cx.set_global(Quitting);
-                    cx.quit();
+                    quit_now(cx);
                 }
             }),
         );
@@ -252,6 +336,7 @@ impl Workspace {
                     let why = match tab.read(cx) {
                         t if t.asks_about_disk() => jnana_query::NotWritten::ChangedOnDisk,
                         t if t.changed_on_disk() => jnana_query::NotWritten::BeingChecked,
+                        t if t.file_gone() => jnana_query::NotWritten::Gone,
                         _ => jnana_query::NotWritten::NotUtf8,
                     };
                     let words = why.words(&tab.read(cx).title());

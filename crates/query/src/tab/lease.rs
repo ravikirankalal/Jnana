@@ -159,6 +159,7 @@ impl QueryTab {
     }
 
     fn acquire_failed(&mut self, e: AcquireError, cx: &mut Context<Self>) {
+        self.next_run_reason = None;
         match e {
             AcquireError::Open(e, by) => self.show_driver_problem("Couldn’t open a connection", by, e, None, cx),
             AcquireError::Closed => self.show_problem("Not connected", Some("Connect, then run again.".into()), cx),
@@ -171,6 +172,7 @@ impl QueryTab {
         if self.waiting.take().is_some() {
             // The run an agent's call asked for went with it.
             self.agent_table_run = None;
+            self.next_run_reason = None;
             self.give_rows_keyboard_back_if_idle(cx);
             cx.emit(QueryTabEvent::WaitingChanged);
             cx.notify();

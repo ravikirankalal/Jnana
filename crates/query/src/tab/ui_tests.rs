@@ -671,6 +671,110 @@ fn a_file_that_isnt_utf8_keeps_its_bytes(cx: &mut TestAppContext) {
     assert!(tab.read_with(cx, |t, cx| !t.not_utf8() && !t.is_unsaved(cx)));
 }
 
+/// A byte order mark is no part of the text, and a save writes it back.
+#[gpui_kit::test]
+fn a_byte_order_mark_stays_in_the_file_and_out_of_the_text(cx: &mut TestAppContext) {
+    let path = temp_dir("bom").join("windows.sql");
+    std::fs::write(&path, "\u{feff}select 1;\n").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "select 1;\n");
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- x\n");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, format!("\u{feff}{}", tab.read_with(cx, |t, cx| t.sql(cx))));
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+}
+
+/// Reload takes the file's text, and Undo gives the user's back.
+#[gpui_kit::test]
+fn undo_brings_the_text_back_after_reload(cx: &mut TestAppContext) {
+    let path = temp_dir("undo-reload").join("mine.sql");
+    std::fs::write(&path, "select 1;\n").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- mine\n");
+    cx.run_until_parked();
+    let mine = tab.read_with(cx, |t, cx| t.sql(cx));
+    std::fs::write(&path, "select 2;\n").unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("select 2;\n".into()), cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("disk-reload", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "select 2;\n");
+    focus_editor(&tab, cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), mine);
+}
+
+/// Undo after Reload brings a badly read text back over a file that reads
+/// well by now: it is asked about, never written unasked. A kept text never
+/// brings a byte order mark with it; a deleted file is said.
+#[gpui_kit::test]
+fn a_badly_read_text_undone_back_is_asked_about(cx: &mut TestAppContext) {
+    let path = temp_dir("undo-unread").join("names.sql");
+    std::fs::write(&path, b"select 'M\xfcller';\n").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- x\n");
+    cx.run_until_parked();
+    std::fs::write(&path, "select 'Müller';\n").unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("select 'Müller';\n".into()), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("disk-reload", cx);
+    });
+    cx.run_until_parked();
+    focus_editor(&tab, cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 'Müller';\n", "not written unasked");
+    assert!(tab.read_with(cx, |t, _| t.disk_version().is_some()), "the bar asks");
+
+    tab.update_in(cx, |t, window, cx| t.restore_unwritten("\u{feff}select 3;\n".into(), false, window, cx));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "select 3;\n");
+
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Removed, cx));
+    assert!(tab.read_with(cx, |t, _| t.file_gone()));
+}
+
+/// Another program makes a badly read file UTF-8 under typed text: the tab
+/// still holds the badly read letters, so they stay unsendable until Reload
+/// or Keep mine.
+#[gpui_kit::test]
+fn unread_letters_stay_unsent_until_reload_or_keep_mine(cx: &mut TestAppContext) {
+    let path = temp_dir("unread-utf8").join("names.sql");
+    std::fs::write(&path, b"select 'M\xfcller';\n").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- x\n");
+    cx.run_until_parked();
+    std::fs::write(&path, "select 'Müller';\n").unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("select 'Müller';\n".into()), cx));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| t.disk_version().is_some() && t.unreadable(&t.sql(cx))));
+    tab.update(cx, |t, cx| t.keep_mine(cx));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| !t.unreadable(&t.sql(cx))), "the file holds this text now");
+}
+
 /// Another tab of the same file writes back a text this one once held: it is
 /// the other's change, not this tab's own.
 #[gpui_kit::test]
@@ -772,14 +876,257 @@ fn a_change_on_disk_without_edits_reloads_quietly(cx: &mut TestAppContext) {
     let conn = Uuid::new_v4();
     let file = path.clone();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
-    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("SELECT 1;\nSELECT 2;".into()), cx));
-    cx.run_until_parked();
+    another_program_writes(&tab, &path, "SELECT 1;\nSELECT 2;", cx);
     tab.read_with(cx, |t, cx| {
         assert_eq!(t.sql(cx), "SELECT 1;\nSELECT 2;");
         assert_eq!(t.statement_count(), 2);
         assert!(!t.is_unsaved(cx));
         assert_eq!(t.save_state(cx), Some(SaveState::Saved));
     });
+    // Put back as it was (a branch switched back): quiet again.
+    another_program_writes(&tab, &path, "SELECT 1;", cx);
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.sql(cx), "SELECT 1;");
+        assert!(t.disk_version().is_none());
+    });
+}
+
+/// Writes `text` over the file and reports it, as the watcher would.
+fn another_program_writes(tab: &Entity<QueryTab>, path: &std::path::Path, text: &str, cx: &mut gpui_kit::VisualTestContext) {
+    std::fs::write(path, text).unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed(text.into()), cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+}
+
+/// Deletes the file for longer than the watcher's settling time.
+fn another_program_deletes(tab: &Entity<QueryTab>, path: &std::path::Path, cx: &mut gpui_kit::VisualTestContext) {
+    std::fs::remove_file(path).unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Removed, cx));
+    cx.run_until_parked();
+}
+
+/// The bar asks, the tab keeps `kept` and the file keeps `found`.
+fn asks(tab: &Entity<QueryTab>, path: &std::path::Path, kept: &str, found: &str, cx: &mut gpui_kit::VisualTestContext) {
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.disk_version(), Some(found), "the bar asks");
+        assert_eq!(t.sql(cx), kept);
+        assert!(t.is_unsaved(cx), "never \"Saved\"");
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), found, "nothing is written unasked");
+}
+
+#[gpui_kit::test]
+fn a_file_back_from_gone_with_another_text_asks(cx: &mut TestAppContext) {
+    let path = temp_dir("back-new").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    another_program_deletes(&tab, &path, cx);
+    another_program_writes(&tab, &path, "select 2;", cx);
+    asks(&tab, &path, "select 1;", "select 2;", cx);
+}
+
+#[gpui_kit::test]
+fn a_file_back_from_gone_with_a_text_held_before_asks(cx: &mut TestAppContext) {
+    let path = temp_dir("back-earlier").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    another_program_writes(&tab, &path, "select 2;", cx);
+    another_program_deletes(&tab, &path, cx);
+    another_program_writes(&tab, &path, "select 1;", cx);
+    asks(&tab, &path, "select 2;", "select 1;", cx);
+}
+
+/// A restore after an autosave, with or without the file gone in between:
+/// what was typed stands only in the tab.
+fn a_restore_after_an_autosave_asks(cx: &mut TestAppContext, dir: &str, deleted_first: bool) {
+    let path = temp_dir(dir).join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- mine\n");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
+    if deleted_first {
+        another_program_deletes(&tab, &path, cx);
+    }
+    another_program_writes(&tab, &path, "select 1;", cx);
+    asks(&tab, &path, &typed, "select 1;", cx);
+}
+
+#[gpui_kit::test]
+fn a_restore_over_typed_and_saved_text_asks(cx: &mut TestAppContext) {
+    a_restore_after_an_autosave_asks(cx, "restore", false);
+}
+
+#[gpui_kit::test]
+fn a_typed_file_back_from_gone_with_an_old_text_asks(cx: &mut TestAppContext) {
+    a_restore_after_an_autosave_asks(cx, "restore-gone", true);
+}
+
+/// A tab on "select 1;" with a line typed and saved, then the first text put
+/// back by another program: the bar asks. Returns what was typed.
+fn put_back_over_saved_text(
+    tab: &Entity<QueryTab>,
+    path: &std::path::Path,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> String {
+    focus_editor(tab, cx);
+    cx.simulate_input("-- mine\n");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    another_program_writes(tab, path, "select 1;", cx);
+    asks(tab, path, &typed, "select 1;", cx);
+    typed
+}
+
+fn press_reload(cx: &mut gpui_kit::VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("disk-reload", cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_bar_goes_when_the_file_holds_the_tabs_text_again(cx: &mut TestAppContext) {
+    let path = temp_dir("popped").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    let typed = put_back_over_saved_text(&tab, &path, cx);
+    another_program_writes(&tab, &path, &typed, cx);
+    tab.read_with(cx, |t, cx| {
+        assert!(t.disk_version().is_none() && !t.is_unsaved(cx));
+        assert_eq!(t.sql(cx), typed);
+    });
+}
+
+#[gpui_kit::test]
+fn reload_takes_what_the_file_holds_when_pressed(cx: &mut TestAppContext) {
+    let path = temp_dir("reload-now").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    let typed = put_back_over_saved_text(&tab, &path, cx);
+    // Gone: nothing is taken, and the bar stays.
+    std::fs::remove_file(&path).unwrap();
+    press_reload(cx);
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.sql(cx), typed, "the tab keeps its text");
+        assert!(t.disk_version().is_some());
+    });
+    // Written again, not yet reported.
+    std::fs::write(&path, "select 2;").unwrap();
+    press_reload(cx);
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.sql(cx), "select 2;");
+        assert!(t.disk_version().is_none() && !t.is_unsaved(cx));
+    });
+}
+
+#[gpui_kit::test]
+fn saving_over_an_earlier_text_put_back_asks(cx: &mut TestAppContext) {
+    let path = temp_dir("save-back").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- mine\n");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    // More typed, not saved yet; the first text is put back, unreported.
+    cx.simulate_input("-- more\n");
+    cx.run_until_parked();
+    std::fs::write(&path, "select 1;").unwrap();
+    assert!(matches!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::Failed(_)));
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    asks(&tab, &path, &typed, "select 1;", cx);
+}
+
+#[gpui_kit::test]
+fn saving_while_a_landed_write_is_not_yet_recorded_does_not_ask(cx: &mut TestAppContext) {
+    let path = temp_dir("landed").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    // Edits that leave the executor alone, so the write can be stopped
+    // between landing and being recorded.
+    let type_at_cursor = |text: &'static str, cx: &mut gpui_kit::VisualTestContext| {
+        tab.update_in(cx, |t, window, cx| t.editor.update(cx, |editor, cx| editor.replace(text, window, cx)));
+    };
+    type_at_cursor("-- a\n", cx);
+    let first = tab.read_with(cx, |t, cx| t.sql(cx));
+    tab.update(cx, |t, cx| t.file.as_ref().unwrap().saver.update(cx, |saver, cx| saver.flush(cx)));
+    while std::fs::read_to_string(&path).unwrap() != first {
+        assert!(cx.executor().tick(), "the write lands");
+    }
+    type_at_cursor("b", cx);
+    assert_eq!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::Saved);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert!(tab.read_with(cx, |t, cx| t.disk_version().is_none() && !t.is_unsaved(cx)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
+}
+
+/// A program that saves by deleting and writing anew, within the watcher's
+/// settling time (it reports the new text alone).
+#[gpui_kit::test]
+fn a_file_made_anew_at_once_reloads_quietly(cx: &mut TestAppContext) {
+    let path = temp_dir("anew").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    std::fs::remove_file(&path).unwrap();
+    another_program_writes(&tab, &path, "select 2;", cx);
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.sql(cx), "select 2;");
+        assert!(t.disk_version().is_none() && !t.is_unsaved(cx));
+    });
+}
+
+#[gpui_kit::test]
+fn twenty_quick_saves_of_the_tab_never_ask(cx: &mut TestAppContext) {
+    let path = temp_dir("twenty").join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    let mut before = "select 1;".to_string();
+    for i in 0..20 {
+        cx.simulate_input("x");
+        // Reports arrive late, about an earlier save or before this one.
+        tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed(before.clone()), cx));
+        // Past the autosave's pause, every other time; else still pending.
+        cx.executor().advance_clock(Duration::from_millis(if i % 2 == 0 { 700 } else { 100 }));
+        cx.run_until_parked();
+        tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed(before.clone()), cx));
+        assert!(tab.read_with(cx, |t, _| t.disk_version().is_none()), "save {i}");
+        before = std::fs::read_to_string(&path).unwrap();
+    }
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let typed = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert!(tab.read_with(cx, |t, cx| t.disk_version().is_none() && !t.is_unsaved(cx)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
 }
 
 #[gpui_kit::test]
@@ -1746,7 +2093,6 @@ mod pending_edits {
     use super::*;
     use crate::PendingState;
     use crate::table_query::ResultsControls;
-    use gpui_kit::AppContext as _;
 
     const SQL: &str = "SELECT * FROM public.users LIMIT 100;";
 
@@ -1925,7 +2271,6 @@ fn receipts_carry_the_error_and_the_grid(cx: &mut TestAppContext) {
 mod confirmation_stop {
     use super::*;
     use crate::{ConfirmAnswer, QueryTabEvent};
-    use gpui_kit::AppContext as _;
     use jnana_db::{Confirmation, Gated, Reason};
 
     const FILE: &str = "SELECT 1;\nSELECT 2;\nUPDATE orders SET status = 'x';\nSELECT 4;\nSELECT 5;\n";
@@ -2139,6 +2484,24 @@ mod confirmation_stop {
         let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
         assert_eq!(receipts[0].output, ["hello", "world"]);
         assert_eq!(receipts[0].notices.len(), 2);
+    }
+
+    /// An agent's step waits in the tab: what you run meanwhile is recorded
+    /// as yours, and its own run as the agent's.
+    #[gpui_kit::test]
+    fn your_run_during_an_agents_step_is_not_the_agents(cx: &mut TestAppContext) {
+        let (tab, mut vcx, _) = simulated_tab_with(cx, "SELECT 1;", false);
+        let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+        tab.update(&mut vcx, |t, _| t.set_agent_note(Some(note.clone())));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent.is_none()));
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Count".into()));
+            t.run_script(window, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent), Some(note));
     }
 
     /// A file tab on a simulated session (no server) whose runs `simulate`
@@ -2517,7 +2880,12 @@ mod confirmation_stop {
     #[gpui_kit::test]
     fn a_simulated_statement_with_an_answer_given_before_asks_nothing(cx: &mut TestAppContext) {
         let (tab, mut vcx, sent) = simulated_tab(cx);
-        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_confirmed(3, vec![unbounded()], window, cx));
+        // The agent's press, as run_file makes it: answers are only its.
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Fix".into()));
+            t.run_statement_confirmed(3, vec![unbounded()], window, cx);
+            t.end_agent_press();
+        });
         vcx.run_until_parked();
         assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
         assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AnsweredBefore));
@@ -2534,7 +2902,6 @@ mod confirmation_stop {
 mod table_tab_states {
     use super::*;
     use crate::table_load::LoadProblemKind;
-    use gpui_kit::AppContext as _;
     use jnana_db::{Gated, RefuseReason, Refusal};
 
     const REFUSED: &str = "This connection is read only: the table query was not sent.";
@@ -2809,8 +3176,7 @@ mod table_tab_states {
 
 mod query_results {
     use super::*;
-    // `cx.new(…)` in the window builders below.
-    use gpui_kit::{AppContext as _, SharedString};
+    use gpui_kit::SharedString;
 
     const FILE: &str = "SELECT 1;\n";
 
@@ -4539,6 +4905,30 @@ mod query_results {
         );
     }
 
+    /// A 5,000-line statement in Activity: at the foot, its first lines are
+    /// held by their place, not built.
+    #[gpui_kit::test]
+    fn a_very_long_statement_in_activity_builds_only_the_lines_near_the_view(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        vcx.update(|_, cx| jnana_terminal::init(cx));
+        let sql = (0..5000).map(|n| format!("select {n}")).collect::<Vec<_>>().join("\n");
+        let tag = tab.read_with(&vcx, |t, _| t.activity_tag());
+        vcx.update(|_, cx| {
+            let entry = jnana_db::ActivityEntry { sql, origin: jnana_db::Origin::User, engine: Some(Engine::Postgres), tab: Some(tag), ..Default::default() };
+            jnana_connections::StatementLog::try_global(cx).expect("the statement log").read(cx).activity().push(entry);
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.show_activity(window, cx));
+        settle_log(&tab, &mut vcx, 1);
+        settle(&tab, &mut vcx);
+        vcx.update(|window, cx| {
+            use gpui_kit::test::TestWindowExt as _;
+            window.render_frame(cx);
+            assert!(window.try_find("statement-run-0-0").is_some(), "the first run only holds its place");
+        });
+        let (offset, max) = log_offset(&tab, &vcx);
+        assert!(max > 50_000. && offset <= 1. - max, "every line keeps its room, the view at the foot: {offset} of {max}");
+    }
+
     /// Scrolling a long Activity highlights no statement again, prints no
     /// result again and builds only the blocks near the view.
     #[gpui_kit::test]
@@ -5055,6 +5445,90 @@ mod query_results {
         assert!(started.get(), "and the statement the tab was holding is the one that then went");
     }
 
+    /// Your run waits for its connection: an agent's press doesn't join it,
+    /// and it goes out as yours though the agent's step is here.
+    #[gpui_kit::test]
+    fn a_run_held_for_a_connection_stays_its_starters(cx: &mut TestAppContext) {
+        let (id, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_agent_note(Some(note));
+            t.set_next_run_reason(Some("Count".into()));
+            t.run_script(window, cx);
+        });
+        tab.update_in(&mut vcx, |t, _, _| t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| Some(jnana_db::Gated::Ran(Vec::new())))));
+        assert!(tab.read_with(&vcx, |t, _| t.users_run_waits()));
+        vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent.is_none()), "yours");
+    }
+
+    /// An agent's run waits for its connection and you press Run: yours takes
+    /// its place, and the agent can be told its run didn't start.
+    #[gpui_kit::test]
+    fn your_press_takes_the_place_of_an_agents_waiting_run(cx: &mut TestAppContext) {
+        let (id, tab, mut vcx) = connecting_tab(cx, "select 1;\nselect 2;\n");
+        // The wait `connecting_tab` made is ended, so the agent's is the one.
+        tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Count".into()));
+            t.run_script(window, cx);
+            t.end_agent_press();
+        });
+        assert!(!tab.read_with(&vcx, |t, _| t.users_run_waits() || t.agent_wait_replaced()));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(2, window, cx));
+        assert!(tab.read_with(&vcx, |t, _| t.users_run_waits() && t.agent_wait_replaced()));
+        vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    }
+
+    /// The agent's answered questions don't answer yours: you take its
+    /// waiting run's place on the same statement and are still asked.
+    #[gpui_kit::test]
+    fn your_press_on_the_agents_answered_statement_still_asks(cx: &mut TestAppContext) {
+        asked_after_the_agents_wait(cx, false);
+    }
+
+    /// Nor after you end its wait with Esc and run the statement yourself.
+    #[gpui_kit::test]
+    fn your_run_after_ending_the_agents_wait_still_asks(cx: &mut TestAppContext) {
+        asked_after_the_agents_wait(cx, true);
+    }
+
+    /// The agent's answered statement waits for its connection; you press
+    /// Run on it, after Esc when `esc`.
+    fn asked_after_the_agents_wait(cx: &mut TestAppContext, esc: bool) {
+        let (_, tab, mut vcx) = connecting_tab(cx, "update orders set a = 1;\n");
+        tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
+        let unbounded = || jnana_db::Reason::UnboundedWrite { verb: "UPDATE".into(), table: Some("orders".into()) };
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Fix".into()));
+            t.run_statement_confirmed(1, vec![unbounded()], window, cx);
+            t.end_agent_press();
+        });
+        if esc {
+            tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
+        }
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(1, window, cx));
+        let jnana_db::Gated::NeedsConfirmation(asks) = jnana_db::Gated::<()>::confirm_for_test(vec![unbounded()], 7) else { unreachable!() };
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_confirmation(Engine::Postgres, asks, Some(0), Vec::new(), window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()), "you are asked");
+    }
+
+    /// A reason whose press reached no start marks no later run.
+    #[gpui_kit::test]
+    fn an_agents_unused_reason_marks_no_run(cx: &mut TestAppContext) {
+        let (_, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        tab.update_in(&mut vcx, |t, _, cx| t.cancel(cx));
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_next_run_reason(Some("Count".into()));
+            t.run_statement_number(9, window, cx);
+            t.end_agent_press();
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        assert!(tab.read_with(&vcx, |t, _| t.users_run_waits()), "yours");
+    }
+
     /// The connect fails: the wait is over too, and the panel's connect row
     /// is what the user and the agent read instead.
     #[gpui_kit::test]
@@ -5228,9 +5702,6 @@ mod query_results {
 /// The grid's empty body: drawn by the grid, or left to the host.
 mod empty_body {
     use gpui_kit::component::table::{DataTable, TableState};
-    // A glob from the parent does not carry a sibling module's trait
-    // imports, and `cx.new` lives on this one.
-    use gpui_kit::AppContext as _;
     use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window};
 
     use super::*;
@@ -5297,7 +5768,7 @@ mod empty_body {
 mod still_grid {
     use gpui_kit::component::table::TableState;
     use gpui_kit::{
-        AppContext as _, Bounds, Context, ElementId, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render,
+        Bounds, Context, ElementId, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render,
         ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _, TouchPhase, Window, point, px, rems,
     };
 
@@ -6071,7 +6542,7 @@ mod still_grid {
 /// A temporal column shows its whole value, however late a longer one comes.
 mod temporal_widths {
     use gpui_kit::component::table::TableState;
-    use gpui_kit::{AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Window, point, px};
+    use gpui_kit::{Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Window, point, px};
 
     use super::*;
     use crate::grid::ResultsGrid;

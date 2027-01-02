@@ -136,6 +136,8 @@ pub struct Updater {
     /// A check succeeded in this run (so "up to date" is current).
     checked_now: bool,
     phase: Phase,
+    /// When the latest install began.
+    install_began: Option<Instant>,
     failure: Option<Failure>,
     ready: Option<Ready>,
     /// Put in place in this run, while this older copy is still running.
@@ -209,6 +211,7 @@ impl Updater {
             found: None,
             checked_now: false,
             phase: Phase::Idle,
+            install_began: None,
             failure: None,
             ready: None,
             installed: None,
@@ -455,11 +458,17 @@ impl Updater {
     /// The install began (the workspace runs it).
     pub fn installing(&mut self, cx: &mut Context<Self>) {
         self.phase = Phase::Installing;
+        self.install_began = Some(cx.background_executor().now());
         self.failure = None;
         // A newer download still out is dropped when it lands.
         self.download = None;
         self.watcher = None;
         cx.notify();
+    }
+
+    /// When the install under way began; `None` with none.
+    pub fn installing_since(&self) -> Option<Instant> {
+        self.install_began.filter(|_| self.phase == Phase::Installing)
     }
 
     /// The new app is in place; this copy runs until it quits.

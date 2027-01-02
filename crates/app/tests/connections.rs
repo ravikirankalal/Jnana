@@ -79,7 +79,7 @@ fn push(cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
 
 /// `shop (confirm)` in front with a simulated session (no server), and
 /// its query tab.
-fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Entity<QueryTab>) {
+pub(crate) fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Entity<QueryTab>) {
     ui.settle_connection(cx);
     ui.act(cx, |_, cx| {
         let mut p = ConnectionProfile::new(Engine::Postgres);
@@ -108,7 +108,7 @@ fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Enti
 
 /// The session publishes an open transaction holding the UPDATE (42 rows,
 /// rolling back by itself in 5 min), and `tab`'s run records its writes.
-fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<QueryTab>, marks: Vec<usize>) -> TxnId {
+pub(crate) fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<QueryTab>, marks: Vec<usize>) -> TxnId {
     let txn = TxnId::for_test(1);
     let now = Instant::now();
     let info = TxnInfo {
@@ -426,6 +426,110 @@ fn tab_to(ui: &Ui, cx: &mut TestAppContext, id: &'static str) {
         ui.press(cx, "tab");
     }
     panic!("Tab never reaches {id}");
+}
+
+/// A connection of `engine` with a simulated session (no server), the
+/// user's terminal on it in front, and a transaction of theirs open there
+/// with no write counted.
+fn terminal_with_an_empty_transaction(ui: &Ui, cx: &mut TestAppContext, engine: Engine) -> gpui_kit::Entity<jnana_terminal::TerminalTab> {
+    ui.settle_connection(cx);
+    let mut p = ConnectionProfile::new(engine);
+    p.name = "users shop".into();
+    p.host = "127.0.0.1".into();
+    p.port = 1;
+    p.database = "shop".into();
+    let id = p.id;
+    ui.act(cx, |_, cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    ui.act(cx, |_, cx| {
+        _ = Transactions::ensure(cx);
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.activate_idle(id, cx);
+            c.simulate_session(id, cx);
+        });
+    });
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_terminal(Some(id), window, cx)));
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("the terminal");
+    cx.update(|cx| terminal.update(cx, |t, _| t.force_session_key_for_test(SessionKey::first(id))));
+    let txn = TxnId::for_test(3);
+    let now = Instant::now();
+    let info = TxnInfo {
+        id: txn,
+        epoch: jnana_db::Epoch::FIRST,
+        opened_by: TxnOrigin::User,
+        opened_at: now,
+        last_activity: now,
+        deadline: None,
+        writes: Writes::for_test(Vec::new()),
+        rows_changed: 0,
+    };
+    push(cx, id, vec![SessionEvent::TxnOpened(txn), SessionEvent::State(snap(1, Some(info)))]);
+    terminal
+}
+
+/// What the open-transaction question says, when it is up.
+fn asked(ui: &Ui, cx: &mut TestAppContext) -> Option<String> {
+    ui.look(cx, |window, _| {
+        shown(window, "tx-guard-body").then(|| window.find("tx-guard-body").label().map(|l| l.to_string()).unwrap_or_default())
+    })
+}
+
+/// MySQL and MariaDB never say whether a transaction wrote: one with nothing
+/// counted is asked about like one with a write, and no write is claimed.
+#[gpui_kit::test]
+fn quitting_over_a_mysql_transaction_with_nothing_counted_asks(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    terminal_with_an_empty_transaction(&ui, cx, Engine::MySql);
+    ui.press(cx, "secondary-q");
+    let said = asked(&ui, cx).expect("the question");
+    assert!(said.contains("Whether it holds changes isn’t known.") && !said.contains("1 write"), "{said}");
+    assert!(!cx.update(|cx| jnana::quit_requested(cx)));
+}
+
+#[gpui_kit::test]
+fn closing_the_tab_of_a_mysql_transaction_with_nothing_counted_says_it_isnt_known(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = terminal_with_an_empty_transaction(&ui, cx, Engine::MySql);
+    ui.press(cx, "secondary-w");
+    let said = asked(&ui, cx).expect("the question");
+    assert!(said.contains("Whether it holds changes isn’t known."), "{said}");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs().contains(&terminal)), "nothing closed yet");
+}
+
+#[gpui_kit::test]
+fn quitting_over_postgres_transaction_with_nothing_written_does_not_ask(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    terminal_with_an_empty_transaction(&ui, cx, Engine::Postgres);
+    ui.press(cx, "secondary-q");
+    assert_eq!(asked(&ui, cx), None);
+    assert!(cx.update(|cx| jnana::quit_requested(cx)));
+}
+
+/// An automatic rollback, or a lost server, of a MySQL transaction with
+/// nothing counted is said too, in words that claim neither.
+#[gpui_kit::test]
+fn a_mysql_rollback_nobody_asked_for_says_it_isnt_known_what_it_held(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    for cause in [RollbackCause::Timeout, RollbackCause::SessionLost] {
+        let terminal = terminal_with_an_empty_transaction(&ui, cx, Engine::MySql);
+        let id = cx.update(|cx| terminal.read(cx).session_key()).expect("its session").connection;
+        push(cx, id, vec![SessionEvent::TxnRolledBack { txn: TxnId::for_test(3), cause, statements: 0, rows_changed: 0 }, SessionEvent::State(snap(2, None))]);
+        let said = cx.update(|cx| terminal.read(cx).rolled_back_note().map(|n| n.text.clone())).expect("the line");
+        assert!(said.contains("whether it held changes isn’t known"), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_query_tab_is_told_of_a_mysql_idle_rollback_with_nothing_counted(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = terminal_with_an_empty_transaction(&ui, cx, Engine::MySql);
+    let id = cx.update(|cx| terminal.read(cx).session_key()).expect("its session").connection;
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    let ended = SessionEvent::TxnRolledBack { txn: TxnId::for_test(3), cause: RollbackCause::Timeout, statements: 0, rows_changed: 0 };
+    push(cx, id, vec![ended, SessionEvent::State(snap(2, None))]);
+    let rows = cx.update(|cx| tab.update(cx, |t, cx| t.not_sent_text_for_test(cx)));
+    assert!(rows.iter().any(|r| r.contains("Whether it held changes isn’t known.")), "{rows:?}");
 }
 
 /// The open-transaction question, answered with `key` on each button.

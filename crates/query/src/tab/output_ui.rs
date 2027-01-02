@@ -467,7 +467,8 @@ impl QueryTab {
             .dropdown_menu(move |mut menu, window, _| {
                 menu = menu.min_w(rems(17.25).to_pixels(window.rem_size()));
                 let note = PopupMenuItem::element(move |_, cx| {
-                    div().text_xs().text_color(cx.theme().muted_foreground).child("The same text Copy puts on the clipboard.")
+                    const SAID: &str = "The same text Copy puts on the clipboard.";
+                    jnana_ui::system::named_in_menu(div().id("format-menu-note"), SAID).text_xs().text_color(cx.theme().muted_foreground).child(SAID)
                 })
                 .disabled(true);
                 for f in TextFormat::RAW_ORDER {

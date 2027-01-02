@@ -1008,7 +1008,7 @@ where
 }
 
 /// The server a question about `hop` names.
-pub(super) fn asked_of(hop: &Hop) -> SshServer {
+fn asked_of(hop: &Hop) -> SshServer {
     SshServer { host: hop.shown.clone(), port: hop.port, reached: hop.reached.clone(), hop: hop.declared }
 }
 

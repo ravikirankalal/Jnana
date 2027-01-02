@@ -25,7 +25,7 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
-use crate::system::{Caption, MarkKind, SegmentedChoice, StateMark, StatementFold, Tone, tabular_figures};
+use crate::system::{Caption, MarkKind, SegmentedChoice, Sight, StateMark, StatementFold, Tone, tabular_figures};
 use crate::{Accent, AppIcon, AppPrefs};
 
 /// The faces of a block's head and result (both bundled): Inter for the name
@@ -463,11 +463,20 @@ pub struct StatementLines {
     rows: Vec<StatementRow>,
     /// How a long one folds, whether it is open, and the line that changes it.
     fold: Option<(StatementFold, bool, ShowAllLine)>,
+    sight: Option<Sight>,
 }
 
 impl StatementLines {
     pub fn new(rows: Vec<StatementRow>) -> Self {
-        Self { label: None, rows, fold: None }
+        Self { label: None, rows, fold: None, sight: None }
+    }
+
+    /// A very long statement shown whole: the runs out of sight only hold
+    /// their place. The screen gives an empty row for each line
+    /// [`Sight::skips`].
+    pub fn in_sight(mut self, sight: Sight) -> Self {
+        self.sight = Some(sight);
+        self
     }
 
     /// A long statement behind its first lines. `line` opens it
@@ -533,16 +542,32 @@ impl RenderOnce for StatementLines {
         // The fold's line, in the interface's face on the text line.
         let mut toggle = toggle.map(|line| h_flex().pl(rems(1.25)).font_family(theme.font_family.clone()).child(line).into_any_element());
         let mut rows = Vec::new();
+        let sight = self.sight;
+        // The run being gathered, and a whole line of the statement: into its
+        // run when it is in one.
+        let mut run = Vec::new();
+        let whole = |li: usize, row: StatementRow, run: &mut Vec<AnyElement>, rows: &mut Vec<AnyElement>| {
+            let Some((sight, (ix, ends))) = sight.as_ref().and_then(|s| Some((s, s.run_of(li)?))) else {
+                rows.push(draw(li, row, None));
+                return;
+            };
+            if !sight.skips(li) {
+                run.push(draw(li, row, None));
+            }
+            if ends {
+                rows.push(sight.place(ix, std::mem::take(run)));
+            }
+        };
         for (li, row) in self.rows.into_iter().enumerate() {
             let Some((fold, open)) = fold else {
-                rows.push(draw(li, row, None));
+                whole(li, row, &mut run, &mut rows);
                 continue;
             };
             if li == fold.lines() {
                 rows.extend(toggle.take());
             }
             if open || li >= fold.lines() {
-                rows.push(draw(li, row, None));
+                whole(li, row, &mut run, &mut rows);
             } else if li < fold.shown() {
                 rows.push(draw(li, row, fold.last_shown_rows().filter(|_| li + 1 == fold.shown())));
             } else if fold.failed() == Some(li) {

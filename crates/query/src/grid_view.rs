@@ -145,7 +145,6 @@ fn in_use(table: &Entity<TableState<ResultsGrid>>, window: &Window, cx: &App) ->
 #[cfg(test)]
 thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static DRAWN_AT: std::cell::RefCell<Vec<gpui_kit::Bounds<Pixels>>> = const { std::cell::RefCell::new(Vec::new()) };
     static WIDTH_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DISPATCHED_AGAIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -154,12 +153,6 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn dispatched_again() -> usize {
     DISPATCHED_AGAIN.with(std::cell::Cell::get)
-}
-
-/// Where grids were drawn since this was last asked, on this test's thread.
-#[cfg(test)]
-pub(crate) fn take_drawn() -> Vec<gpui_kit::Bounds<Pixels>> {
-    DRAWN_AT.with(std::cell::RefCell::take)
 }
 
 /// Frames grids have asked for after a new width, on this test's thread.
@@ -477,8 +470,6 @@ impl Render for GridView {
             }
         });
         let grid = root.child(gestures(&self.pointing)).child(grid).children(pointing_keys).children(edges).child(follow(&self.pointing)).on_prepaint(move |bounds, window, cx| {
-            #[cfg(test)]
-            DRAWN_AT.with(|d| d.borrow_mut().push(bounds));
             viewport.set(Some(bounds));
             ResultsGrid::settle_out_of_sight(&view.read(cx).table.clone(), bounds, window, cx);
             ResultsGrid::note_chosen(&view.read(cx).table.clone(), cx);

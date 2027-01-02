@@ -32,7 +32,7 @@ impl QueryTab {
                 this.in_stop(stop, cx, |this, _| this.run_when_shown = true);
                 return;
             }
-            this.run_table_query(window, cx);
+            this.run_table_as(None, window, cx);
         });
     }
 
@@ -57,7 +57,7 @@ impl QueryTab {
         self.results_ui.update(cx, |c, _| c.note_composed(&sql));
         self.set_table_query_sql(sql, cx);
         if !self.table_run_queued && !self.run_when_shown {
-            self.run_table_query(window, cx);
+            self.run_table_as(None, window, cx);
         }
     }
 
@@ -106,6 +106,12 @@ impl QueryTab {
     /// Runs a table tab's table query (⌘0, and the hook the grid's table
     /// query bar calls); nothing in a regular tab.
     pub fn run_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_table_as(Some(true), window, cx);
+    }
+
+    /// [`Self::run_table_query`], saying who asked: you, an agent, or (`None`)
+    /// whoever the load it follows on from was for.
+    pub(crate) fn run_table_as(&mut self, yours: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         if self.table.is_none() || self.run_when_shown {
             return;
         }
@@ -129,6 +135,14 @@ impl QueryTab {
                 self.say_not_run(cx);
             }
             return;
+        }
+        // An agent's load already on its way (waiting for its connection, or
+        // queued) stays its starter's.
+        if let Some(yours) = yours
+            && !self.is_waiting_for_connection()
+            && !(self.table_run_queued && self.agent_table_run.is_some())
+        {
+            self.table_run_yours = yours;
         }
         self.start(RunKind::Table, window, cx);
     }

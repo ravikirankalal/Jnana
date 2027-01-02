@@ -246,7 +246,8 @@ impl Workspace {
             }
             return;
         }
-        if !as_new && !scripts::needs_close_prompt(&tab, cx) {
+        // A file deleted or moved away is written again at its place.
+        if !as_new && (tab.read(cx).file_gone() || !scripts::needs_close_prompt(&tab, cx)) {
             if let Err(e) = scripts::save_now(&tab, cx) {
                 // The save found the file changed, before any watcher said so.
                 if let Some(version) = tab.read(cx).disk_version().map(str::to_string) {
@@ -254,7 +255,8 @@ impl Workspace {
                     self.ask_replace(tab, version, window, cx);
                     return;
                 }
-                self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), e.to_string()), window, cx);
+                let error = named_error(&tab, &e.to_string(), cx);
+                self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), error), window, cx);
                 return;
             }
             if tab.read(cx).needs_name() {
@@ -504,6 +506,15 @@ impl Workspace {
         );
     }
 
+    /// The sessions whose open transaction quitting asks about, but for the
+    /// transactions of the `given_up` tabs. Reads only.
+    pub(super) fn transactions_asked(&self, given_up: &[gpui_kit::EntityId], cx: &App) -> Vec<jnana_connections::SessionKey> {
+        let ids = self.conns.tabs().iter().map(|t| t.id);
+        let mut keys: Vec<jnana_connections::SessionKey> = ids.flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+        keys.retain(|key| super::connection::uncommitted_tab(*key, cx).is_none_or(|tab| !given_up.contains(&tab)));
+        keys
+    }
+
     /// Quit and window close: everything is saved without asking (untitled
     /// text as drafts). Then every open transaction holding writes, Confirm
     /// commits on or off, gets the close guard (Commit, Roll back or
@@ -513,9 +524,7 @@ impl Workspace {
     /// whose ROLLBACK the server has not answered (quitting).
     pub(super) fn flush_before_leaving(&mut self, given_up: &[gpui_kit::EntityId], window: &mut Window, cx: &mut Context<Self>, then: Then) {
         self.save_for_leaving(cx);
-        let ids: Vec<uuid::Uuid> = self.conns.tabs().iter().map(|t| t.id).collect();
-        let mut keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
-        keys.retain(|key| super::connection::uncommitted_tab(*key, cx).is_none_or(|tab| !given_up.contains(&tab)));
+        let keys = self.transactions_asked(given_up, cx);
         if keys.is_empty() {
             then(self, true, window, cx);
             return;
@@ -701,6 +710,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A save's "changed on disk: not saved" says so only while it is true:
+    /// Replace, Keep mine and Reload settle it.
+    pub(super) fn settle_save_status(&mut self, cx: &mut Context<Self>) {
+        let tabs = self.all_query_tabs();
+        let Some(status) = self.save_status.as_mut().filter(|s| !s.changed.is_empty()) else { return };
+        let before = status.changed.len();
+        status.changed.retain(|name| tabs.iter().any(|t| t.read(cx).changed_on_disk() && t.read(cx).file_path().is_some_and(|p| file_name(p) == *name)));
+        status.failed -= (before - status.changed.len()).min(status.failed);
+        if status.failed == 0 {
+            self.save_status = None;
+        }
+        cx.notify();
+    }
+
     /// A short note of the shell's in the status bar, where a save's
     /// outcome shows, for a few seconds.
     pub fn show_note(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -768,7 +791,7 @@ fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
                 status.failed += 1;
                 status.failed_tab.get_or_insert(tab.entity_id());
                 if status.error.is_empty() {
-                    status.error = e.to_string();
+                    status.error = named_error(tab, &e.to_string(), cx);
                 }
             }
         }
@@ -783,6 +806,14 @@ fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
 
 fn connection_name(connection: Uuid, cx: &gpui_kit::App) -> String {
     ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default()
+}
+
+/// Why `tab`'s file wasn't saved, with its name.
+fn named_error(tab: &Entity<QueryTab>, error: &str, cx: &App) -> String {
+    match tab.read(cx).file_path() {
+        Some(path) => format!("{}: {error}", file_name(path)),
+        None => error.to_string(),
+    }
 }
 
 fn file_name(path: &Path) -> String {

@@ -5391,6 +5391,149 @@ fn live_mariadb_a_program_that_only_reads_leaves_nothing_to_commit() {
     });
 }
 
+/// What a function or procedure puts in a temporary table is still there for
+/// the next statement: Jnana's own transaction around the run takes nothing
+/// of it back, and neither run says it did.
+#[test]
+fn live_mysql_rows_put_in_a_temporary_table_stay() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        done(&conn, "DROP FUNCTION IF EXISTS jnana_fill_f").await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_fill_p").await;
+        done(&conn, "CREATE TEMPORARY TABLE jnana_filled (id int) ENGINE=InnoDB").await;
+        done(&conn, "CREATE FUNCTION jnana_fill_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_filled VALUES (1); RETURN 1; END").await;
+        done(&conn, "CREATE PROCEDURE jnana_fill_p() BEGIN INSERT INTO jnana_filled VALUES (2); END").await;
+
+        // A SELECT, in Jnana's read-only transaction.
+        let got = script(&conn, "SELECT jnana_fill_f()", 10).await;
+        assert_eq!(rows(&got[0]).row_count(), 1, "{got:?}");
+        assert!(conn.snapshot().txn.is_none());
+        let kept = script(&conn, "SELECT id FROM jnana_filled", 10).await;
+        assert_eq!(rows(&kept[0]).row_count(), 1, "the function's row: {kept:?}");
+
+        // A CALL, which may wait for Commit: either way its row is there.
+        script(&conn, "CALL jnana_fill_p()", 10).await;
+        let kept = script(&conn, "SELECT id FROM jnana_filled ORDER BY id", 10).await;
+        assert_eq!(rows(&kept[0]).row_count(), 2, "the procedure's row: {kept:?}");
+        if let Some(t) = conn.snapshot().txn {
+            step("commit", conn.commit(t.id)).await.expect("commit");
+        }
+        done(&conn, "DROP FUNCTION jnana_fill_f").await;
+        done(&conn, "DROP PROCEDURE jnana_fill_p").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// `SET @x = f()` where `f` writes opens a transaction on the server that the
+/// statement's words don't show (autocommit is off): it is tracked from the
+/// server's flag, so what Jnana sends next neither commits nor undoes it, and
+/// whatever would end it asks.
+#[test]
+fn live_mysql_a_transaction_a_set_opens_is_seen_and_left_alone() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        let other = connected(Engine::MySql).await;
+        done(&conn, "DROP FUNCTION IF EXISTS jnana_unseen_f").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_unseen").await;
+        done(&conn, "CREATE TABLE jnana_unseen (id int) ENGINE=InnoDB").await;
+        done(&conn, "CREATE FUNCTION jnana_unseen_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_unseen VALUES (1); RETURN 1; END").await;
+        let count = async |conn: &Connection| {
+            let got = script(conn, "SELECT count(*) FROM jnana_unseen", 10).await;
+            rows(&got[0]).cell(0, 0).map(str::to_string)
+        };
+
+        // What follows it: a plain read, a read that calls a function, a
+        // write. None commits the function's row or undoes it.
+        for next in ["SELECT 1", "SELECT jnana_unseen_f()", "INSERT INTO jnana_unseen VALUES (2)"] {
+            script(&conn, "SET @x = jnana_unseen_f()", 10).await;
+            let t = conn.snapshot().txn.expect("the server's flag: one is open");
+            assert!(t.writes.is_empty() && !t.uncounted(), "nothing counted in it");
+            script(&conn, next, 10).await;
+            assert_eq!(conn.snapshot().txn.map(|now| now.id), Some(t.id), "{next}: the same one");
+            assert_ne!(count(&conn).await.as_deref(), Some("0"), "{next}: the row is still there");
+            assert_eq!(count(&other).await.as_deref(), Some("0"), "{next}: nobody committed it");
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+            assert_eq!(count(&conn).await.as_deref(), Some("0"), "{next}");
+        }
+
+        done(&conn, "DROP FUNCTION jnana_unseen_f").await;
+        done(&conn, "DROP TABLE jnana_unseen").await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
+/// On a read-only MySQL connection a read leaves no transaction behind, so
+/// nothing after it is said to have one open, for the user or an agent, and a
+/// later read sees what has been committed since.
+#[test]
+fn live_mysql_a_read_only_connection_holds_no_transaction_after_a_read() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let writer = connected(Engine::MySql).await;
+        done(&writer, "DROP TABLE IF EXISTS jnana_ro").await;
+        done(&writer, "CREATE TABLE jnana_ro (id int) ENGINE=InnoDB").await;
+        let mut p = profile(Engine::MySql);
+        p.read_only = true;
+        let reader = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        for sql in ["SELECT id FROM jnana_ro", "USE shop", "SET @x = 1"] {
+            script(&reader, sql, 10).await;
+            assert!(reader.snapshot().txn.is_none(), "{sql}");
+        }
+        done(&writer, "INSERT INTO jnana_ro VALUES (1)").await;
+        let got = script(&reader, "SELECT id FROM jnana_ro", 10).await;
+        assert_eq!(rows(&got[0]).row_count(), 1, "not the first read's snapshot: {got:?}");
+
+        let agent = jnana_db::AgentSession { name: "jnana live test".into(), read_only: true, ask_writes: false };
+        let defaults = jnana_db::console::ConsoleDefaults::native(Engine::MySql);
+        let t = step("open", writer.open_terminal_for(Borrower(9402), &defaults, Some(agent), Some("Qa31Bot"))).await.expect("open");
+        for who in [Agent, User] {
+            for sql in ["SELECT id FROM jnana_ro", "USE shop", "SET @x = 1"] {
+                ok_by(&t, who, sql).await;
+                // The user's own run is read-write, where SET opens nothing either.
+                assert!(t.snapshot().txn.is_none(), "{who:?}: {sql}");
+            }
+        }
+        done(&writer, "DROP TABLE jnana_ro").await;
+        step("close", reader.close()).await;
+        step("close", writer.close()).await;
+    });
+}
+
+/// The session says whether an agent's statement opened the open transaction,
+/// which is what a terminal goes by: never the person's, however it opened.
+#[test]
+fn live_the_session_says_whose_statement_opened_the_transaction() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let conn = connected(engine).await;
+            let agent = jnana_db::AgentSession { name: "jnana live test".into(), read_only: false, ask_writes: false };
+            let defaults = jnana_db::console::ConsoleDefaults::native(engine);
+            let t = step("open", conn.open_terminal_for(Borrower(9403), &defaults, Some(agent), Some("Qa31Bot"))).await.expect("open");
+            for (who, theirs) in [(User, false), (Agent, true)] {
+                ok_by(&t, who, "BEGIN").await;
+                let id = t.snapshot().txn.expect("open").id;
+                assert_eq!(t.agent_opened_txn(), theirs, "{engine:?} {who:?}");
+                step("roll back", t.rollback(id)).await.expect("rollback");
+            }
+            step("close", conn.close()).await;
+        }
+    });
+}
+
 /// A compound statement and a `DELIMITER` script, as typed.
 #[test]
 fn live_mariadb_compound_statements_and_delimiter() {

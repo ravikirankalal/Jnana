@@ -133,6 +133,8 @@ pub struct UserSession {
     commit_unsent: AtomicBool,
     /// The last transaction the person (no agent) wrote in.
     persons_txn: Mutex<Option<TxnId>>,
+    /// The last transaction an agent's own statement opened.
+    agents_txn: Mutex<Option<TxnId>>,
     /// Why the last statement that lost the session lost it.
     last_end: Mutex<Option<(Epoch, session::SessionEnd)>>,
     /// The statement whose answer is in: no cancel of it is sent from then.
@@ -338,6 +340,7 @@ impl UserSession {
             open_before: AtomicBool::new(false),
             commit_unsent: AtomicBool::new(false),
             persons_txn: Mutex::new(None),
+            agents_txn: Mutex::new(None),
             last_end: Mutex::new(None),
             answered_run: Mutex::new(None),
             cancels: Default::default(),
@@ -501,6 +504,13 @@ impl UserSession {
     /// another epoch's.
     fn last_end(&self, epoch: Epoch) -> Option<session::SessionEnd> {
         self.last_end.lock().as_ref().filter(|(e, _)| *e == epoch).map(|(_, end)| end.clone())
+    }
+
+    /// Whether an agent's own statement on this session opened the open
+    /// transaction. Any other (the person's, one found open, Jnana's) is not
+    /// an agent's.
+    pub fn agent_opened_txn(&self) -> bool {
+        self.snapshot().txn.is_some_and(|t| *self.agents_txn.lock() == Some(t.id))
     }
 
     /// Whether the open transaction holds a change the person made: no agent
@@ -700,6 +710,21 @@ impl UserSession {
         self.snapshot().txn.is_some()
     }
 
+    /// MySQL, MariaDB: the server's last packet said a transaction is open
+    /// and Jnana tracks none. It is tracked from here, as the person's (no
+    /// agent may end it); whether it was.
+    async fn adopt_unseen_txn(&self) -> bool {
+        if self.engine() != Engine::MySql || self.in_transaction() || self.server_flag(false).await != Some(true) {
+            return false;
+        }
+        self.actor.apply(session::Input::BeginImplicit);
+        let open = self.snapshot().txn.map(|t| t.id);
+        if open.is_some() {
+            *self.persons_txn.lock() = open;
+        }
+        open.is_some()
+    }
+
     /// Time left before the open transaction rolls back by itself.
     pub fn auto_rollback_in(&self) -> Option<Duration> {
         self.snapshot().txn?.remaining(self.actor.now())
@@ -794,13 +819,20 @@ impl UserSession {
             && !self.verify_safety().await;
         // So this statement is told as not run, never "may or may not".
         self.notice_cut();
+        // A transaction the server holds and Jnana didn't know of, found
+        // before this statement: this one didn't open it, so it is the
+        // person's. Found so, nothing of Jnana's own (START TRANSACTION,
+        // ROLLBACK) is sent into it either.
+        let found = source != gate::Source::Internal && purpose == session::Purpose::Statement && self.adopt_unseen_txn().await;
         let refusal = if source == gate::Source::Internal {
             None
+        } else if found && self.history_agent().is_some() {
+            Some(FOUND_OPEN.to_string())
         } else {
-            gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name)
+            gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name).map(|r| r.message)
         };
-        let (outcome, kind) = if let Some(r) = refusal {
-            (StreamOutcome::Error(r.message), Some(ErrorKind::Refused))
+        let (outcome, kind) = if let Some(message) = refusal {
+            (StreamOutcome::Error(message), Some(ErrorKind::Refused))
         } else if !self.actor.usable() {
             if self.profile().reconnect == ReconnectMode::Manual {
                 (StreamOutcome::Error(gate::session_lost_message(&name)), Some(ErrorKind::SessionLost))
@@ -820,6 +852,12 @@ impl UserSession {
                 gate::guard(self.mode(), engine, stmt, gate::guard_class(stmt, class), in_txn)
             };
             let (before, after) = gate::guard_statements(guard, engine);
+            // The COMMIT is safe only where READ ONLY is held to: elsewhere
+            // it could save a write, so ROLLBACK ends it.
+            let after = match after {
+                Some("COMMIT") if !crate::engine::mysql::dialect::keeps_read_only(&self.server_info().version) => Some("ROLLBACK"),
+                other => other,
+            };
             let opened = match before {
                 Some(b) => {
                     let purpose = if guard == gate::Guard::ReadTxn { session::Purpose::Guard } else { session::Purpose::Statement };
@@ -896,7 +934,10 @@ impl UserSession {
                     }
                     // A read Jnana wrapped that tried to write: say how to
                     // run it.
+                    // Not where the connection is read-only: BEGIN changes
+                    // nothing there.
                     if guard == gate::Guard::ReadTxn
+                        && !self.mode().read_only
                         && let StreamOutcome::Error(e) = &mut outcome
                     {
                         gate::explain_read_only_refusal(e);
@@ -948,7 +989,9 @@ impl UserSession {
                         }
                         && failed
                     {
-                        note = Some(GUARD_ROLLED_BACK.to_string());
+                        // A program may have written before it failed.
+                        let said = if safety::runs_a_program(stmt, engine) { PROGRAM_ROLLED_BACK } else { GUARD_ROLLED_BACK };
+                        note = Some(said.to_string());
                     }
                     if kind.is_none()
                         && source != gate::Source::Internal
@@ -1725,10 +1768,15 @@ impl UserSession {
                 (true, None) if cancelled => self.server_txn().await,
                 (_, answered) => answered,
             }
-        } else if failed {
-            None
         } else {
-            self.server_flag(false).await.map(|open| if open { session::ServerTxn::Open { wrote: false } } else { session::ServerTxn::None })
+            // MySQL, MariaDB: the status flag of the server's last packet,
+            // after an error the ping's. A transaction that has gone after an
+            // error is judged above (`asked`).
+            match self.server_flag(false).await {
+                Some(true) => Some(session::ServerTxn::Open { wrote: false }),
+                Some(false) if !failed => Some(session::ServerTxn::None),
+                _ => None,
+            }
         };
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.
@@ -1813,6 +1861,15 @@ impl UserSession {
             server,
         });
         *end_gone = applied.gone;
+        // A transaction there now that wasn't before an agent's statement is
+        // the one it opened (or, out of its own, the next one).
+        if self.history_agent().is_some() {
+            let open = self.snapshot().txn.map(|t| t.id);
+            let mut agents = self.agents_txn.lock();
+            if open.is_some() && open != in_txn && (in_txn.is_none() || *agents == in_txn) {
+                *agents = open;
+            }
+        }
         if may_have_written && origin == Origin::User && self.history_agent().is_none() {
             let open = self.snapshot().txn.map(|t| t.id);
             if open.is_some() {
@@ -2407,6 +2464,14 @@ impl Drop for InUse {
 /// opened for a statement that failed.
 pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
 
+/// An agent's statement, when Jnana first finds a transaction already open as
+/// it is about to send it.
+const FOUND_OPEN: &str = "Not run: a transaction was already open here, which this statement didn't open, so it is the user's to commit or roll back. An agent runs nothing in it.";
+
+/// The same of a CALL or compound statement, which may have written before it
+/// failed.
+const PROGRAM_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed, and anything it had written there is undone.";
+
 /// What became of the open transaction when its COMMIT failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CommitVerdict {
@@ -2467,11 +2532,11 @@ fn unparsed(engine: Engine, outcome: &StreamOutcome) -> bool {
         if engine == Engine::MySql && crate::DbError::parse(engine, e).code.as_deref() == Some("1064"))
 }
 
-/// Said with a diagnostics statement after Jnana's ROLLBACK emptied the
-/// server's list: what the server had listed, in its own words.
+/// Said with a diagnostics statement after the end of Jnana's own transaction
+/// emptied the server's list: what the server had listed, in its own words.
 fn cleared_words(rows: &[(String, String, String)]) -> String {
     let listed = rows.iter().map(|(level, code, message)| format!("{level} {code}: {message}")).collect::<Vec<_>>().join("\n");
-    format!("Jnana sent a ROLLBACK after the statement before this, which can empty the server’s list. Before it, the server listed:\n{listed}")
+    format!("Jnana ended its own transaction after the statement before this, which can empty the server’s list. Before it, the server listed:\n{listed}")
 }
 
 /// Why a session whose wait a cancel ended was lost: by whose.
@@ -2658,13 +2723,14 @@ fn cancel_unanswered_message(name: &str, by_break: bool) -> String {
     format!("No longer waiting: {what}, so the connection was closed. The statement may or may not have run; check before you run it again.")
 }
 
-/// Whether `stmt` only closes what Jnana's own guard opened: the ROLLBACK
-/// after a guarded read, or the one of a BEGIN whose write failed. It goes
+/// Whether `stmt` only closes what Jnana's own guard opened: the ROLLBACK or
+/// (MySQL) COMMIT after a guarded read, or the ROLLBACK of a BEGIN whose write
+/// failed. It goes
 /// out even when the run's handle was dropped, else the session would stay
 /// in that transaction.
 fn closes_guard(purpose: session::Purpose, stmt: &str) -> bool {
     match purpose {
-        session::Purpose::Guard => sql::first_keyword(stmt) == "ROLLBACK",
+        session::Purpose::Guard => matches!(sql::first_keyword(stmt).as_str(), "ROLLBACK" | "COMMIT"),
         // Whoever the edits' rollback is for (`edit_txn::undo_all`).
         session::Purpose::End { end, .. } => matches!(end, session::TxnEnd::Rollback(RollbackCause::Failed | RollbackCause::User | RollbackCause::Agent)),
         // A stopped read still leaves the edit transaction usable.

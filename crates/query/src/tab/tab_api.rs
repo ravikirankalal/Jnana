@@ -109,6 +109,12 @@ impl QueryTab {
         self.running.is_some() || self.explain_run.is_some() || self.results_ui.read(cx).is_sending_edits()
     }
 
+    /// Whether a run **you** started waits for its connection: an agent
+    /// starts none meanwhile.
+    pub fn users_run_waits(&self) -> bool {
+        self.is_waiting_for_connection() && self.run_by.is_none()
+    }
+
     /// Whether a run an **agent** started is going here now (phase 23): a
     /// code run that ends stops its own statements, and a run the user
     /// started in the same tab is theirs and carries on.
@@ -251,7 +257,24 @@ impl QueryTab {
     /// run_script): History keeps it with the run's names ("Why"). The run
     /// clears it.
     pub fn set_next_run_reason(&mut self, reason: Option<String>) {
+        self.reason_is_new = reason.is_some();
+        self.agent_wait_replaced = false;
         self.next_run_reason = reason;
+    }
+
+    /// The agent's press is over: one that reached no start keeps nothing,
+    /// so the next press is never taken for its.
+    pub fn end_agent_press(&mut self) {
+        if std::mem::take(&mut self.reason_is_new) {
+            self.next_run_reason = None;
+            self.preconfirmed = None;
+        }
+    }
+
+    /// Whether your press took the place of the agent's run while it waited
+    /// for its connection.
+    pub fn agent_wait_replaced(&self) -> bool {
+        self.agent_wait_replaced
     }
 
     /// The number a tab with no name is called by ("Query 6").

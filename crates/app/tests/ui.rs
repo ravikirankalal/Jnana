@@ -1448,7 +1448,9 @@ fn renaming_a_script_in_the_tree_with_enter_renames_its_tab_and_row(cx: &mut Tes
     assert_eq!(ui.title(cx, &tab), "daily.sql");
     let row = script_row(&from);
     ui.act(cx, move |w, cx| w.right_click(row, cx));
-    ui.click_label(cx, "Rename…");
+    // The library's menu row: named by its value, not a label.
+    ui.look(cx, |w, _| assert_eq!(w.find("scripts-menu-rename").value(), Some("Rename…")));
+    ui.click(cx, "scripts-menu-rename");
     ui.look(cx, |w, _| assert!(shown(w, "scripts-name-ok"), "Rename asks for the name"));
     ui.type_text(cx, "weekly");
     ui.press(cx, "enter");

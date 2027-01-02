@@ -119,7 +119,7 @@ mod tests {
 
     use gpui_kit::component::h_flex;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{ParentElement as _, Styled as _, TestAppContext};
+    use gpui_kit::TestAppContext;
 
     use super::*;
     use crate::system::harness;

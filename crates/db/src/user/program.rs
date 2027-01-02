@@ -3,8 +3,9 @@
 //! is one statement's, not all of them.
 //!
 //! MariaDB counts, per session, the rows written, updated and deleted
-//! outside temporary tables, so reading that before and after says whether
-//! anything changed. MySQL counts temporary tables in with them: there it
+//! outside the server's own internal temporary tables (a temporary table of
+//! the user's counts), so reading that before and after says whether
+//! anything changed. MySQL counts the internal ones in with them: there it
 //! can't be known.
 //!
 //! Not here: what the transaction does with the answer (`session.rs`).
@@ -57,8 +58,8 @@ impl Changed {
 }
 
 impl UserSession {
-    /// The rows this MariaDB session has written, updated and deleted
-    /// outside temporary tables; `None` when it couldn't be read.
+    /// The rows this MariaDB session has written, updated and deleted outside
+    /// internal temporary tables; `None` when it couldn't be read.
     pub(super) async fn rows_written(&self) -> Option<u64> {
         let rows = self
             .session_rows("SHOW SESSION STATUS WHERE Variable_name IN ('Handler_write', 'Handler_update', 'Handler_delete')")
