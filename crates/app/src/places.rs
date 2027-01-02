@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{App, Entity, point, px};
+use gpui_kit::{App, Entity, Global, point, px};
 use jnana_query::QueryTab;
 use jnana_ui::AppPrefs;
 
@@ -48,8 +48,21 @@ impl Place {
     }
 }
 
+/// A folder for the places other than the settings folder.
+struct Folder(PathBuf);
+
+impl Global for Folder {}
+
+/// Tests of one binary share the settings folder, and every window writes the
+/// places of its own tabs alone: a test that reads its places back keeps them
+/// in a folder of its own.
+pub fn keep_in_for_test(dir: PathBuf, cx: &mut App) {
+    cx.set_global(Folder(dir));
+}
+
 fn file(cx: &App) -> Option<PathBuf> {
-    AppPrefs::global(cx).store().map(|s| s.dir().join(FILE))
+    let dir = cx.try_global::<Folder>().map(|f| f.0.clone());
+    dir.or_else(|| AppPrefs::global(cx).store().map(|s| s.dir().to_path_buf())).map(|dir| dir.join(FILE))
 }
 
 /// The places kept; empty where none were.

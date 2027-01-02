@@ -801,6 +801,8 @@ fn the_cursor_comes_back_where_it_was(cx: &mut TestAppContext, next: &mut TestAp
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("place.sql");
     std::fs::write(&path, "SELECT 1;\nSELECT 2;\nSELECT 3;\n").unwrap();
+    // Tests beside this one write the shared places file with their own tabs.
+    cx.update(|cx| jnana::keep_places_in_for_test(dir.clone(), cx));
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
     let tab = ui.front(cx);
     ui.act(cx, |_, cx| {
@@ -811,11 +813,12 @@ fn the_cursor_comes_back_where_it_was(cx: &mut TestAppContext, next: &mut TestAp
     let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
 
     let again = boot_bare(next, false);
+    next.update(|cx| jnana::keep_places_in_for_test(dir.clone(), cx));
     let session = jnana::restore::SavedSession { connections: vec![saved], front: Some(id) };
     again.act(next, |window, cx| again.workspace.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
     next.run_until_parked();
     let back = again.tabs(next).into_iter().find(|t| t.read_with(next, |t, _| t.file_path() == Some(path.as_path()))).expect("the file's tab");
-    assert_eq!(back.read_with(next, |t, cx| t.editor().read(cx).cursor()), 14);
+    assert_eq!(back.read_with(next, |t, cx| t.editor().read(cx).cursor()), 14, "the place was kept and read");
     // A tab closed and reopened comes back at its place too.
     again.press(next, "secondary-w");
     again.press(next, "secondary-shift-t");
