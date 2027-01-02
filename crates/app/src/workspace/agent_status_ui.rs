@@ -113,9 +113,7 @@ fn waiting_things(hold: &Hold, cx: &App) -> Vec<String> {
     for tab in &hold.terminals {
         let t = tab.read(cx);
         let title = t.title();
-        if t.holds_write() {
-            out.push(format!("its write waiting for your Commit or Roll back in {title}"));
-        } else if t.awaits_approval() {
+        if t.awaits_approval() {
             out.push(format!("its write waiting for your OK in {title}"));
         }
         if t.ask().is_some() {
@@ -149,16 +147,6 @@ impl Workspace {
             // The record keeps the program (the key); the header and the
             // pill say the registered name (QA).
             facts.agent = crate::agents::shown_name(Some(connection), &facts.agent, cx);
-        }
-        // QA P20-5: a write of the agent's held on the user's open
-        // transaction waits for the user whatever later calls set (an
-        // async run's call returns at once; a later read set it Active).
-        if !matches!(facts.state, AgentState::WaitingOk(_) | AgentState::WaitingCommit(_) | AgentState::Waiting(_))
-            && let Some(held) = self.terminals_of(connection).into_iter().find(|t| t.read(cx).holds_write())
-        {
-            // Board LN4: it waits for a Commit, not an OK (the status bar
-            // said "your OK" here).
-            facts.state = AgentState::WaitingCommit(held.read(cx).title().to_string());
         }
         // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
@@ -279,8 +267,8 @@ impl Workspace {
     }
 
     /// What agents wait on the user for now, as notifications would say
-    /// it (EP5): a write to Allow or Deny, a Commit (wait_transaction or a
-    /// held write), the agent-mode and allow-client dialogs.
+    /// it (EP5): a write to Allow or Deny, a Commit (wait_transaction), the
+    /// agent-mode and allow-client dialogs.
     pub(super) fn agent_waits(&self, cx: &App) -> Vec<Wait> {
         let registry = ConnectionRegistry::global(cx).read(cx);
         let steps = AgentSteps::try_global(cx);
@@ -305,7 +293,7 @@ impl Workspace {
                 let step = w.step.map(|s| s.to_string()).unwrap_or_else(|| what.clone());
                 out.push(Wait { key: format!("ok:{}:{step}@{since}", tab.entity_id()), connection, entry, title, body, kind: WaitKind::Ok, agent: Some(agent.clone()) });
             }
-            if let Some(waiter) = t.commit_waiter().map(|a| a.to_string()).or_else(|| t.holds_write().then(|| agent.clone())) {
+            if let Some(waiter) = t.commit_waiter().map(|a| a.to_string()) {
                 let writes = t.session_key().and_then(|k| registry.txn(k)).filter(|x| !x.uncounted()).map(|x| x.writes.to_vec().len());
                 let (title, body) = wait_notify::commit_words(&waiter, &conn, writes, &place);
                 let entry = steps.as_ref().and_then(|s| {

@@ -1,18 +1,17 @@
 //! Allow and Always allow (phase 14, canvas "Allow and Always allow", v11):
 //! what the user always allows this tab's agent, on every connection (board
-//! AC; the app keeps it current), the agent's COMMIT that goes without
-//! asking (Jnana commits nothing by itself), and the strip's chip with its
-//! switch.
+//! AC; the app keeps it current), and the strip's chip with its switch.
+//!
+//! Not here: the card (`approval`); Jnana commits nothing by itself.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, Window, div, rems};
-use jnana_connections::ConnectionRegistry;
+use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div, rems};
 use jnana_db::AllowKind;
 
-use super::{RunMark, TerminalEvent, TerminalTab};
+use super::{TerminalEvent, TerminalTab};
 
 /// What the user always allows this tab's agent (board AC: the agent's
 /// grant is Jnana-wide, on every connection; the app keeps it current with
@@ -37,25 +36,6 @@ impl AgentAllowance {
     fn since(&self, kind: AllowKind) -> Option<&str> {
         self.kinds.iter().find(|(k, _)| *k == kind).map(|(_, s)| s.as_str())
     }
-}
-
-/// What [`TerminalTab::commit_automatically`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutoCommit {
-    /// The COMMIT runs now (its block carries the step; the line says how
-    /// it ended).
-    Started,
-    /// A statement still runs: the COMMIT follows when it ends well.
-    AfterRun,
-    /// Not allowed or nothing to commit: the Commit bar asks as before.
-    No,
-}
-
-/// An automatic commit in progress.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AutoCommitState {
-    AfterRun { step: Option<u32>, asked: bool },
-    Running { block: u64, line: String },
 }
 
 /// The approval card's Always allow: not shown, or shown.
@@ -119,115 +99,6 @@ impl TerminalTab {
     /// anyway".
     pub(super) fn skips_question(&self, id: u64) -> bool {
         self.blocks.iter().any(|b| b.id == id && b.run_by == crate::block::RunBy::Agent)
-    }
-
-    /// Jnana commits nothing by itself any more: an agent's transaction
-    /// ends with its Autocommit or its own COMMIT ([`Self::commit_for_agent`]),
-    /// yours with the Autocommit tick or the Commit bar (board AC). Always
-    /// `No`; kept for the app's callers until they go.
-    pub fn commit_automatically(&mut self, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> AutoCommit {
-        self.commit_allowed(step, false, window, cx)
-    }
-
-    /// The agent's own COMMIT (it asked for it; the app held it): allowing
-    /// its writes allowed committing them, so it goes through without
-    /// asking, even after the agent's own BEGIN, as the agent's block
-    /// (`step`), with the line "Committed · Qa21Bot's COMMIT · its writes
-    /// were allowed · 17:06". With your writes in the transaction `No`: it
-    /// stays held for your Commit bar (an agent never commits your writes).
-    /// Production alike.
-    pub fn commit_for_agent(&mut self, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> AutoCommit {
-        self.commit_allowed(step, true, window, cx)
-    }
-
-    /// `asked`: the agent asked for this COMMIT (no BEGIN guard, "Committed
-    /// · …"); else Jnana commits by itself ("Committed automatically · …").
-    fn commit_allowed(&mut self, step: Option<u32>, asked: bool, window: &mut Window, cx: &mut Context<Self>) -> AutoCommit {
-        // A statement still runs (e.g. the one the user just said Run anyway
-        // to): commit when it ends, if it's still allowed then.
-        if self.running.is_some() {
-            if !self.auto_commit_allowed(asked) {
-                return AutoCommit::No;
-            }
-            self.auto_commit = Some(AutoCommitState::AfterRun { step, asked });
-            return AutoCommit::AfterRun;
-        }
-        if self.txn(cx).is_none() || self.console.txn_failed() || (!asked && self.began_txn()) {
-            return AutoCommit::No;
-        }
-        let before = self.blocks.last().map(|b| b.id);
-        let line = match self.txn_writers() {
-            // The agent's own COMMIT of a transaction holding only its
-            // writes (the user's call: "Agent never asks for commit, it only
-            // asks for write permission, which automatically gives it commit
-            // permission"): each write was allowed, once or always, so its
-            // COMMIT runs without asking, as the agent's own. Jnana never
-            // commits an agent's transaction by itself: its Autocommit does.
-            (Some(agent), false) if asked => {
-                let guest = self.agent.is_none().then(|| agent.clone());
-                let shown = self.shown_agent_name(&agent);
-                let reason = format!("Committed · {shown}'s COMMIT · its writes were allowed");
-                // Saves what is open now, or nothing: never a COMMIT that
-                // finds it rolled back and reads as saved.
-                let needs_txn = self.session_key().and_then(|key| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id));
-                self.mark_next_run(RunMark { needs_txn, ..Default::default() });
-                if !self.run_as_agent("COMMIT;", &reason, step, guest.as_deref(), window, cx) {
-                    self.mark_next_run(RunMark::default());
-                    return AutoCommit::No;
-                }
-                self.commit_waiter = None;
-                reason
-            }
-            _ => return AutoCommit::No,
-        };
-        match self.blocks.last().map(|b| b.id).filter(|id| Some(*id) != before) {
-            // The line goes up when the COMMIT has ended, saying how.
-            Some(block) => {
-                self.auto_commit = Some(AutoCommitState::Running { block, line });
-                AutoCommit::Started
-            }
-            None => AutoCommit::No,
-        }
-    }
-
-    /// Whether an automatic commit waits for a run or a COMMIT to end.
-    pub fn auto_commit_pending(&self) -> bool {
-        self.auto_commit.is_some()
-    }
-
-    /// Whether the open transaction's commit goes without asking: only the
-    /// agent's own COMMIT (`asked`) of only its writes (allowing a write
-    /// allows committing it).
-    fn auto_commit_allowed(&self, asked: bool) -> bool {
-        match self.txn_writers() {
-            (Some(_), false) => asked,
-            // The running statement may be the first write: who wrote it
-            // decides when it ends.
-            (None, false) => asked,
-            _ => false,
-        }
-    }
-
-    /// Block `id` ended (`ok`: it succeeded): the automatic COMMIT's line,
-    /// or the commit that waited for this run.
-    pub(super) fn auto_commit_after(&mut self, id: u64, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.auto_commit.take() {
-            Some(AutoCommitState::Running { block, line }) if block == id => {
-                let at = chrono::Local::now().format("%H:%M").to_string();
-                let text = if ok { format!("{line} · {at}") } else { format!("Not committed: the automatic COMMIT failed · {at}") };
-                self.add_auto_line(text, !ok);
-            }
-            Some(AutoCommitState::AfterRun { step, asked }) if ok => {
-                self.commit_allowed(step, asked, window, cx);
-            }
-            Some(AutoCommitState::AfterRun { .. }) => {}
-            other => self.auto_commit = other,
-        }
-    }
-
-    fn add_auto_line(&mut self, text: String, declined: bool) {
-        let after = self.blocks.last().map(|b| b.id);
-        self.collab.answers.push((after, super::approval::AnswerLine { text, declined }));
     }
 
     /// The strip's chips: the agent's (its blue) and yours (neutral), each

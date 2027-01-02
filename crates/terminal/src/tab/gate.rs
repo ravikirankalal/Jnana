@@ -141,14 +141,6 @@ impl TerminalTab {
         self.last_confirm.filter(|(b, ..)| *b == block).map(|(.., by)| by)
     }
 
-    /// Whether a block since the open transaction began starts it on
-    /// purpose (BEGIN, START TRANSACTION): such a transaction never commits
-    /// by itself.
-    pub fn began_txn(&self) -> bool {
-        let Some(from) = self.txn_block else { return false };
-        self.blocks.iter().filter(|b| b.id >= from).flat_map(|b| b.statements.iter()).any(|s| begins_txn(s))
-    }
-
     /// Whose writes the open transaction holds, from the blocks since it
     /// opened: (the agent's, by its name; yours).
     pub fn txn_writers(&self) -> (Option<String>, bool) {
@@ -195,12 +187,6 @@ impl TerminalTab {
             return None;
         }
         self.opening_agent(blocks)
-    }
-
-    /// Whether `sql` (one input) begins a transaction on purpose before
-    /// anything else ends one: an agent's `BEGIN; …; COMMIT;` is its own.
-    pub fn input_begins_txn(sql: &str, engine: jnana_db::Engine) -> bool {
-        engine != jnana_db::Engine::Oracle && jnana_db::sql::split_statements(sql, engine).iter().any(|s| begins_txn(s.trim()))
     }
 
     /// Run anyway, given `by` (the bar's button is the only way: clicked,

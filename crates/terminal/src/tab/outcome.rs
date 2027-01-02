@@ -123,13 +123,6 @@ impl TerminalTab {
             self.launch_as(command, true, window, cx);
             return;
         }
-        // An automatic COMMIT ended (its line goes up), or one waited for
-        // this run (e.g. a statement the user said Run anyway to).
-        let waited = self.auto_commit.is_some();
-        if waited {
-            // After a stop nothing more is sent, a waiting COMMIT included.
-            self.auto_commit_after(id, mark == Mark::Ok && !stopped, window, cx);
-        }
         // 13 Dec: "Always allow my commits" is gone from the terminal; the
         // prompt's Autocommit checkbox (Confirm commits off) is the switch.
         if self.focus.contains_focused(window, cx) {

@@ -48,6 +48,7 @@ Reads run at once; each write waits for the user's Allow or Deny on one write ca
 Jnana's safety questions never stop your statements: the card or Always allow decides. \
 PL/SQL blocks, DO blocks and procedure calls are writes too. \
 There is no autocommit: every write waits for COMMIT, in your own transaction, until you send COMMIT or ROLLBACK (table tab: table_commit, table_rollback). You never ask to commit: the Allow covers it (DDL on MySQL and Oracle saves at once). \
+In a terminal where the user has a transaction open you work in it: plain reads run, everything else, COMMIT and ROLLBACK included, asks them unless they always allow your writes, and ends or joins their changes; BEGIN isn't sent there. \
 Only when you want the user to run a statement themselves, use ask_to_run.\n\
 Always give reason: the user reads it. Name your queries (name): short, sentence case; Jnana writes it above the query, and names those you leave out (named_by: jnana).\n\
 While the user is deciding (a card, a dialog, Preferences) your calls are held; in code a step waits as long as the user takes (codemode answers paused), else past wait_ms they answer needs_user and nothing ran. not_connected or reconnecting: nothing was sent. stop is never held.\n\

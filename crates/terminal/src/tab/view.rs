@@ -860,20 +860,13 @@ impl TerminalTab {
         let name = self.connection_name(cx);
         // 14a (canvas CommitWait): the agent waiting on this transaction, a
         // third line in the primary colour with the agent's icon.
-        // Phase 19 (option 3): an agent's write held by your transaction
-        // says which agent waits, and for what.
-        let held = self.held_write_title(cx).zip(self.agent_display_name());
         let waiting = |failed: bool| {
-            match (&held, &self.commit_waiter) {
-                (Some((title, agent)), _) => Some((agent.to_string(), prompt::held_write_text(agent, title, failed))),
-                (None, Some(agent)) => {
-                    // Its registered name (Qa19Bot), never its client's.
-                    let client = self.agent.as_ref().map(|a| a.name.to_string());
-                    let agent = super::waiter_name(agent, client.as_deref(), self.agent_display_name().as_deref());
-                    Some((agent.clone(), prompt::commit_wait_text(&agent, failed)))
-                }
-                (None, None) => None,
-            }
+            self.commit_waiter.as_ref().map(|agent| {
+                // Its registered name (Qa19Bot), never its client's.
+                let client = self.agent.as_ref().map(|a| a.name.to_string());
+                let agent = super::waiter_name(agent, client.as_deref(), self.agent_display_name().as_deref());
+                (agent.clone(), prompt::commit_wait_text(&agent, failed))
+            })
         };
         // Phase 18 (8): the popover surface with the tone's hairline, no
         // tinted fill. QA pass 3: narrow, the text wraps and the buttons
@@ -959,14 +952,14 @@ impl TerminalTab {
         // (as the auto rollback's line already does).
         let under = txn_last_block(self.txn_block, &self.blocks);
         // Canvas P1, P3, P9, TX1 (the user's call): the Commit bar shows
-        // only while an agent waits on your transaction (its held write, or
-        // its wait_transaction). Otherwise no bar, Confirm commits on or
+        // only while an agent waits on your transaction (its
+        // wait_transaction). Otherwise no bar, Confirm commits on or
         // off, failed too: the prompt's margin says what it holds and you
         // type COMMIT; or ROLLBACK;.
         // Board `shared-transaction`: also while the user and an agent are
         // both in it.
         let shared = self.shared_parts(cx);
-        let waiting_agent = held.is_some() || self.commit_waiter.is_some();
+        let waiting_agent = self.commit_waiter.is_some();
         let failed = self.txn_shown(cx) == TxnShown::Failed;
         let shown = commit_bar(waiting_agent || shared.is_some(), failed, self.txn(cx).is_some() || self.simulated_txn())?;
         if shown == CommitBar::Failed {
@@ -984,8 +977,7 @@ impl TerminalTab {
                 ),
             ));
         }
-        // An agent waiting (its held write, or its wait_transaction) gets
-        // the bar, Confirm commits on or off: Commit or Roll back is what
+        // An agent waiting (its wait_transaction) gets the bar, Confirm commits on or off: Commit or Roll back is what
         // frees it.
         // Headless tests stand in a one-write transaction for the server's.
         let simulated = self.simulated_txn().then(|| super::TxnSummary { writes: 1, uncounted: false, rows: 1, first_write: None, pid: None, opened_at: std::time::Instant::now() });
@@ -995,29 +987,23 @@ impl TerminalTab {
         // covered by its Always allow writes.
         // Phase 19: a standing summary. You keep running reads and writes
         // in it; one Commit commits them all.
-        if let Some(parts) = shared.filter(|_| held.is_none()) {
+        if let Some(parts) = shared {
             let on = if production { format!(" on {name} (Production)") } else { format!(" on {name}") };
             let (title, note) = super::shared_txn::bar_words(&parts, &on);
             return Some((under, card(title, note, false)));
         }
         let where_ = if production { format!(" in {name} (Production)") } else { format!(" in {name}") };
         let title = format!("{}{where_}", prompt::open_txn_text(txn.writes, txn.uncounted, txn.rows));
-        let note = if held.is_some() {
-            // 13 Dec (canvas f5): one prompt; its card comes after.
-            "Its write is asked once this transaction ends (or just runs, if you always allow it).".to_string()
-        } else {
-            "Keep running reads and writes; Commit commits them all. Or type COMMIT; or ROLLBACK;".to_string()
-        };
+        let note = "Keep running reads and writes; Commit commits them all. Or type COMMIT; or ROLLBACK;".to_string();
         Some((under, card(title, note, false)))
     }
 
     /// Whether the Commit card shows ([`Self::render_gate`]): it then holds
     /// the countdown, and the prompt's margin doesn't say it twice.
     fn commit_card_shows(&self, cx: &Context<Self>) -> bool {
-        let held = self.held_write_title(cx).is_some() && self.agent_display_name().is_some();
         self.confirm.is_none()
             && commit_bar(
-                held || self.commit_waiter.is_some() || self.shared_parts(cx).is_some(),
+                self.commit_waiter.is_some() || self.shared_parts(cx).is_some(),
                 self.txn_shown(cx) == TxnShown::Failed,
                 self.txn(cx).is_some() || self.simulated_txn(),
             )

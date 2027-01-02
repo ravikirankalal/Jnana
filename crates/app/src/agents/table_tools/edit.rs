@@ -267,7 +267,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
             let refusal = match answer {
                 Ok(WriteAnswer::Deny) => Some(("declined", "the user chose Deny")),
                 Ok(WriteAnswer::Always) => {
-                    cx.update(|cx| super::super::allow::allow_writes_and_commits(&program, connection, cx));
+                    cx.update(|cx| super::super::allow::set_agent_kind(&program, connection, jnana_db::AllowKind::Writes, true, cx));
                     None
                 }
                 Ok(WriteAnswer::Allow) => None,

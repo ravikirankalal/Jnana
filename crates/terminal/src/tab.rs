@@ -42,7 +42,6 @@ mod allow;
 mod approval;
 mod code_run;
 mod collab;
-mod door_card;
 mod gate;
 mod halt;
 mod identity;
@@ -72,12 +71,11 @@ mod view;
 mod words;
 
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, WriteCheck};
-pub use door_card::DoorAsk;
 pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 pub use identity::AgentIdentity;
 pub use collab::{AgentLine, Ask, AskOutcome, BlockFacts, HistoryHit, MarginStatus, RunMark};
 pub use last_agent::{LastAgent, RolledBack, RolledBackWhen};
-pub use allow::{AgentAllowance, AutoCommit, TabAllowances};
+pub use allow::{AgentAllowance, TabAllowances};
 pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
 #[cfg(any(test, feature = "test-support"))]
@@ -582,8 +580,6 @@ pub struct TerminalTab {
     /// The agent's state chip on the strip ("Working · step 21"); the app
     /// pushes it, ticks included.
     agent_chip: Option<jnana_ui::agent_status::AgentChip>,
-    /// An automatic commit waiting for a run, or its COMMIT running.
-    auto_commit: Option<allow::AutoCommitState>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     /// Headless tests: the session `session_key` names for a tab that has
@@ -595,11 +591,11 @@ pub struct TerminalTab {
     #[cfg(any(test, feature = "test-support"))]
     simulated_txn_open: bool,
     /// Headless tests: see [`Self::simulate_shared_txn`].
-    #[cfg(any(test, feature = "test-support"))]
-    simulated_parts: Option<Vec<jnana_db::Stake>>,
-    /// What the open transaction held while the user and an agent were both
-    /// in it: who ended what of whom is said from it (`shared_txn`).
-    shared_seen: Option<Vec<jnana_db::Stake>>,
+    #[cfg(test)]
+    simulated_parts: Option<shared_txn::SharedParts>,
+    /// What the open transaction held while the user or an agent had
+    /// something in it: who ended what of whom is said from it (`shared_txn`).
+    shared_seen: Option<shared_txn::SharedParts>,
     /// Headless tests: see [`Self::simulate_stop_refusal`].
     #[cfg(any(test, feature = "test-support"))]
     simulated_stop_refusal: Option<String>,
@@ -824,7 +820,7 @@ impl TerminalTab {
             forced_key: None,
             #[cfg(any(test, feature = "test-support"))]
             simulated_txn_open: false,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             simulated_parts: None,
             shared_seen: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -841,7 +837,6 @@ impl TerminalTab {
             commit_waiter: None,
             allowances: allow::TabAllowances::default(),
             agent_chip: None,
-            auto_commit: None,
             _subscriptions: subscriptions,
             save_due: None,
             writer: store::Writer::default(),

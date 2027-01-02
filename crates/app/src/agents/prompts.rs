@@ -130,10 +130,7 @@ pub(super) fn open_prompt(t: &Target, cx: &App) -> Option<Value> {
             let r = registered.and_then(|p| p.0.get(&id));
             return Some(prompt_json("confirm", &tr.title(), Some(&statement), r.and_then(|r| r.request.as_deref())));
         }
-        // Live QA D3: a write held by the user's open transaction has no
-        // card, so it blocks nothing: reads run at once (in that
-        // transaction); a second write is refused by `approve` itself.
-        if tr.awaits_approval() && !tr.holds_write() {
+        if tr.awaits_approval() {
             let request = super::approval::waiting_request(id, cx);
             return Some(prompt_json("approval", &tr.title(), None, request.as_deref()));
         }

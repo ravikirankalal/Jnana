@@ -149,14 +149,6 @@ impl TerminalTab {
             ended.card = self.collab.approval.as_ref().map(|a| a.sql.clone());
             self.withdraw_approval_because(ENDED_WHY, cx);
         }
-        // Live QA D7: a write of the run held by your open transaction (no
-        // card yet) is withdrawn too: the Commit bar's waiting line goes,
-        // and it never gets a card once you commit.
-        if of_run(self.collab.held_write_run.as_ref(), run)
-            && let Some(sql) = self.withdraw_held_write(ENDED_WHY, cx)
-        {
-            ended.card = ended.card.or(Some(sql));
-        }
         if ask && let Some(a) = self.collab.ask.clone() {
             // Ended with no answer, so whoever waits on it counts it not run.
             self.collab.end_ask(AskOutcome::NoAnswer);

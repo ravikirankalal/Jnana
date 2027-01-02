@@ -119,19 +119,6 @@ pub(crate) struct Collab {
     pub approval: Option<super::approval::Approval>,
     /// The answer to the last approval, for the agent to read.
     pub approval_answer: Option<super::approval::ApprovalAnswer>,
-    /// What the transaction was shown as on the door card last allowed.
-    pub answered_seen: Option<jnana_db::Seen>,
-    /// 13 Dec (the user's call, one prompt): the agent's write (its SQL)
-    /// held by your open transaction. No card meanwhile: only the Commit
-    /// bar says it waits; once the transaction ends it is asked (or runs,
-    /// when always allowed).
-    pub held_write: Option<String>,
-    /// The name the agent sent for its held write (live QA D2: the Commit
-    /// bar showed its SQL instead), said on the Commit bar's waiting line.
-    pub held_write_name: Option<String>,
-    /// The code-run step the held write belongs to (live QA D7): the run's
-    /// stop withdraws it, so it never runs or gets a card afterwards.
-    pub held_write_run: Option<CodeRunStep>,
     /// What the agent's next run is beyond its reason (approved, added lines).
     pub mark: RunMark,
     /// By block: the agent session that ran it, where the app said.
@@ -362,16 +349,16 @@ pub struct RunMark {
     /// The agent's session token: who it is, over a reconnect and also as a
     /// guest in your terminal.
     pub session: Option<String>,
-    /// Your word for it, where it ends or may end a transaction that holds
-    /// something of yours.
-    pub word: Option<jnana_db::Word>,
+    /// The agent may write (your Allow, or its standing permission): without
+    /// it only plain reads run in a transaction of yours.
+    pub may_write: bool,
 }
 
-/// The agent session a block ran for, and your word with it.
+/// The agent session a block ran for, and whether it may write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentSeen {
     pub token: String,
-    pub word: Option<jnana_db::Word>,
+    pub may_write: bool,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -565,7 +552,7 @@ impl TerminalTab {
         // Run 9: the app's hold before this call belongs to this run.
         self.collab.held_launch = held;
         self.collab.needs_txn = mark.needs_txn;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed, sent_by: mark.sent_by, code_run, session: mark.session.map(|token| AgentSeen { token, word: mark.word }) });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed, sent_by: mark.sent_by, code_run, session: mark.session.map(|token| AgentSeen { token, may_write: mark.may_write }) });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -601,8 +588,8 @@ impl TerminalTab {
         self.collab.line = None;
         // Who it is for, as the session judges it (`mark_next_run`).
         let mark = std::mem::take(&mut self.collab.mark);
-        let session = mark.session.map(|token| AgentSeen { token, word: mark.word });
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, code_run: self.collab.code_run.clone(), session });
+        let session = mark.session.map(|token| AgentSeen { token, may_write: mark.may_write });
+        self.collab.next =Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, code_run: self.collab.code_run.clone(), session });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -811,14 +798,13 @@ impl TerminalTab {
             false => name.as_deref().and_then(|n| self.guest_name(n)),
         }
         .filter(|d| Some(d) != name.as_ref());
-        // Which agent session: as the app said it, else the step's (the
-        // COMMIT Jnana sends after it).
+        // Which agent session: as the app said it, else the step's.
         let seen = next.as_ref().and_then(|n| {
             n.session.clone().or_else(|| {
                 let step = n.step.filter(|_| n.by == RunBy::Agent)?;
                 let same = self.blocks.iter().rev().filter(|b| b.agent.as_ref().is_some_and(|a| a.step == Some(step)));
-                // Who, never the word: one given for another statement.
-                same.filter_map(|b| self.collab.sessions.get(&b.id)).next().map(|seen| AgentSeen { token: seen.token.clone(), word: None })
+                // Who, never the permission given for another statement.
+                same.filter_map(|b| self.collab.sessions.get(&b.id)).next().map(|seen| AgentSeen { token: seen.token.clone(), may_write: false })
             })
         });
         if let Some(seen) = seen {

@@ -29,7 +29,7 @@ pub(in crate::agents) fn run_note(client: ClientId, args: &Value, cx: &gpui_kit:
         agent_name: hub.read(cx).agent_label(client).map(|l| l.as_str().into()),
         code: super::super::code::step_ref_of(args, cx),
         session: hub.read(cx).session_token(client).map(Into::into),
-        word: None,
+        may_write: false,
     })
 }
 

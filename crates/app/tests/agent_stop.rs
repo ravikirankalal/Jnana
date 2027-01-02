@@ -216,9 +216,9 @@ fn an_agents_stop_stops_its_own_and_leaves_what_waits_for_the_user(cx: &mut Test
 }
 
 /// Any statement of the user's in the agent's own transaction, a mere SELECT
-/// too, makes it theirs alone to end.
+/// too, makes it a shared one: the agent works on in it and is told so.
 #[gpui_kit::test]
-fn a_statement_of_the_users_takes_the_agents_transaction(cx: &mut TestAppContext) {
+fn a_statement_of_the_users_makes_the_agents_transaction_shared(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (tab, sent) = always_allowed(&ui, cx);
     ran_opening(&ui, cx, &tab, &sent, WRITE, jnana_db::Writes::for_test(vec![WRITE.into()]));
@@ -228,11 +228,11 @@ fn a_statement_of_the_users_takes_the_agents_transaction(cx: &mut TestAppContext
     let before = sent.borrow().len();
     ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("SELECT count(*) FROM accounts;", window, cx)));
     pump(&ui, cx, |cx| sent.borrow().len() > before && !tab.read_with(cx, |t, _| t.is_running()));
-    let refused = call(&ui, cx, "run", json!({ "sql": "select 3;", "reason": "Look", "preview_ms": 0 }));
-    let refused = answer(&ui, cx, refused);
-    assert!(refused["message"].as_str().is_some_and(|m| m.contains("The user ran a statement in this transaction")), "{refused}");
-    assert!(!sent.borrow().iter().any(|s| s.contains("select 3")), "{:?}", sent.borrow());
-    // Nor does closing the terminal end it.
+    let shared = call(&ui, cx, "run", json!({ "sql": "select 3;", "reason": "Look", "preview_ms": 0 }));
+    let shared = answer(&ui, cx, shared);
+    assert!(sent.borrow().iter().any(|s| s.contains("select 3")), "{:?}", sent.borrow());
+    assert!(shared["transaction"]["message"].as_str().is_some_and(|m| m.contains("The user ran a statement in your transaction")), "{shared}");
+    // Closing the terminal doesn't end it.
     let title = tab.read_with(cx, |t, _| t.title().to_string());
     let close = call(&ui, cx, "close_terminal", json!({ "terminal": title, "force": true }));
     let close = answer(&ui, cx, close);

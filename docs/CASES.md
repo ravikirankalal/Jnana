@@ -68,7 +68,7 @@ In A1 and A2, **yours** means for a terminal: shared, with something of yours in
 |---|---|---|---|---|
 | T18 | Yours, and an agent's statement got into it somehow | still yours | S | **real**: as T03 |
 | T19 | The agent's, then a write of yours | yours | S | **real**: as T03 |
-| T20 | The agent's, then only a SELECT of yours, in a terminal | shared, nothing of yours in it: the agent commits it as its own (#282). The server's "this transaction wrote" is the transaction's and marks nobody who only reads after another's write, or after a write that failed | S | **part**: `live_t20_a_read_after_anothers_write_is_no_change`, not run yet; `a_statement_of_the_users_takes_the_agents_transaction` holds the old rule |
+| T20 | The agent's, then only a SELECT of yours, in a terminal | shared, nothing of yours in it: the agent commits it as its own (#282). The server's "this transaction wrote" is the transaction's and marks nobody who only reads after another's write, or after a write that failed | S | **part**: `live_t20_a_read_after_anothers_write_is_no_change`, not run yet; `a_statement_of_the_users_makes_the_agents_transaction_shared`, not run yet |
 | T21 | The same in a file tab | yours | A, then S | **imitated**: `a_select_of_the_users_takes_a_file_tabs_transaction` |
 | T22 | The agent's edits in a table tab, and you undo one | yours | A | **imitated**: `an_agent_undoes_nothing_beside_the_users_changes` |
 | T23 | The agent's, then a statement of yours that fails | file tab: yours. Terminal: on PostgreSQL the transaction has failed, the agent is told that your statement broke it, and only ROLLBACK works; elsewhere nothing of yours is in it, unless the statement was a CALL that may have written (#282) | S | **none** |

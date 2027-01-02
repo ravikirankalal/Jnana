@@ -94,8 +94,7 @@ impl Workspace {
             if t.confirming() {
                 return Some(Deciding::answer_in(format!("Jnana's question (Run anyway, or Esc) is waiting in {place}"), &place));
             }
-            // A write held by the user's open transaction has no card.
-            if t.awaits_approval() && !t.holds_write() {
+            if t.awaits_approval() {
                 return Some(Deciding::answer_in(format!("a write card is waiting in {place}"), &place));
             }
             if t.ask().is_some() {

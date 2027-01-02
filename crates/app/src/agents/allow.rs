@@ -231,15 +231,6 @@ pub fn set_agent_kind(agent: &str, at: Option<Uuid>, kind: AllowKind, on: bool, 
     sync_all(cx);
 }
 
-/// A card's "Always allow writes and commits": the writes, and from now on
-/// its commits over the user's changes too (#282). Only a menu that says so
-/// gives this.
-pub fn allow_writes_and_commits(agent: &str, at: Option<Uuid>, cx: &mut App) {
-    set_agent_kind(agent, at, AllowKind::Writes, true, cx);
-    let (a, now) = (agent.to_string(), now_stamp());
-    AppPrefs::update(cx, move |p| p.agents.allow_writes_and_commits(&a, &now));
-}
-
 /// Revoke: everything `agent` is always allowed, on every connection. `at`:
 /// the connection it was chosen on (the chip); `None` from Preferences.
 pub fn take_back_agent(agent: &str, at: Option<Uuid>, cx: &mut App) {
@@ -276,15 +267,11 @@ pub fn tab_allowances(tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &
     jnana_terminal::TabAllowances { agent }
 }
 
-/// `mark` with who `client` is (its session token, the same over a
-/// reconnect) and the user's standing word on commits (#282), unless it
-/// carries the word of a card already.
+/// `mark` with who `client` is: its session token, the same over a
+/// reconnect.
 pub(super) fn named_mark(mut mark: jnana_terminal::RunMark, client: super::ClientId, cx: &App) -> jnana_terminal::RunMark {
     let Some(hub) = super::Hub::try_global(cx) else { return mark };
-    let hub = hub.read(cx);
-    mark.session = hub.session_token(client);
-    let covers = hub.client_name(client).is_some_and(|name| AppPrefs::global(cx).prefs().agents.covers_commits(&name));
-    mark.word = mark.word.or(covers.then_some(jnana_db::Word::Always));
+    mark.session = hub.read(cx).session_token(client);
     mark
 }
 

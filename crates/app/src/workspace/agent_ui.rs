@@ -749,19 +749,7 @@ impl Workspace {
         let engine = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(jnana_db::Engine::DEFAULT);
         self.terminals_of(connection).into_iter().find_map(|tab| {
             let place = agent_log::tab_label(tab.read(cx).title().as_ref(), agent);
-            // QA P20-5: a write held on the user's open transaction (no
-            // card yet) waits for the user too: its row, in its run.
-            let Some(w) = tab.read(cx).approval_summary() else {
-                let (sql, name, run) = tab.read(cx).held_write_summary()?;
-                let what = name.unwrap_or_else(|| agent_log::kind_words(&sql, engine));
-                let mut row = agent_log::waiting_row(what, None, &place, String::new(), true);
-                if let Some(last) = row.detail.prose.last_mut() {
-                    last.0 = format!("It waits for your Commit or Roll back in {place}.");
-                }
-                let at = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).waiting_since).unwrap_or_else(chrono::Local::now);
-                *waiting_run = run.map(|s| (ix, s));
-                return Some(Line { ix, who: Who::Agent(agent.to_string()), step: None, reason: String::new(), at, row });
-            };
+            let w = tab.read(cx).approval_summary()?;
             let sentence = w.line.clone();
             // On Production the card waits for the connection's name typed,
             // not for Allow: the row says so (as the old page's pointer did).

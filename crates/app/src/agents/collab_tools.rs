@@ -204,7 +204,6 @@ pub(super) fn begin_step_of(tab: &Entity<TerminalTab>, by: RunBy, title: &str, s
             (t.connection(), name.unwrap_or_else(|| "Agent".into()))
         };
         let steps = AgentSteps::global(cx);
-        let state = keep_held_wait(connection, state, cx);
         steps.update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
             s.arrive(connection, cx);
@@ -241,25 +240,8 @@ pub(super) fn name_step(tab: &Entity<TerminalTab>, ix: usize, name: Option<Strin
 pub(super) fn set_state(tab: &Entity<TerminalTab>, state: AgentState, cx: &mut AsyncApp) {
     cx.update(|cx| {
         let connection = tab.read(cx).connection();
-        let state = keep_held_wait(connection, state, cx);
         AgentSteps::global(cx).update(cx, |s, cx| s.set_state(connection, state, cx));
     });
-}
-
-/// QA P20-5: while a write of the agent's is held on the user's open
-/// transaction, the agent still waits for the user, whatever its later
-/// calls do (an async run returns at once; a read after it set Active):
-/// `state`, unless it would hide that wait.
-pub(super) fn keep_held_wait(connection: uuid::Uuid, state: AgentState, cx: &gpui_kit::App) -> AgentState {
-    if matches!(state, AgentState::WaitingOk(_) | AgentState::WaitingCommit(_) | AgentState::Waiting(_)) {
-        return state;
-    }
-    let held = super::hold_of(connection, cx).and_then(|h| h.terminals.iter().find(|t| t.read(cx).holds_write()).map(|t| t.read(cx).title().to_string()));
-    match held {
-        // Board LN4: a Commit it waits for, as the Commit bar says.
-        Some(title) => AgentState::WaitingCommit(title),
-        None => state,
-    }
 }
 
 /// 14k: seconds since the terminal's last run ended (0 while one runs).
@@ -460,8 +442,8 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
     }))
 }
 
-/// An open transaction in a tab the agent can't run in: the user's, with
-/// nothing for the agent to do (no `next`, no waits_for_user advice).
+/// An open transaction of the user's in a terminal that isn't the agent's:
+/// nothing to wait on (no `next`, no waits_for_user advice).
 fn users_transaction(txn: Value) -> Value {
     if txn.get("open") != Some(&json!(true)) {
         return txn;
@@ -471,7 +453,7 @@ fn users_transaction(txn: Value) -> Value {
         "writes": txn.get("writes").cloned().unwrap_or(Value::Null),
         "rows_changed": txn.get("rows_changed").cloned().unwrap_or(Value::Null),
         "owner": "user",
-        "message": "The user's transaction, in a terminal that isn't yours: nothing for you to do. Don't wait on it, commit or roll it back.",
+        "message": "The user has a transaction open in this terminal of theirs. What you run there joins it: plain reads run, everything else asks the user unless they always allow your writes. BEGIN isn't sent. Don't wait on it.",
     })
 }
 
@@ -508,20 +490,19 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     close_refusal(&title, running, writes, force, production)?;
     // Closing ends the session: not over the user's own statement or change,
     // nor a transaction that is theirs to end, whatever `force` says.
-    let (running_theirs, change_theirs, txn_theirs, theirs) = cx.update(|cx| {
+    let (running_theirs, change_theirs, txn_theirs, no_writes) = cx.update(|cx| {
         let tb = tab.read(cx);
-        // What of the user's is in it: changes, or only locks or a setting.
-        let theirs = tb
+        // No write in it: what is the user's there are locks or a setting.
+        let no_writes = tb
             .session_key()
             .and_then(|key| jnana_connections::ConnectionRegistry::global(cx).read(cx).txn(key))
-            .and_then(|txn| jnana_db::stakes(&txn.writes).into_iter().find(|s| s.by == jnana_db::Party::You));
-        (tb.persons_run_under_way(), tb.persons_change_open(), super::tools::users_txn_open(&tab, cx), theirs)
+            .is_some_and(|txn| txn.writes.is_empty() && !txn.uncounted());
+        (tb.persons_run_under_way(), tb.persons_change_open(), super::tools::users_txn_open(&tab, cx), no_writes)
     });
     if running_theirs || change_theirs || txn_theirs {
-        let held = match theirs {
-            Some(s) if s.writes.is_empty() && !s.uncounted && s.locked => "its open transaction holds locks of the user's",
-            Some(s) if s.writes.is_empty() && !s.uncounted && s.setting => "its open transaction holds a setting the user changed in it",
-            _ => "its open transaction holds the user's own changes",
+        let held = match no_writes {
+            true => "its open transaction holds locks or a setting of the user's",
+            false => "its open transaction holds the user's own changes",
         };
         let what = match (running_theirs, change_theirs) {
             (true, _) => "a statement the user ran is still running there",

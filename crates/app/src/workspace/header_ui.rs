@@ -263,7 +263,7 @@ impl Workspace {
     pub(super) fn show_commit_waiter(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let waiting = self.terminals_of(id).into_iter().find(|t| {
             let t = t.read(cx);
-            t.commit_waiter().is_some() || t.holds_write()
+            t.commit_waiter().is_some()
         });
         let Some(terminal) = waiting else {
             self.open_agent_waiting(id, window, cx);

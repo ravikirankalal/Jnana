@@ -1072,8 +1072,6 @@ mod shots {
             self.agent_step(&tab, "First customers", "select id, name, email from customers order by id limit 4;", "check today’s paid orders", told_ok(r#"{"step":2,"status":"done","rows":4,"columns":["id","name","email"]}"#));
             let write = self.agent_step(&tab, "Ship order 1041", "update orders set status = 'shipped' where id = 1041;", "ship the paid order", told_ok(r#"{"step":4,"status":"done","rows_affected":1,"approved":"you"}"#));
             self.steps(move |s, cx| s.update(shop, write, |e| e.tag = Some("approved".into()), cx));
-            let t = tab.clone();
-            self.cx.update(move |cx| jnana::agents::note_commit_for_test(&t, Some(4), r#"{"commit":{"status":"committed"}}"#, cx));
             self.settle();
             // Codex, refused: it stands alone with its own mark.
             let codex = Entry { by: RunBy::Agent, actor: Some("Codex".into()), title: "Was refused".into(), outcome: Some("not run: connection busy".into()), ..Entry::default() };

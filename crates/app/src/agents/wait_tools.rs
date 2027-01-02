@@ -781,7 +781,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
     let theirs = cx.update(|cx| super::tools::users_txn_open(&tab, cx));
     if rollback && theirs {
-        return Err(bad_args("rollback", USERS_ROLLBACK));
+        return Err(bad_args("rollback", "the open transaction isn't only yours, so wait_transaction doesn't roll it back: send ROLLBACK in that session (it asks the user unless they always allow your writes), or call without rollback to learn how it ended"));
     }
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
         let what = rollback_step(rollback, why);
@@ -801,24 +801,9 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // while this call waits: its registered name (Qa19Bot), as the status
     // bar says it, never its client's (live check: "Claude Code").
     let agent = cx.update(|cx| super::name_of_agent(client, &tab, cx));
-    // Its commits always allowed here (and only its writes in it): the tab
-    // commits by itself, with its visible line, instead of waiting.
-    cx.update(|cx| super::allow::sync_tab(&tab, cx));
-    let auto = cx
-        .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.commit_automatically(Some(step), window, cx)))
-        .is_ok_and(|a| a != jnana_terminal::AutoCommit::No);
-    if !auto {
-        set_waiter(&tab, Some(agent), cx);
-    }
-    let mut answer = watch_transaction(client, key, txn, wait, args, cx).await;
+    set_waiter(&tab, Some(agent), cx);
+    let answer = watch_transaction(client, key, txn, wait, args, cx).await;
     set_waiter(&tab, None, cx);
-    // Said only when Jnana's COMMIT did end it (ended_by jnana): a failed
-    // automatic COMMIT leaves the transaction open, and the answer says so.
-    if auto && answer["status"] == json!("committed") {
-        answer["by"] = json!("always_allow");
-        answer["ended_by"] = json!("jnana");
-        answer["message"] = json!("Committed without asking: the user chose Always allow your writes on this connection, which carries their commit. The terminal says \"Committed automatically\".");
-    }
     if answer["status"] != "still_open" {
         let outcome = match answer["status"].as_str() {
             Some("committed") => "committed",

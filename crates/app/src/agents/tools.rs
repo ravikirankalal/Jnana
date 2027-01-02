@@ -36,11 +36,7 @@ use crate::Workspace;
 
 mod commit;
 pub(super) use commit::terminal_question;
-pub(super) use commit::{users_txn_open, users_txn_refusal};
-#[cfg(any(test, feature = "test-support"))]
-pub(super) use commit::note_jnana_commit;
-#[cfg(test)]
-pub(super) use commit::{HeldCommit, agents_own_commit, commit_in_middle, commit_only_answer, held_commit_answer, hold_commit, holds_agents_commit};
+pub(super) use commit::users_txn_open;
 mod run_answer;
 mod run_stages;
 mod block_json;
@@ -1059,8 +1055,8 @@ fn sql_and_reason(args: &Value) -> Result<(String, String), AgentError> {
     Ok((sql, reason))
 }
 
-/// The outcome of a run not sent because the transaction open there is the
-/// user's: a terminal's and a file's alike.
+/// The outcome of a file's run not sent because the transaction open there
+/// is the user's.
 pub(super) const USERS_TXN_OPEN: &str = "not run: you have a transaction open in this tab";
 
 /// Why a statement was kept back at the last moment.
@@ -1069,9 +1065,6 @@ enum Kept {
     Stopped(&'static str),
     /// The agent's earlier writes were rolled back behind it.
     Lost(AgentError),
-    /// The user opened a transaction while the call was held, and it would
-    /// end it.
-    Users(AgentError),
 }
 
 /// An agent's input is whole by definition: `args` with the engine's
@@ -1115,14 +1108,6 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let writes = cx.update(|cx| super::unsaved::changes_or_commits(&sql, tab.read(cx).engine()));
     if writes && let Some(e) = cx.update(|cx| super::unsaved::refuse(client, tab.entity_id(), Some(tab.read(cx).connection()), &sql, t, cx)) {
         return Err(e);
-    }
-    // 16 Dec (the user): an agent never asks to commit; see `split_held_commit`.
-    let (sql, held_commit, commits_allowed) = commit::split_held_commit(client, &tab, sql, cx)?;
-    let commit_allowed = held_commit.as_ref().and(commits_allowed.clone());
-    if sql.trim().is_empty()
-        && let Some(commit) = &held_commit
-    {
-        return Ok(commit::run_held_commit_only(args, &tab, commit, &commit_allowed, t, cx).await);
     }
     let named = run_stages::name_statements(args, &tab, &sql, cx)?;
     let names = super::names::only_names(&named);
@@ -1191,15 +1176,16 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
                 mark.always_allowed = Some(how);
                 always_allowed = Some((kind, since));
             }
-            super::approval::Approval::Approved { how, kind, always_since, word } => {
+            super::approval::Approval::Approved { how, kind, always_since } => {
                 approved = true;
-                mark.word = word;
                 on_card = Some((kind, always_since));
                 mark.approved = Some(how);
             }
             super::approval::Approval::Stopped(reply) => return Ok(run_stages::record_unrun_write(args, &tab, &sql, &reason, &names, reply, cx)),
         }
     }
+    // Without it only plain reads run in a transaction of the user's.
+    mark.may_write = approved || always_allowed.is_some() || args.get("_approved").and_then(Value::as_bool).unwrap_or(false);
     let last = if approved || always_allowed.is_some() { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
     let preview = Duration::from_millis(args.get("preview_ms").and_then(Value::as_u64).unwrap_or(PREVIEW_MS).min(MAX_PREVIEW_MS));
     // Recalled from the shared history (↑ / ⌃R): the line says whose it was.
@@ -1286,14 +1272,6 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
                 });
                 return Err(Kept::Lost(e));
             }
-            // And a transaction of the user's opened since.
-            if let Some(e) = commit::users_txn_refusal(&tab, cx) {
-                tab.update(cx, |tab, cx| {
-                    tab.agent_send_ended();
-                    tab.record_users_txn(guest.as_deref(), &sql, &reason, Some(step), cx);
-                });
-                return Err(Kept::Users(e));
-            }
             let (key, engine) = (tab.read(cx).session_key(), tab.read(cx).engine());
             // The session holds it to what it builds on, as it takes it.
             if writes {
@@ -1327,14 +1305,6 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let started = match started {
         Ok(started) => started,
         Err(Kept::Lost(e)) => {
-            super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
-            return Err(e);
-        }
-        Err(Kept::Users(e)) => {
-            cx.update(|cx| {
-                let connection = tab.read(cx).connection();
-                crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(USERS_TXN_OPEN.into()), cx));
-            });
             super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
             return Err(e);
         }
@@ -1489,14 +1459,6 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     }
     if let Some((kind, always_since)) = &on_card {
         run_answer::say_approved_on_card(&mut out, *kind, always_since.as_deref(), &sql, &tab, cx);
-    }
-    // A COMMIT that would end the user's transaction was held: with the
-    // agent's commits always allowed the tab commits by itself; otherwise
-    // not run, and the transaction waits for the user.
-    if let Some(commit) = held_commit.as_ref() {
-        commit::settle_held_commit(&mut out, commit, &commit_allowed, timed_out, step, &tab, t, cx).await;
-    } else if let Some((agent, since)) = &commits_allowed {
-        commit::commit_allowed_write(&mut out, agent, since, timed_out, step, last, &tab, t, cx).await;
     }
     // What a stop left unsent of this call's input.
     let left: Vec<String> = cx.update(|cx| {
@@ -1839,10 +1801,6 @@ fn stopped_at(out: &mut Value, tab: &Entity<TerminalTab>, last: u64, cx: &App) {
         ));
         out["ran"] = json!(ran);
         out["not_run"] = json!(not_run);
-    } else if t.holds_write() {
-        // 13 Dec (one prompt): no card yet; the user's open transaction holds it.
-        out["stopped_at"] = json!({ "question": { "kind": "user_transaction", "title": "The user's open transaction (their Commit or Roll back)" } });
-        out["ran"] = json!(ran);
     } else if t.awaits_approval() {
         out["stopped_at"] = json!({ "question": { "kind": "approval", "title": "The approval card (Run it)" } });
         out["ran"] = json!(ran);
@@ -2165,80 +2123,6 @@ mod tests {
         assert!(v.get("hint").is_none() && v.get("error").is_none());
     }
 
-    /// 16 Dec (the user): the agent never asks to commit. Its COMMIT after
-    /// a write the user allowed runs (no card, no wait), Confirm commits or
-    /// not; only one that would end the user's own transaction waits. A
-    /// DDL write's Allow covers its implicit commit: the card asks no
-    /// question of its own for it.
-    #[test]
-    fn an_agent_never_asks_to_commit() {
-        assert!(!holds_agents_commit(false, false), "its write's transaction: the COMMIT runs");
-        assert!(!holds_agents_commit(true, true), "its own BEGIN: the COMMIT runs");
-        assert!(holds_agents_commit(true, false), "the user's open transaction: never committed behind their back");
-    }
-
-    /// Live bug: an agent's `UPDATE …; COMMIT;` committed with Confirm
-    /// commits on. The COMMIT at the end is held (not run, waits for the
-    /// user); one in the middle refuses the run; none: nothing held.
-    #[test]
-    fn confirm_commits_holds_the_agent_s_commit() {
-        let pg = Engine::Postgres;
-        assert_eq!(
-            hold_commit("update t set a = 1 where id = 4;\ncommit;", pg),
-            HeldCommit::AtEnd { rest: "update t set a = 1 where id = 4;".into(), commit: "commit".into() }
-        );
-        assert_eq!(hold_commit("COMMIT", pg), HeldCommit::AtEnd { rest: String::new(), commit: "COMMIT".into() });
-        assert_eq!(hold_commit("update t set a = 1 where id = 4; end;", pg), HeldCommit::AtEnd { rest: "update t set a = 1 where id = 4;".into(), commit: "end".into() });
-        assert_eq!(hold_commit("update t set a = 1 where id = 4; commit; select 1;", pg), HeldCommit::InMiddle("commit".into()));
-        assert_eq!(hold_commit("update t set a = 1 where id = 4; rollback;", pg), HeldCommit::None);
-        let held = held_commit_answer("commit", Some(json!({ "open": true, "writes": 1 })));
-        assert_eq!(held["commit"]["status"], "waits_for_user");
-        assert_eq!(held["not_run"], json!(["commit"]), "what didn't run is listed as not run");
-        let e = commit_in_middle("commit", "Claude Code");
-        assert!(e.message.contains("Nothing ran"), "{}", e.message);
-    }
-
-    /// QA P20-7: Jnana's Autocommit had already committed the agent's
-    /// write; its `commit;` then heard "the transaction waits for the
-    /// user's Commit … call wait_transaction" with no transaction open.
-    /// Now: nothing to commit, said so, and nothing to wait for.
-    #[test]
-    fn a_commit_with_no_transaction_open_says_nothing_to_commit() {
-        for txn in [None, Some(json!({ "open": false }))] {
-            let held = held_commit_answer("commit", txn.clone());
-            assert_eq!(held["commit"]["status"], "nothing_to_commit", "{txn:?}");
-            assert_eq!(held["transaction"]["open"], json!(false));
-            assert!(held["commit"].get("next").is_none(), "never sent to wait on nothing");
-            let said = held["commit"]["message"].as_str().unwrap_or_default();
-            assert!(said.contains("No transaction is open") && !said.contains("wait_transaction") && !said.contains("waits for the user"), "{said}");
-            assert_eq!(held["not_run"], json!(["commit"]), "it wasn't sent: listed as not run");
-            let only = commit_only_answer(held, Vec::new());
-            assert_eq!(only["status"], "not_run");
-            assert!(only.get("next").is_none(), "{only}");
-            assert!(only["message"].as_str().unwrap_or_default().contains("nothing to commit"));
-        }
-    }
-
-    /// Live QA C8: the agent's `commit;` on its own, held by Confirm
-    /// commits, answered with no `blocks` and no status, and codemode
-    /// counted it done. Now it says not_run (never done) with blocks; one
-    /// that ran carries its block and no not-done status.
-    #[test]
-    fn a_commit_only_run_answers_like_every_run() {
-        let held = commit_only_answer(held_commit_answer("commit", Some(json!({ "open": true, "writes": 1 }))), Vec::new());
-        assert_eq!(held["status"], "not_run");
-        assert_eq!(held["blocks"], json!([]), "blocks is always there");
-        assert_eq!(held["not_run"], json!(["commit"]));
-        assert_eq!(held["next"], "wait_transaction");
-        assert!(held["message"].as_str().is_some_and(|m| m.contains("wasn't run")));
-        let ran = json!({ "commit": { "status": "committed", "message": "Your commit ran" }, "transaction": { "open": false } });
-        let ran = commit_only_answer(ran, vec![json!({ "block": 9, "status": "done", "error": null })]);
-        assert!(ran.get("status").is_none() && ran.get("not_run").is_none());
-        assert_eq!(ran["blocks"][0]["block"], 9);
-        let open = commit_only_answer(json!({ "commit": { "status": "failed", "message": "still open" } }), vec![json!({ "block": 10, "status": "done" })]);
-        assert_eq!(open["status"], "failed");
-    }
-
     /// 14k: reuse first, adopt before adding, more only on purpose.
     #[test]
     fn open_terminal_reuses_adopts_and_caps() {
@@ -2333,11 +2217,6 @@ mod tests {
         let aborted = agents_own_transaction(aborted_transaction(open_transaction(1, false, 1, true)), None);
         assert_eq!(aborted["next"], json!("ROLLBACK"));
         assert_eq!(agents_own_transaction(json!({ "open": false }), None), json!({ "open": false }));
-        let pg = Engine::Postgres;
-        assert!(agents_own_commit(true, true, "commit;", pg), "its own open transaction");
-        assert!(agents_own_commit(false, false, "begin; update t set a = 1 where id = 1; commit;", pg), "begun by the same input");
-        assert!(!agents_own_commit(false, true, "begin; update t set a = 1 where id = 1; commit;", pg), "someone else's is open");
-        assert!(!agents_own_commit(false, false, "update t set a = 1 where id = 1; commit;", pg), "no BEGIN: not its own by that alone");
     }
 
     #[test]

@@ -331,7 +331,7 @@ impl TerminalTab {
                 last_agent::AgentAttach::Refuse => {
                     // Its registered name (Qa19Bot), not its client's
                     // (live QA 13 Dec).
-                    let name = self.held_write_agent();
+                    let name = self.agent_here();
                     return Attach::Failed(last_agent::agent_refused_text(&name));
                 }
                 last_agent::AgentAttach::Reopen => {

@@ -174,7 +174,7 @@ impl TerminalTab {
             .as_ref()
             .map(|a| self.block_agent_shown(a))
             .or_else(|| self.agent_display_name())
-            .unwrap_or_else(|| self.held_write_agent());
+            .unwrap_or_else(|| self.agent_here());
         let you = || YouMark::new(format!("terminal-you-{}", block.id)).small();
         Some(match by {
             RunBy::You => named("You".to_string(), you().into_any_element()),

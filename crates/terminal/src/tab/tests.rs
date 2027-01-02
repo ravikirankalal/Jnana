@@ -67,9 +67,6 @@ fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
     assert_eq!(agent_began([&agent].into_iter(), pg), Some("Claude Code".into()));
     assert_eq!(agent_began([&agent].into_iter(), Engine::Oracle), Some("Claude Code".into()));
     assert_eq!(agent_began([&mine, &agent].into_iter(), pg), None, "your write makes it yours to end");
-    assert!(TerminalTab::input_begins_txn("begin; update t set a = 1 where id = 1; commit;", pg));
-    assert!(TerminalTab::input_begins_txn("START TRANSACTION;\nDELETE FROM t WHERE id = 1;\nCOMMIT;", Engine::MySql));
-    assert!(!TerminalTab::input_begins_txn("update t set a = 1 where id = 1; commit;", pg));
 }
 
 /// Live check: the waiting bar names the agent by its registered name,

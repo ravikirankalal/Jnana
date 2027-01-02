@@ -137,31 +137,33 @@ pub(in crate::agents) fn transaction_of(key: Option<jnana_connections::SessionKe
 /// the user's write, as if it were its own).
 pub(in crate::agents) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &App) -> Option<Value> {
     let txn = transaction_of(t.session_key(), t.connection(), cx)?;
-    let told = if t.agent_own_txn().is_some() {
+    Some(if t.agent_own_txn().is_some() {
         let limit = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).and_then(|p| p.auto_rollback);
         agents_own_transaction(txn, limit)
-    } else if t.took_agents_txn() {
-        taken_transaction(txn)
     } else {
-        users_transaction(txn)
-    };
-    // The user's own terminal (no agent opened it): wait_transaction takes
-    // only an agent's terminals, so it isn't named there.
-    Some(if t.agent_name().is_none() { in_users_terminal(told) } else { told })
+        shared_transaction(txn, t.took_agents_txn())
+    })
 }
 
-/// `open` without the advice to wait on it: wait_transaction answers "no
-/// terminal of yours" for a terminal that isn't the agent's (#230).
-fn in_users_terminal(mut open: Value) -> Value {
-    if open["next"] != json!("wait_transaction") {
+/// A terminal's transaction with the user in it (#282), as the agent hears
+/// it: the agent works in it; only plain reads run without permission.
+/// `taken`: it began as the agent's.
+fn shared_transaction(mut open: Value, taken: bool) -> Value {
+    if open["open"].as_bool() != Some(true) {
         return open;
     }
-    if let Some(o) = open.as_object_mut() {
-        o.remove("next");
-    }
-    if let Some(said) = open["message"].as_str() {
-        open["message"] = json!(said.replace("Call wait_transaction to learn how it ended.", "list_tabs shows whether it is still open."));
-    }
+    open["opened_by"] = json!("user");
+    open["waits_for_user"] = json!(false);
+    let whose = match taken {
+        true => "The user ran a statement in your transaction: it holds their changes now".to_string(),
+        false => format!("The user has a transaction of their own open in this terminal ({}, not committed yet)", held_words(&open)),
+    };
+    let works = if open["aborted"].as_bool() == Some(true) {
+        "It is aborted by an error: only ROLLBACK works, and it undoes the user's changes too."
+    } else {
+        "What you run here joins it; COMMIT and ROLLBACK end the user's changes too. BEGIN isn't sent: it is already open."
+    };
+    open["message"] = json!(format!("{whose}. {works} Only plain reads run without asking, unless the user always allows your writes."));
     open
 }
 

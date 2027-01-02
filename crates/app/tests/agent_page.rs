@@ -396,8 +396,11 @@ fn jnanas_automatic_commit_and_rollback_are_its_own_rows(cx: &mut TestAppContext
     };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.push(id, write(1), cx));
-        jnana::agents::note_commit_for_test(&terminal, Some(1), r#"{"commit":{"status":"committed"}}"#, cx);
         AgentSteps::global(cx).update(cx, |s, cx| {
+            // A kept row of a commit Jnana sent (it sends none any more).
+            let entry = Entry { by: RunBy::Jnana, title: "Committed “Mark paid”".into(), tab: Some(terminal.downgrade()), outcome: Some("committed automatically".into()), ..Entry::default() };
+            let told = Told { sub: "Committed at once.".into(), answer: r#"{"status":"committed"}"#.into(), at: chrono::Local::now(), failed: false };
+            s.push_told(id, entry, told, cx);
             s.push(id, write(2), cx);
             // As wait_tools records Jnana's rollback of a session that ended.
             let entry = Entry { by: RunBy::Jnana, title: "Rolled back the open transaction".into(), tab: Some(terminal.downgrade()), outcome: Some("rolled back automatically".into()), ..Entry::default() };
@@ -1267,11 +1270,10 @@ fn an_agents_open_transaction_on_a_real_session_runs_into_the_prompt(cx: &mut Te
     let facts = terminal.read_with(cx, |t, cx| {
         let lines = t.txn_lines(cx);
         format!(
-            "txn {:?} shown {:?} approval {} holds {} open {:?} next {} segs {:?} blocks {:?}",
+            "txn {:?} shown {:?} approval {} open {:?} next {} segs {:?} blocks {:?}",
             t.txn(cx).map(|x| (x.writes, x.rows)),
             t.txn_shown(cx),
             t.awaits_approval(),
-            t.holds_write(),
             lines.open,
             lines.next,
             lines.segs.iter().map(|s| s.as_ref().map(|s| (s.label.clone(), s.open, s.end))).collect::<Vec<_>>(),

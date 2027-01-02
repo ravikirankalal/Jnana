@@ -316,7 +316,7 @@ fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut Test
             assert_eq!(b.agent.as_ref().map(|a| a.name.as_str()), Some("Qa21Bot"));
             // The wait ends: "Not run · no answer".
             t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("a third card");
-            t.withdraw_approval("10 minutes", cx);
+            t.withdraw_approval(cx);
             assert_eq!(t.blocks.last().and_then(|b| b.decided.clone()).as_deref(), Some(super::super::approval::NO_ANSWER));
             assert!(t.collab.approval.is_none() && t.collab.answers.is_empty());
         });
@@ -503,74 +503,10 @@ fn the_card_says_the_write_waits_and_always_allow_has_no_key(cx: &mut TestAppCon
     });
 }
 
-/// A door card's facts: one change of the user's, through `door`.
-fn door_ask(door: jnana_db::Door, statement: &str) -> crate::DoorAsk {
-    let sql = "delete from refunds where id = 3".to_string();
-    crate::DoorAsk {
-        door,
-        parts: vec![jnana_db::Stake {
-            by: jnana_db::Party::You,
-            writes: vec![jnana_db::Counted { sql, by: Some(jnana_db::Party::You), released: false, rows: 1 }],
-            uncounted: false,
-            locked: false,
-            setting: false,
-        }],
-        seen: None,
-        statement: statement.into(),
-        others: Vec::new(),
-        widens: false,
-    }
-}
-
-/// Board `shared-transaction`, T31 and T33: a commit asks with the standing
-/// permission in its menu and ↵ allows on the card; a rollback offers none,
-/// ↵ on the card denies, and Allow takes a click.
-#[gpui_kit::test]
-fn t31_t33_a_door_card_asks_and_a_rollback_s_keys_deny(cx: &mut TestAppContext) {
-    use jnana_db::Door;
-
-    let (window, tab) = open_tab(cx);
-    for (door, statement, said, key_answers) in [
-        (Door::Saves, "commit", "wants to commit 1 change", ApprovalAnswer::Run),
-        (Door::Loses, "rollback", "wants to roll back 1 change", ApprovalAnswer::DontRun),
-    ] {
-        cx.update_window(window, |_, window, cx| {
-            tab.update(cx, |t, cx| {
-                window.focus(&t.focus, cx);
-                t.ask_door(statement, "r", None, Some("Qa21Bot"), None, door_ask(door, statement), window, cx).expect("the card waits");
-            });
-            window.render_frame(cx);
-            let title = window.find("door-card").label().map(str::to_string).unwrap_or_default();
-            assert!(title.contains(said) && title.contains("all yours"), "{title}");
-            assert_eq!(window.find("door-parts-yours").label(), Some(if door == Door::Loses { "Yours, would be lost" } else { "Yours" }));
-            assert_eq!(window.try_find("door-card-always").is_some(), door == Door::Saves, "no standing permission to lose");
-            tab.update(cx, |t, cx| window.focus(t.card_focus.handle(), cx));
-            window.render_frame(cx);
-            window.press("enter", cx);
-        })
-        .expect("the test window is open");
-        cx.run_until_parked();
-        assert_eq!(tab.read_with(cx, |t, _| t.approval_answer()), Some(key_answers), "{statement}");
-    }
-    // Allow on the rollback's card is a click.
-    cx.update_window(window, |_, window, cx| {
-        tab.update(cx, |t, cx| t.ask_door("rollback", "r", None, Some("Qa21Bot"), None, door_ask(Door::Loses, "rollback"), window, cx).expect("the card waits"));
-        window.render_frame(cx);
-        window.click("door-card-allow", cx);
-    })
-    .expect("the test window is open");
-    cx.run_until_parked();
-    assert_eq!(tab.read_with(cx, |t, _| t.approval_answer()), Some(ApprovalAnswer::Run));
-}
-
-/// What `by` holds of `n` counted changes.
-fn stake(by: jnana_db::Party, n: usize) -> jnana_db::Stake {
-    let write = jnana_db::Counted { sql: "update orders set status = 'x'".into(), by: Some(by.clone()), released: false, rows: 1 };
-    jnana_db::Stake { by, writes: vec![write; n], uncounted: false, locked: false, setting: false }
-}
-
-fn ravibot() -> jnana_db::Party {
-    jnana_db::Party::Agent(jnana_db::AgentParty { key: "k".into(), name: "RaviBot".into() })
+/// `yours` changes of the user's and `ravibot`'s of an agent's.
+fn shared(yours: usize, ravibot: usize) -> super::super::shared_txn::SharedParts {
+    let agents = if ravibot > 0 { vec![("RaviBot".to_string(), ravibot)] } else { Vec::new() };
+    super::super::shared_txn::SharedParts { yours, agents, uncounted: false, agent_ran: true, persons: true }
 }
 
 /// T96: the bar stands while the user and an agent are both in the
@@ -578,11 +514,11 @@ fn ravibot() -> jnana_db::Party {
 #[gpui_kit::test]
 fn t96_the_bar_counts_each_s_changes_apart(cx: &mut TestAppContext) {
     let (window, tab) = open_tab(cx);
-    let mut unsure = vec![stake(jnana_db::Party::You, 2), stake(ravibot(), 1)];
-    unsure[0].uncounted = true;
+    let mut unsure = shared(2, 1);
+    unsure.uncounted = true;
     for (parts, said) in [
-        (vec![stake(jnana_db::Party::You, 2), stake(ravibot(), 1)], vec!["3 changes not committed on", "2 yours, 1 RaviBot’s", "Commit saves them all, Roll back undoes them all."]),
-        (vec![stake(jnana_db::Party::You, 2)], vec!["2 changes not committed on", "both yours", "Commit saves them, Roll back undoes them."]),
+        (shared(2, 1), vec!["3 changes not committed on", "2 yours, 1 RaviBot’s", "Commit saves them all, Roll back undoes them all."]),
+        (shared(2, 0), vec!["2 changes not committed on", "both yours", "Commit saves them, Roll back undoes them."]),
         (unsure, vec!["Not committed on", "2 changes of yours, 1 of RaviBot’s", "Whether it holds more isn’t known."]),
     ] {
         cx.update(|cx| tab.update(cx, |t, cx| {
@@ -607,6 +543,8 @@ fn t70_t72_an_end_unasked_is_said_with_what_to_run_again(cx: &mut TestAppContext
     for (how, said) in [
         (jnana_db::EndedHow::RolledBack, "rolled back the whole transaction in RaviBot’s UPDATE: your 2 changes are lost."),
         (jnana_db::EndedHow::Program, "Jnana can’t tell whether they were saved or lost."),
+        // Its own ROLLBACK: only what to run again.
+        (jnana_db::EndedHow::ByAgent, "To run again:"),
     ] {
         let ended = jnana_db::AgentEnded {
             agent: "RaviBot".into(),
@@ -2158,11 +2096,11 @@ fn a_guest_is_named_by_its_registered_name_everywhere(cx: &mut TestAppContext) {
     let sql = "update orders set status = 'shipped' where id = 1042;";
     cx.update_window(window, |_, window, cx| {
         tab.update(cx, |t, cx| {
-            assert_eq!(t.held_write_agent(), "Agent", "no agent known yet: never \"The agent\"");
+            assert_eq!(t.agent_here(), "Agent", "no agent known yet: never \"The agent\"");
             t.set_guest_name("Claude Code", Some("Qa23Bot".into()), cx);
             t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Claude Code"), window, cx).expect("the card waits");
             assert_eq!(t.card_agent_shown().as_deref(), Some("Qa23Bot"), "the card's title");
-            assert_eq!(t.held_write_agent(), "Qa23Bot");
+            assert_eq!(t.agent_here(), "Qa23Bot");
             t.answer_approval(false, cx);
             let b = t.blocks.last().expect("the denied statement's block");
             let a = b.agent.as_ref().expect("the guest's block");
@@ -2569,30 +2507,6 @@ fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: g
             assert_eq!(t.code_run_step(), None, "the run's tag goes with it");
             let line = t.collab.answers.last().map(|(_, l)| l.text.clone()).unwrap_or_default();
             assert!(line.starts_with(&format!("Not run. {CODE_RUN_ENDED} · ")), "{line}");
-        });
-    })
-    .expect("the test window is open");
-
-    // Live QA D7: a write of the run held by the user's transaction (no
-    // card) is withdrawn by the run's end: the Commit bar's line goes
-    // and nothing of it is left to evaluate once the user commits.
-    cx.update_window(window, |_, window, cx| {
-        tab.update(cx, |t, cx| {
-            t.set_code_run_step(Some(CodeRunStep::new("c83", 1)));
-            t.hold_write("delete from jnana_tt where id = 99;", Some("Delete nothing".into()), cx);
-            assert!(t.holds_write() && t.awaits_approval());
-            // Another run's end leaves it.
-            assert!(t.end_code_run("c84", window, cx).is_empty());
-            assert!(t.holds_write());
-            let ended = t.end_code_run("c83", window, cx);
-            assert_eq!(ended.card.as_deref(), Some("delete from jnana_tt where id = 99;"));
-            assert!(!t.holds_write() && !t.awaits_approval(), "withdrawn: no Commit bar line, nothing waits");
-            assert!(t.held_write_title(cx).is_none());
-            let line = t.collab.answers.last().map(|(_, l)| l.text.clone()).unwrap_or_default();
-            // QA Run 3, D7: it sits under the user's block, so it names
-            // whose write didn't run, never reading as the user's.
-            assert!(line.contains("’s “Delete nothing” not run: its code run ended · ") || line.contains("'s “Delete nothing” not run: its code run ended · "), "{line}");
-            assert!(!line.starts_with("Not run"), "{line}");
         });
     })
     .expect("the test window is open");

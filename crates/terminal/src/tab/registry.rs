@@ -53,10 +53,10 @@ impl TerminalTab {
         {
             self.txn_block = self.blocks.last().map(|b| b.id);
         }
-        // While the user and an agent are both in it: who ended what of whom
-        // is said from this once it is gone.
+        // While the user or an agent has something in it: who ended what of
+        // whom is said from this once it is gone.
         if self.txn(cx).is_some() {
-            self.shared_seen = self.shared_parts(cx);
+            self.shared_seen = self.txn_parts(cx);
         }
         self.after_registry(cx);
     }
@@ -84,7 +84,7 @@ impl TerminalTab {
                 // is named as the margin names it (Qa19Bot, not its client).
                 let added_commit = |b: &Block| b.agent.as_ref().is_some_and(|a| a.added.iter().any(|s| collab::sql_key(s) == collab::sql_key("COMMIT;")));
                 // Run 7 (B2): its registered name, never "the agent".
-                let some_agent = self.held_write_agent();
+                let some_agent = self.agent_here();
                 let agent_of = |b: &Block| b.agent.as_ref().map(|a| self.shown_agent_name(&a.name)).unwrap_or_else(|| some_agent.clone());
                 self.blocks.last().map(|b| match b.run_by {
                     _ if b.sent_by().is_some() => b.sent_by().map(str::to_string).unwrap_or_default(),
@@ -130,7 +130,7 @@ impl TerminalTab {
                 // server's own rollback send nothing, so only the note says
                 // what became of the transaction.
                 let sent = matches!(cause, jnana_db::RollbackCause::Timeout | jnana_db::RollbackCause::Failed);
-                if sent && self.collab.held_write.is_none() && self.commit_waiter.is_none() {
+                if sent && self.commit_waiter.is_none() {
                     let mut note = format!("rolled back by Jnana · {} · {}", last_agent::auto_rollback_why(*cause, limit), chrono::Local::now().format("%H:%M:%S"));
                     if unknown {
                         note.push_str(" · whether it held changes isn’t known");

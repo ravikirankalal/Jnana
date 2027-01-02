@@ -377,7 +377,7 @@ impl Workspace {
                     user_txn_shows(
                         txn.is_some_and(|x| !x.writes.is_empty() || x.uncounted()),
                         t.agent_own_txn().is_some() && (agent_holds || t.agent().is_some()),
-                        t.commit_waiter().is_some() || t.holds_write(),
+                        t.commit_waiter().is_some(),
                     )
                 };
                 let front_terminal = self.front_terminal().filter(|t| yours(t)).and_then(|t| t.read(cx).session_key());

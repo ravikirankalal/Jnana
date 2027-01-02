@@ -15,7 +15,6 @@ use super::code_run::of_run;
 /// A kept-back statement's margin.
 const HALTED_WORD: &str = "Not run · stopped";
 const LOST_WORD: &str = "Not run · earlier changes were rolled back";
-const USERS_WORD: &str = "Not run · the open transaction is yours";
 
 impl TerminalTab {
     /// How many stops of an agent's sending there have been.
@@ -72,17 +71,6 @@ impl TerminalTab {
         let code_run = self.collab.code_run.clone();
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         self.push_unrun_block(guest, sql, None, reason.to_string(), step, code_run, decided(LOST_WORD), cx);
-        self.drop_kept_line();
-        cx.notify();
-    }
-
-    /// The agent's input not sent because it would end, or take back part
-    /// of, the user's own open transaction, on its own block (`guest` as
-    /// above).
-    pub fn record_users_txn(&mut self, guest: Option<&str>, sql: &str, reason: &str, step: Option<u32>, cx: &mut Context<Self>) {
-        let code_run = self.collab.code_run.clone();
-        let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
-        self.push_unrun_block(guest, sql, None, reason.to_string(), step, code_run, decided(USERS_WORD), cx);
         self.drop_kept_line();
         cx.notify();
     }
