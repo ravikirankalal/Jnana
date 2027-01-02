@@ -275,30 +275,18 @@ impl TerminalTab {
         bar.into_any_element()
     }
 
-    /// "Show less" on the head of a block with something opened, whose foot
-    /// may be far down: it folds the result, the query, or both.
+    /// "Show less" on an opened result's head, whose foot may be far down.
     pub(super) fn head_fold(&self, block: &Block, cx: &Context<Self>) -> Option<Button> {
         let id = block.id;
-        let rows = self.rows_opened(block) && self.result_bar_shown(block, cx);
-        let query = self.statement_offer(block) == Some(true);
-        (rows || query).then(|| {
+        (self.rows_opened(block) && self.result_bar_shown(block, cx)).then(|| {
             Button::new(SharedString::from(format!("terminal-block-result-view-{id}-less")))
                 .ghost()
                 .xsmall()
                 .label("Show less")
-                .tooltip(match (rows, query) {
-                    (true, true) => "Show less: the first rows and the query's first lines".to_string(),
-                    (true, false) => REVEAL.show_less_words().1,
-                    _ => "Show less: the query's first lines".to_string(),
-                })
+                .tooltip(REVEAL.show_less_words().1)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    if rows {
-                        this.fold_result(id, false, window, cx);
-                    }
-                    if query {
-                        this.fold_statement(id, false, window, cx);
-                    }
+                    this.fold_result(id, false, window, cx);
                 }))
         })
     }

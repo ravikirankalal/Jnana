@@ -525,9 +525,7 @@ impl ResultsControls {
 
     /// Whether the check that the table can be edited is still running.
     pub fn agent_edit_check_pending(&self) -> bool {
-        // Only a check under way has an answer to come: asked for and still
-        // not started, there is no live connection to read the columns on.
-        matches!(self.meta, super::TableMeta::Loading)
+        matches!(self.meta, super::TableMeta::Unknown | super::TableMeta::Loading)
     }
 
     /// The rows on show, at most `max`.

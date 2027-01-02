@@ -160,8 +160,7 @@ pub(in crate::agents) fn users_txn_refusal(tab: &Entity<TerminalTab>, cx: &App) 
             format!("Run it in a terminal of your own (run with connection \"{connection}\", without terminal)")
         }
     };
-    let why = if t.took_agents_txn() { super::TAKEN } else { "The user has a transaction open in this terminal" };
-    Some(err(Code::NeedsUser, format!("{why}: nothing was run here. {elsewhere}, or call wait_transaction.")))
+    Some(err(Code::NeedsUser, format!("The user has a transaction open in this terminal: nothing was run here. {elsewhere}, or call wait_transaction.")))
 }
 
 /// A run whose whole input was the agent's COMMIT, held by Confirm commits
@@ -364,7 +363,7 @@ pub(in crate::agents) fn agents_own_commit(own_open: bool, open: bool, sql: &str
 pub(in crate::agents) fn commit_in_middle(commit: &str, agent: &str) -> AgentError {
     err(
         Code::NeedsUser,
-        format!("The open transaction is the user's to end, so your {commit} isn't run: the user commits with the Commit bar. Nothing ran."),
+        format!("The open transaction holds the user's writes, so your {commit} isn't run: the user commits with the Commit bar. Nothing ran."),
     )
     .hint(format!("The open transaction is the user's, so {agent} can't commit it: send the statements before the COMMIT on their own, then call wait_transaction for the user's Commit."))
 }
@@ -379,7 +378,7 @@ pub(in crate::agents) fn held_commit_answer(commit: &str, transaction: Option<Va
     let mut v = json!({
         "commit": {
             "status": "waits_for_user",
-            "message": format!("The transaction is the user's to commit or roll back, so your {commit} wasn't run: it waits for them. Call wait_transaction to hear how it ends."),
+            "message": format!("The transaction holds the user's writes, so your {commit} wasn't run: it waits for the user's Commit or Roll back. Call wait_transaction to hear how it ends."),
             "next": "wait_transaction",
         },
         "not_run": [commit],

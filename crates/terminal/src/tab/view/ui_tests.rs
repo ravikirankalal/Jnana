@@ -962,44 +962,7 @@ fn a_huge_value_is_drawn_short_and_copied_whole(cx: &mut TestAppContext) {
     assert!(copied.contains(&value), "every character, the tab too: {} bytes copied", copied.len());
 }
 
-/// Board `terminal-long-query`: a long query folds, the line that failed
-/// stays in sight with its number, and it opens and folds again with its
-/// scroll place kept.
-#[gpui_kit::test]
-fn a_long_query_folds_and_opens(cx: &mut TestAppContext) {
-    let (window, tab) = open_tab(cx);
-    // 24 lines: opened, its last line is still in the window.
-    let lines: Vec<String> = (1..=23).map(|n| format!("  {n} AS c{n},")).collect();
-    let sql = format!("SELECT\n{}", lines.join("\n"));
-    let id = tab.update(cx, |t, cx| {
-        t.blocks.clear();
-        let mut failed = cart_lines(1);
-        failed.sql = sql.clone();
-        let position = sql.find("c20").expect("line 21") + 1;
-        failed.outcome = jnana_db::Outcome::Error(format!("ERROR 42703: column \"c20\" does not exist\nPOSITION: {position}"));
-        push_answer(t, &failed, cx)
-    });
-    cx.run_until_parked();
-    let named = |name: &str| ElementId::from(gpui_kit::SharedString::from(format!("{name}-{id}")));
-    let (all, less) = (named("terminal-block-statement-all"), named("terminal-block-statement-less"));
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        assert_eq!(window.find(all.clone()).label(), Some("Show all 24 lines of the query (16 more)"));
-        assert_eq!(window.find("failed-line").label(), Some("line 21"));
-        let top = tab.read(cx).scroll.offset().y;
-        window.click(all.clone(), cx);
-        window.render_frame(cx);
-        assert!(window.try_find(all.clone()).is_none(), "open");
-        assert_eq!(window.find(less.clone()).label(), Some("Show fewer lines: the query's first lines"));
-        assert_eq!(tab.read(cx).scroll.offset().y, top, "what stood at the top stays");
-        window.click(less.clone(), cx);
-        window.render_frame(cx);
-        assert!(window.try_find(all.clone()).is_some(), "folded again");
-    })
-    .expect("the test window is open");
-}
-
+/// The block of `rows` (two columns) as `engine`'s client prints it.
 fn push_table(cx: &mut TestAppContext, tab: &gpui_kit::Entity<TerminalTab>, engine: jnana_db::Engine, columns: [&str; 2], rows: &[[String; 2]]) -> u64 {
     let mut result = cart_lines(0);
     result.sql = "select * from notes;".into();

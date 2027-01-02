@@ -10,8 +10,7 @@
 //!   code it belongs to. The result's stands at the block's left edge beside
 //!   its count, with the result between the two.
 //! - One idea: one pattern for both. "Show all 214 lines" is the statement,
-//!   "Show all 128 rows" the result; they fold back with "Show fewer lines"
-//!   and "Show less".
+//!   "Show all 128 rows" the result, and each folds back with "Show less".
 //!
 //! Reviewed against the defaults it could fall into: a fade over the last line
 //! says "more" but not how much; a small scrolling box inside the block is a
@@ -43,7 +42,7 @@ pub const LONG_QUERY: Board = Board {
     note: "From 16 rows as drawn a statement shows its first 8 and \"Show all 214 lines\". The line that failed stays in sight with its number. It folds as soon as it is sent, so nothing moves when the result comes. Shown whole: a shorter one, one still typed, one waiting for your OK.",
     entry_points: &[
         EntryPoint { place: "\"Show all 214 lines\" under a folded query; a click, or ↵ or Space while it has the keyboard", opens: "the whole query, in place", new: true },
-        EntryPoint { place: "\"Show fewer lines\" under an opened one", opens: "its first lines; the block's head comes into view, the keyboard goes to \"Show all\"", new: true },
+        EntryPoint { place: "\"Show less\" under an opened one", opens: "its first lines; the block's head comes into view, the keyboard goes to \"Show all\"", new: true },
         EntryPoint { place: "\"Show less\" on the block's head", opens: "folds what is open there: the result as today, the query too", new: false },
         EntryPoint { place: "the chosen block's menu (right click, ↵ or ⇧F10): \"Show all lines\" or \"Show fewer lines\", over the result's own", opens: "the same two, by keyboard", new: true },
         EntryPoint { place: "Copy statement, Copy both and Rename query… in that menu", opens: "unchanged: always the whole query", new: false },

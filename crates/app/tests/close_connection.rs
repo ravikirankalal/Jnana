@@ -750,10 +750,10 @@ fn a_statement_started_during_the_question_is_asked_about_too(cx: &mut TestAppCo
     assert_eq!(ui.tabs(cx).len(), 1);
 }
 
-/// Save all leaves a file changed on disk alone and says which; ⌘S asks
-/// before the tab's text takes its place, and the bar's Keep mine does not.
+/// Save all leaves a file changed on disk alone and says which; ⌘S keeps
+/// the tab's text only with that question on screen.
 #[gpui_kit::test]
-fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
+fn saving_writes_over_a_changed_file_only_in_sight_of_the_question(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
     let (tab, path, _) = a_script_changed_on_disk(&ui, cx, "orders.sql");
@@ -764,38 +764,15 @@ fn saving_over_a_changed_file_asks_first(cx: &mut TestAppContext) {
     assert_eq!(said(&ui, cx), "orders.sql changed on disk: not saved");
     assert_eq!(disk(&path), "SELECT 2;");
 
-    // The output maximized: the bar is out of sight, and comes back with
-    // the question. Cancel writes nothing and gives the editor the keys.
+    // The output maximized: the question is out of sight.
     command(&ui, cx, ShellCommand::MaximizeOutput);
     assert!(!there(&ui, cx, "disk-keep"));
     command(&ui, cx, ShellCommand::SaveScript);
-    assert!(there(&ui, cx, "replace-title"));
-    assert!(there(&ui, cx, "disk-keep"), "the editor came back with it");
-    ui.click(cx, "cancel");
     assert_eq!(disk(&path), "SELECT 2;", "not written");
-    assert!(there(&ui, cx, "disk-keep"));
-    ui.type_text(cx, " kept");
-    assert!(tab.read_with(cx, |t, cx| t.sql(cx)).contains("kept"), "the keys are the editor's");
+    assert_eq!(ui.front(cx), tab);
+    assert!(there(&ui, cx, "disk-keep"), "the editor came back with it");
 
-    // The file changes while the question stands, and no watcher says so:
-    // it is read before writing, and asked about.
     command(&ui, cx, ShellCommand::SaveScript);
-    std::fs::write(&path, "SELECT 3;").unwrap();
-    ui.click(cx, "ok");
-    assert_eq!(disk(&path), "SELECT 3;", "the answer was about another version");
-    ui.click(cx, "ok");
-    assert!(disk(&path).contains("mine"), "Replace");
-    assert!(!there(&ui, cx, "disk-keep"));
-
-    // The bar's own button is the answer.
-    cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("SELECT 4;", cx)));
-    cx.run_until_parked();
-    std::fs::write(&path, "SELECT 5;").unwrap();
-    ui.click(cx, "disk-keep");
-    assert_eq!(disk(&path), "SELECT 5;", "a version the bar wasn't about is left");
-    assert!(there(&ui, cx, "disk-keep"));
-    ui.click(cx, "disk-keep");
-    assert!(!there(&ui, cx, "replace-title"));
     assert!(disk(&path).contains("mine"), "Keep mine");
 }
 

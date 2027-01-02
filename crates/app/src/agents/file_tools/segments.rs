@@ -63,7 +63,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
                 Which::Range(a, b) => (*a, *b),
             };
             if file.read(cx).agent_kept_out(first, last, cx) {
-                return Some(if file.read(cx).users_ran_in_agents_txn() { crate::agents::tools::TAKEN } else { KEPT_OUT });
+                return Some(KEPT_OUT);
             }
             file.update(cx, |f, cx| {
                 // History keeps the agent's reason with the run's name ("Why").

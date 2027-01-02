@@ -86,8 +86,7 @@ pub(super) struct Driver {
     /// The sessions of the agents' changes the user's Undo took out of this
     /// transaction, one for each change.
     taken: Vec<String>,
-    /// The transaction an Undo emptied after the user's had taken agents'
-    /// changes from it, and its [`Self::taken`].
+    /// The transaction the user's Undo emptied, and the [`Self::taken`] of it.
     pub(super) emptied: Option<(TxnId, Vec<String>)>,
     /// The table query is on its way: nothing is sent meanwhile.
     pub(super) reading: bool,
@@ -448,11 +447,11 @@ impl ResultsControls {
         self.gone(cx);
         self.note_end("rolled_back", super::agent::EndedBy::Jnana, Some("undone"), 0);
         // Whose undo emptied it says whose the end is: an agent's own undo
-        // is never its loss. A change the user's Undo took before is, also
-        // where an agent's undo then emptied it.
+        // is never its loss; the user's is one where it took an agent's
+        // change.
         let agent = self.edits.undone_by.take();
         let taken = std::mem::take(&mut self.edits.taken);
-        if !taken.is_empty() {
+        if agent.is_none() && !taken.is_empty() {
             self.edits.emptied = Some((open.id, taken));
         }
         let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent, ..Default::default() };

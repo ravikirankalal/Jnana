@@ -13,7 +13,7 @@ use gpui_kit::{Context, Window};
 use jnana_db::CancelledBy;
 
 use super::approval::{AnswerLine, now};
-use super::{AskOutcome, ConfirmAnswer, ConfirmBy, TerminalTab};
+use super::{ConfirmAnswer, ConfirmBy, TerminalTab};
 use crate::block::{CodeRunStep, Line, LineKind, Mark};
 
 /// The last line of a statement a run's end cancelled (decision 19).
@@ -157,9 +157,7 @@ impl TerminalTab {
         {
             ended.card = ended.card.or(Some(sql));
         }
-        if ask && let Some(a) = self.collab.ask.clone() {
-            // Ended with no answer, so whoever waits on it counts it not run.
-            self.collab.end_ask(AskOutcome::NoAnswer);
+        if ask && let Some(a) = self.collab.ask.take() {
             // Withdrawn, not declined: the user never answered it. The
             // prompt is cleared only if it still holds what was handed over.
             if super::collab::one_line(&self.input(cx)) == super::collab::one_line(&a.sql) {

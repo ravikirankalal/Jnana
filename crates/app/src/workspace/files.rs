@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::{NotWritten, QueryTab};
-use jnana_ui::system::{ActionCard, Answers, DialogWords, Question as _, YesOrNo};
+use jnana_ui::system::{ActionCard, Answers, DialogWords, Question as _};
 use uuid::Uuid;
 
 use super::{SaveStatus, SidebarView, Workspace};
@@ -230,21 +230,17 @@ impl Workspace {
     /// where. ⌘⇧S (`as_new`) always asks where.
     pub(super) fn save_front(&mut self, as_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab().cloned() else { return };
-        // A file changed on disk is never written over unasked: the tab comes
-        // forward with its bar, and ⌘S asks. While the change is still being
-        // checked there is no version to ask about yet.
+        // A file changed on disk: ⌘S is Keep mine only with that question on
+        // screen. Out of sight, the tab comes forward with it instead.
         if !as_new && tab.read(cx).changed_on_disk() {
-            self.conns.show_query(&tab);
-            tab.update(cx, |t, cx| t.bring_file_bar_into_sight(cx));
-            self.focus_front(window, cx);
-            match tab.read(cx).disk_version().map(str::to_string) {
-                Some(version) => self.ask_replace(tab, version, window, cx),
-                None => {
-                    let name = tab.read(cx).file_path().map(file_name).unwrap_or_default();
-                    self.show_note(&super::changed_not_saved(&[name]), window, cx);
-                }
+            if !tab.read(cx).file_bar_in_sight() {
+                self.conns.show_query(&tab);
+                tab.update(cx, |t, cx| t.bring_file_bar_into_sight(cx));
+                self.focus_front(window, cx);
+                let name = tab.read(cx).file_path().map(file_name).unwrap_or_default();
+                self.show_note(&super::changed_not_saved(&[name]), window, cx);
+                return;
             }
-            return;
         }
         if !as_new && !scripts::needs_close_prompt(&tab, cx) {
             if let Err(e) = scripts::save_now(&tab, cx) {
@@ -257,33 +253,6 @@ impl Workspace {
             return;
         }
         self.save_as_dialog(tab, window, cx, Box::new(|_, _, _, _| {}));
-    }
-
-    /// ⌘S on a file changed on disk: one question before the tab's text takes
-    /// the place of `version`. Replace is the bar's Keep mine; where the file
-    /// has changed again meanwhile, it asks about the new version.
-    fn ask_replace(&mut self, tab: Entity<QueryTab>, version: String, window: &mut Window, cx: &mut Context<Self>) {
-        let name = tab.read(cx).file_path().map(file_name).unwrap_or_default();
-        let title: SharedString = "Replace the version on disk?".into();
-        let text: SharedString = format!("{name} was changed by another program. Saving puts your text in its place.").into();
-        let this = cx.entity().downgrade();
-        let asked = jnana_ui::ask_question(title.clone(), cx);
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let _asked = asked.clone();
-            let (this, tab, version) = (this.clone(), tab.clone(), version.clone());
-            dialog
-                .title(DialogWords::new("replace-title", title.clone()))
-                .description(DialogWords::new("replace-text", text.clone()))
-                .question(YesOrNo::new("Replace").dangerous().on_yes(move |_, window, cx| {
-                    _ = this.update(cx, |this, cx| {
-                        if !tab.update(cx, |t, cx| t.replace_version(&version, cx))
-                            && let Some(now) = tab.read(cx).disk_version().map(str::to_string)
-                        {
-                            this.ask_replace(tab.clone(), now, window, cx);
-                        }
-                    });
-                }))
-        });
     }
 
     /// Asks for the name of the tab's script file and renames the file to

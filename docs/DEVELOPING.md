@@ -80,6 +80,7 @@ crates/
 docs/
   DESIGN.md     design plan: task, transparency principles, tokens, layout
   OWNERSHIP.md  crate ownership and the contracts between crates
+  prototype/    source of the approved UI prototype
   reference/    offline GPUI and GPUI Kit documentation for the pinned versions
 ```
 
@@ -166,9 +167,6 @@ says updating is off and asks GitHub nothing.
 - [HLD.html](HLD.html): the high-level design, with architecture diagrams.
 - [OWNERSHIP.md](OWNERSHIP.md): crate ownership and the contracts between crates.
 - [testing/](testing/): the test layers (unit, headless UI, live databases).
-
-The `PHASE*.md` documents are history: each says what was planned or built at
-the time and is not rewritten.
 
 ## License
 

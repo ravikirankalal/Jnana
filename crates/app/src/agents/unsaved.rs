@@ -155,7 +155,7 @@ pub(super) fn ran(client: ClientId, tab: EntityId, key: Option<SessionKey>, stil
 }
 
 /// How many of the noted agent's changes the user's Undo took out of table
-/// transaction `txn` on `key`, which has been emptied and closed since.
+/// transaction `txn` on `key` as it emptied it.
 pub(super) fn undone_by_user(key: SessionKey, txn: TxnId, t: &Target, cx: &App) -> usize {
     let Some(wrote) = cx.try_global::<Unsaved>().and_then(|u| u.wrote.get(&key)) else { return 0 };
     let Some(ws) = t.startup.read(cx).workspace() else { return 0 };

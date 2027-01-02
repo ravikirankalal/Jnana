@@ -261,12 +261,9 @@ impl TerminalTab {
     /// What a stop does to the run here, before the server is asked: a
     /// Reset's remaining commands and a split input's remaining statements
     /// are dropped (kept to say so), and the run is stopping. Whether it
-    /// already was. `agents`: an agent's stop, which leaves the commands of
-    /// the user's settings sheet waiting to run.
-    fn mark_stopping(&mut self, agents: bool) -> bool {
-        if !agents {
-            self.settings_queue.clear();
-        }
+    /// already was.
+    fn mark_stopping(&mut self) -> bool {
+        self.settings_queue.clear();
         let dropped = self.drop_rest();
         let Some(running) = self.running.as_mut() else { return false };
         running.left.extend(dropped);
@@ -310,7 +307,7 @@ impl TerminalTab {
         if matches!(by, Some(CancelledBy::Agent(_))) || self.collab.send_pending {
             self.halt_agent_send();
         }
-        let again = self.mark_stopping(matches!(by, Some(CancelledBy::Agent(_))));
+        let again = self.mark_stopping();
         let Some(running) = self.running.as_mut() else { return };
         if !again {
             running.by_user = by == Some(CancelledBy::User);

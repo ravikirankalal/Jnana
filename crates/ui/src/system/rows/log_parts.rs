@@ -723,7 +723,6 @@ impl RenderOnce for ShowAllLine {
             .test_support()
             .role(Role::Button)
             .aria_label(self.said)
-            .aria_expanded(self.folds)
             .flex_none()
             .h(rems(UNIT_ROW))
             .items_center()

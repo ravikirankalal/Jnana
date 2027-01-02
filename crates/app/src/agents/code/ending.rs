@@ -250,9 +250,7 @@ fn unsent(r: &Request, cx: &App) -> (&'static str, &'static str) {
     {
         let tab = tab.read(cx);
         let waits = tab.ask().is_some_and(|a| a.asked.trim() == sql.trim());
-        // Only a Run may have sent it: one taken out otherwise (no answer,
-        // its connection closing, Don't run) did not.
-        if !waits && matches!(tab.ask_outcome(), Some(AskOutcome::Ran { .. })) {
+        if !waits && !matches!(tab.ask_outcome(), Some(AskOutcome::NoAnswer)) {
             return ("answered", "It was answered as the script ended; wait { request } has the answer.");
         }
     }

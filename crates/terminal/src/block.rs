@@ -274,10 +274,6 @@ pub struct Block {
     /// psql-style lines leave out. Not saved (`DbError` has no Deserialize).
     #[serde(skip)]
     pub db_error: Option<jnana_db::DbError>,
-    /// The line of `input` (from 0) the server's error names: it stays in
-    /// sight while the query is folded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_line: Option<usize>,
     /// The statements db rewrote before sending, with what it sent
     /// (`statements` keeps them as typed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -909,7 +905,6 @@ impl Block {
             affected: Vec::new(),
             name: None,
             db_error: None,
-            error_line: None,
             ran_as: Vec::new(),
             txn_end: None,
             agent_note: false,
@@ -1034,8 +1029,6 @@ impl Block {
     pub fn record_error(&mut self, r: &jnana_db::StatementResult, engine: jnana_db::Engine) {
         if self.db_error.is_none() {
             self.db_error = r.db_error(engine);
-            let earlier = &self.statements[..self.statements.len().saturating_sub(1)];
-            self.error_line = self.db_error.as_ref().and_then(|e| crate::messages::failed_line(&self.input, earlier, &r.sql, e, engine));
         }
     }
 

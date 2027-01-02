@@ -199,14 +199,12 @@ fn check_pending(tab: &Entity<QueryTab>, retry: bool, cx: &mut App) -> bool {
 pub(super) async fn edit_checked(client: ClientId, args: &Value, tab: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
     let ticket = cx.update(|cx| super::super::halt::ticket(client, args, &[], Some(tab), cx));
     let begun = clock_now(cx);
-    // As long as the call gives its other waits.
-    let wait = args.get("wait_ms").and_then(Value::as_u64).map_or(QUERY_WAIT, Duration::from_millis);
     let mut retry = true;
     while cx.update(|cx| check_pending(tab, std::mem::take(&mut retry), cx)) {
         if let Some(why) = cx.update(|cx| ticket.stopped(t, cx)) {
             return Err(busy(format!("{why}, so nothing was run")));
         }
-        if waited_since(begun, cx) >= wait {
+        if waited_since(begun, cx) >= QUERY_WAIT {
             return Err(err(Code::Timeout, "nothing was run: the check whether this table's rows can be edited (a read of its columns) hasn't answered yet; call again"));
         }
         sleep(cx, POLL).await;

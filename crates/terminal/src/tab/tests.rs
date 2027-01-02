@@ -57,14 +57,13 @@ fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
     // with its own BEGIN is the agent's to end, unless you wrote in it.
     let begin = block(5, "begin", block::RunBy::Agent);
     let your_begin = block(6, "BEGIN", block::RunBy::You);
-    assert_eq!(agent_began([&begin, &agent].into_iter(), pg), Some("Claude Code".into()));
-    assert_eq!(agent_began([&begin, &agent, &read].into_iter(), pg), None, "anything you run makes it yours to end");
-    assert_eq!(agent_began([&begin, &agent, &mine].into_iter(), pg), None, "your write too");
+    assert_eq!(agent_began([&begin, &agent, &read].into_iter(), pg), Some("Claude Code".into()));
+    assert_eq!(agent_began([&begin, &agent, &mine].into_iter(), pg), None, "your write makes it shared: yours to end");
     assert_eq!(agent_began([&your_begin, &agent].into_iter(), pg), None, "you began it");
     assert_eq!(agent_began([&read].into_iter(), pg), None, "a read opens nothing of its own");
     // Every write waits for COMMIT: the agent's opens its own transaction
     // (no Commit bar, its COMMIT ends it), on Oracle too.
-    assert_eq!(agent_began([&agent].into_iter(), pg), Some("Claude Code".into()));
+    assert_eq!(agent_began([&agent, &read].into_iter(), pg), Some("Claude Code".into()));
     assert_eq!(agent_began([&agent].into_iter(), Engine::Oracle), Some("Claude Code".into()));
     assert_eq!(agent_began([&mine, &agent].into_iter(), pg), None, "your write makes it yours to end");
     assert!(TerminalTab::input_begins_txn("begin; update t set a = 1 where id = 1; commit;", pg));

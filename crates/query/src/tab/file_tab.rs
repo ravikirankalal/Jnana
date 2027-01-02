@@ -130,7 +130,6 @@ impl QueryTab {
             header,
             _watch: watch,
             disk_change: None,
-            changed_again: false,
             auto_named: false,
             _subscriptions: subscriptions,
             sent: Default::default(),
@@ -350,8 +349,13 @@ impl QueryTab {
         self.file.as_ref().is_some_and(|f| f.disk_change.is_some())
     }
 
-    /// Restores a maximized output panel, which hides the editor and its
-    /// bars.
+    /// Whether that question is drawn: a maximized output panel hides the
+    /// editor and its bars.
+    pub fn file_bar_in_sight(&self) -> bool {
+        self.asks_about_disk() && self.panel != PanelSize::Maximized
+    }
+
+    /// Restores a maximized output panel, so the editor's bars show.
     pub fn bring_file_bar_into_sight(&mut self, cx: &mut Context<Self>) {
         if self.panel == PanelSize::Maximized {
             self.panel = PanelSize::Normal;
@@ -478,7 +482,6 @@ impl QueryTab {
         let Some(file) = self.file.as_mut() else { return SaveOutcome::NothingToSave };
         let text = file_text(file.header.as_ref(), body);
         file.disk_change = None;
-        file.changed_again = false;
         file.checking = false;
         file.note_sent(&text);
         let outcome = match jnana_scripts::write_script(&file.path, &text) {
@@ -631,7 +634,6 @@ impl QueryTab {
                     });
                     if let Some(file) = this.file.as_mut() {
                         file.disk_change = None;
-                        file.changed_again = false;
                         file.checking = false;
                         let text = file_text(file.header.as_ref(), &body_text);
                         file.note_sent(&text);
@@ -655,41 +657,9 @@ impl QueryTab {
         }
     }
 
-    /// What the file held when the tab last asked about it: the version an
-    /// answer is about. `None`: it asks nothing.
-    pub fn disk_version(&self) -> Option<&str> {
-        self.file.as_ref()?.disk_change.as_deref()
-    }
-
-    /// Keep mine: the tab's text goes to the file now, over the version the
-    /// bar asks about.
-    pub fn keep_mine(&mut self, cx: &mut Context<Self>) {
-        if let Some(about) = self.disk_version().map(str::to_string) {
-            self.replace_version(&about, cx);
-        }
-    }
-
-    /// Writes the tab's text over `about`. The file is read first: where it
-    /// holds something else that Jnana didn't write (the watcher hasn't said
-    /// so yet, or never will), nothing is written, the tab asks about that
-    /// version instead and this is `false`. A file gone is written again.
-    pub fn replace_version(&mut self, about: &str, cx: &mut Context<Self>) -> bool {
+    /// Keep mine: the tab's text goes to the file now.
+    pub(super) fn keep_mine(&mut self, cx: &mut Context<Self>) {
         let body = self.sql(cx);
-        let Some(file) = self.file.as_mut() else { return true };
-        if let Ok(bytes) = std::fs::read(&file.path) {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            let sent = file.was_sent(&text);
-            let disk = match (&file.header, jnana_scripts::parse_header(&text)) {
-                (Some(_), Some((_, body))) => body.to_string(),
-                _ => text,
-            };
-            if !sent && disk != about && disk != body {
-                file.disk_change = Some(disk);
-                file.changed_again = true;
-                cx.notify();
-                return false;
-            }
-        }
         self.write_file_now(&body, cx);
         // The bar goes whatever the write did (a failure shows its own).
         if let Some(file) = self.file.as_mut() {
@@ -697,7 +667,6 @@ impl QueryTab {
         }
         cx.emit(QueryTabEvent::SaveStateChanged);
         cx.notify();
-        true
     }
 
     fn retry_save(&mut self, cx: &mut Context<Self>) {
@@ -758,10 +727,7 @@ impl QueryTab {
             );
         }
         if file.disk_change.is_some() {
-            // Said again where a Keep mine found another version and wrote
-            // nothing.
-            let again = if file.changed_again { " again" } else { "" };
-            let message = SharedString::from(format!("{name} changed on disk{again}."));
+            let message = SharedString::from(format!("{name} changed on disk."));
             bars.push(
                 bar("disk-changed", theme.warning.opacity(if dark { 0.12 } else { 0.09 }))
                     .role(gpui_kit::Role::Status)
