@@ -96,6 +96,44 @@ fn file_run_after_a_rollback(cx: &mut TestAppContext, text: &str, cause: jnana_d
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
 }
 
+/// A run_file refused for the user's transaction is seen in Agent activity,
+/// as a refused run in a terminal is.
+#[gpui_kit::test]
+fn a_file_run_refused_for_the_users_transaction_has_its_line(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    let id = profile().id;
+    let open = json!({ "path": "agent-refused.sql", "text": "select 1;", "connection": PROFILE_NAME, "reason": "Look" });
+    let opened = answer(&ui, cx, "open_file", open);
+    // Open before the agent ran anything there: the user's.
+    let txn = jnana_db::TxnId::for_test(9);
+    let now = std::time::Instant::now();
+    let info = jnana_db::TxnInfo {
+        id: txn,
+        epoch: jnana_db::Epoch::FIRST,
+        opened_by: jnana_db::TxnOrigin::User,
+        opened_at: now,
+        last_activity: now,
+        deadline: None,
+        writes: jnana_db::Writes::for_test(vec!["update accounts set status = 'x'".into()]),
+        rows_changed: 1,
+    };
+    let snapshot = jnana_db::SessionSnapshot { rev: 1, link: jnana_db::Link::Connected, txn: Some(info), running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+    let events = vec![jnana_db::SessionEvent::TxnOpened(txn), jnana_db::SessionEvent::State(snapshot)];
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+    let out = answer(&ui, cx, "run_file", json!({ "file": opened["handle"], "reason": "Count them" }));
+    assert_eq!(out["code"], "needs_user", "{out}");
+    let seen = cx.update(|cx| {
+        jnana::agent_steps::AgentSteps::global(cx)
+            .read(cx)
+            .entries(id)
+            .iter()
+            .any(|e| e.title.starts_with("Run ") && e.outcome.as_deref() == Some("not run: you have a transaction open in this tab") && e.reason == "Count them")
+    });
+    assert!(seen, "its line is in Agent activity");
+}
+
 /// A file's run after the agent's writes there were rolled back behind it
 /// is not sent, once.
 #[gpui_kit::test]

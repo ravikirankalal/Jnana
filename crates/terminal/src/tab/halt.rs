@@ -72,6 +72,7 @@ impl TerminalTab {
         let code_run = self.collab.code_run.clone();
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         self.push_unrun_block(guest, sql, None, reason.to_string(), step, code_run, decided(LOST_WORD), cx);
+        self.drop_kept_line();
         cx.notify();
     }
 
@@ -82,7 +83,17 @@ impl TerminalTab {
         let code_run = self.collab.code_run.clone();
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         self.push_unrun_block(guest, sql, None, reason.to_string(), step, code_run, decided(USERS_WORD), cx);
+        self.drop_kept_line();
         cx.notify();
+    }
+
+    /// A statement kept back doesn't stay typed at the prompt as the
+    /// agent's next input: its block says it did not run.
+    fn drop_kept_line(&mut self) {
+        self.collab.line = None;
+        // The card's "Allowed" was this statement's, never the next's.
+        self.collab.pending_decided = None;
+        self.collab.approved_code_run = None;
     }
 
     /// The block whose statement code run `run` has sent here and that has

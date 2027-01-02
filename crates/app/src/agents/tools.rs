@@ -1054,6 +1054,10 @@ fn sql_and_reason(args: &Value) -> Result<(String, String), AgentError> {
     Ok((sql, reason))
 }
 
+/// The outcome of a run not sent because the transaction open there is the
+/// user's: a terminal's and a file's alike.
+pub(super) const USERS_TXN_OPEN: &str = "not run: you have a transaction open in this tab";
+
 /// Why a statement was kept back at the last moment.
 enum Kept {
     /// A stop.
@@ -1315,7 +1319,15 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         .map_err(window_gone)?;
     let started = match started {
         Ok(started) => started,
-        Err(Kept::Lost(e) | Kept::Users(e)) => {
+        Err(Kept::Lost(e)) => {
+            super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
+            return Err(e);
+        }
+        Err(Kept::Users(e)) => {
+            cx.update(|cx| {
+                let connection = tab.read(cx).connection();
+                crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(USERS_TXN_OPEN.into()), cx));
+            });
             super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
             return Err(e);
         }

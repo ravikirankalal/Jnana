@@ -26,7 +26,7 @@ use super::{LOOK, RUN_WAIT, begin_step, calm_strip, changed_by_user, changed_lin
 use crate::agent_steps::{AgentState, AgentSteps};
 use crate::agents::access::AgentAccess;
 use crate::agents::errors::{Code, bad_args, busy, client_gone, err, window_gone};
-use crate::agents::tools::{Res, last_ending, say_nothing_ended, sleep, str_arg, uncommitted_elsewhere};
+use crate::agents::tools::{Res, USERS_TXN_OPEN, last_ending, say_nothing_ended, sleep, str_arg, uncommitted_elsewhere};
 use crate::agents::{ClientId, Hub, Target};
 
 /// Says on `out` that the file no longer holds what the card showed (`shown`
@@ -223,6 +223,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     let (first, last) = statement.map_or((1, count), |n| (n, n));
     if cx.update(|cx| file.read(cx).agent_kept_out(first, last, cx)) {
         let why = if cx.update(|cx| file.read(cx).users_ran_in_agents_txn()) { crate::agents::tools::TAKEN } else { KEPT_OUT };
+        // Seen as a refused run in a terminal is: its own line, not run.
+        let (_, ix) = begin_step(client, &file, &format!("Run {name}"), &reason, super::IN_FILE, AgentState::Idle, cx)?;
+        finish(&file, ix, Some(USERS_TXN_OPEN.into()), cx);
         return Err(err(Code::NeedsUser, format!("{why}: nothing was run. Run it in a terminal of your own (run with connection), or call wait_transaction.")));
     }
     // Closed while the card waited: nothing is written into it or sent.

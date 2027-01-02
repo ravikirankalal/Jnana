@@ -96,7 +96,9 @@ fn open_txn(hold: &Hold, cx: &App) -> Option<(String, Vec<String>, Option<u64>)>
         .iter()
         .filter(|t| t.read(cx).agent_own_txn().is_some())
         .filter_map(|t| Some((t.read(cx).title().to_string(), t.read(cx).session_key()?)));
-    let files = hold.files.iter().filter_map(|f| Some((file_name(f, cx), f.read(cx).session_key(cx)?)));
+    // A file's by the same rule: one the user wrote or ran in, or opened,
+    // is theirs, in a file the agent made too.
+    let files = hold.files.iter().filter(|f| !f.read(cx).users_txn_open(cx)).filter_map(|f| Some((file_name(f, cx), f.read(cx).session_key(cx)?)));
     terminals.chain(files).find_map(|(at, key)| {
         let txn = registry.txn(key)?;
         let rows = (!txn.uncounted()).then_some(txn.rows_changed);
