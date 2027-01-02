@@ -655,7 +655,8 @@ pub(in crate::agents) fn transaction_ended(key: SessionKey, e: &Ended, t: &Targe
         let server = e.why.as_deref().is_some_and(|w| super::super::wait_tools::done_by_server(w).is_some());
         // One agent per connection: an agent's statement there is this
         // session's only if the connection is this session's.
-        let agents = || if Hub::try_global(cx).is_some_and(|h| h.read(cx).holds(&who.token, key.connection)) { By::Own } else { By::Agent };
+        let holds = Hub::try_global(cx).is_some_and(|h| h.read(cx).holds(&who.token, key.connection));
+        let agents = || if holds { By::Own } else { By::Agent };
         // A terminal's own COMMIT or ROLLBACK says who typed or pressed it.
         let typed = terminal.is_some_and(|x| {
             x.read(cx).blocks().last().is_some_and(|b| b.run_by == jnana_terminal::RunBy::You && super::super::tools::last_ending(&b.input).is_some())

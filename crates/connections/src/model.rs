@@ -1618,6 +1618,7 @@ impl ConnectionRegistry {
             self.connect(id, asked, cx);
             return;
         };
+        let conn = conn.clone();
         if asked == Asked::ByPerson {
             self.note_press(id, cx);
             self.send_again(id);
@@ -1628,7 +1629,6 @@ impl ConnectionRegistry {
             return;
         }
         self.reconnect_errors.remove(&id);
-        let conn = conn.clone();
         let started_on = conn.clone();
         let by_person = asked == Asked::ByPerson;
         // A change opened on a silent tunnel while the person was asked: it
