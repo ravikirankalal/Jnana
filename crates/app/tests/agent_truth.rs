@@ -488,6 +488,8 @@ fn a_file_run_whose_commit_waits_for_the_user_is_not_done(cx: &mut TestAppContex
     cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
     cx.run_until_parked();
     assert_eq!(line(cx).as_deref(), Some("committed"));
+    let by = cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).read(cx).entries(id).iter().rev().find(|e| e.reason == "Keep it").and_then(|e| e.ended_by.clone()));
+    assert_eq!(by.as_deref(), Some("you"), "the user ended it, not the agent");
 }
 
 /// A transaction of the user's is open on the connection's first session.

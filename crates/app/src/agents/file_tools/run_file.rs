@@ -66,7 +66,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         return Err(crate::agents::tools::keychain_wait_on(&name));
     }
     // An agent's call connects a connection that waits to be connected.
-    if let Some(e) = crate::agents::reconnect::connect_tab(client, &file, &reason, cx).await {
+    if let Some(e) = crate::agents::reconnect::connect_tab(client, &file, &reason, t, cx).await {
         return Err(e);
     }
     // Stuck fix: a lost or connecting connection, or one that needs its

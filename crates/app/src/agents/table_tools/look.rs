@@ -69,7 +69,7 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
         _ => format!("Queried {name}"),
     };
     // Waiting to be connected: the call connects it.
-    if let Some(e) = super::super::reconnect::connect_tab(client, &tab, &reason, cx).await {
+    if let Some(e) = super::super::reconnect::connect_tab(client, &tab, &reason, t, cx).await {
         return Err(e);
     }
     // Nothing to run it on: said at once, the table left as it is (never
@@ -151,7 +151,7 @@ pub(super) async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &
     // tab are read from it, said as such; only a new fetch answers
     // not_connected or reconnecting at once, never a silent wait.
     if !cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready())
-        && let Some(e) = super::super::reconnect::connect_tab(client, &tab, str_arg(args, "reason").unwrap_or(""), cx).await
+        && let Some(e) = super::super::reconnect::connect_tab(client, &tab, str_arg(args, "reason").unwrap_or(""), t, cx).await
     {
         return Err(e);
     }
@@ -173,7 +173,7 @@ pub(super) async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &
 
 pub(super) async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
-    if let Some(answer) = cannot_load(client, args, &tab, cx).await {
+    if let Some(answer) = cannot_load(client, args, &tab, t, cx).await {
         return answer;
     }
     ensure_rows(&tab, t, cx).await?;

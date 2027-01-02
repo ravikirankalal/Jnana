@@ -148,9 +148,9 @@ pub(in crate::agents) async fn first_query(client: ClientId, tab: &Entity<QueryT
 /// The not_connected answer when the tab's rows aren't loaded and can't be
 /// without the user, or while its connection is lost or connecting. A tab
 /// waiting to be connected is connected first: the agent's call asks.
-pub(super) async fn cannot_load(client: ClientId, args: &Value, tab: &Entity<QueryTab>, cx: &mut AsyncApp) -> Option<Res> {
+pub(super) async fn cannot_load(client: ClientId, args: &Value, tab: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     if !cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_ready())
-        && let Some(e) = super::super::reconnect::connect_tab(client, tab, str_arg(args, "reason").unwrap_or(""), cx).await
+        && let Some(e) = super::super::reconnect::connect_tab(client, tab, str_arg(args, "reason").unwrap_or(""), t, cx).await
     {
         return Some(Err(e));
     }

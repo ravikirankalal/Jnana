@@ -96,6 +96,8 @@ pub struct Facts {
     pub agent: String,
     /// How long the user was asked before it ended with no answer.
     pub waited: Option<std::time::Duration>,
+    /// Who ended the transaction it waited on, where no block says it.
+    pub ended_by: Option<String>,
 }
 
 /// "5 minutes", "1 minute", "45 seconds", "1 min 30 s": how long a request

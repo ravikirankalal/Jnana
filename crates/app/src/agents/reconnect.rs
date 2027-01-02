@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime};
 use jnana_db::UserSession;
 
 use gpui_kit::{App, AsyncApp, Entity, EntityId, Global};
-use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
+use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore, RegistryEvent};
 use jnana_terminal::{AgentReconnect, RunBy, StatusTone, TerminalTab};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -71,6 +71,9 @@ pub struct Live {
 pub struct Reconnects {
     live: Vec<Live>,
     retry_after: HashMap<Key, SystemTime>,
+    /// When a connection's sign-in was last refused: no agent's call tries
+    /// the old password again (it can lock the account).
+    refused: HashMap<Uuid, SystemTime>,
 }
 
 impl Global for Reconnects {}
@@ -402,10 +405,17 @@ pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reas
 /// agent's call on any connection does (the user, 23 Dec), in plain sight
 /// (status bar, Activity). Never over a password prompt, a refused
 /// password or the keychain's. `Some`: it didn't connect, and why.
-pub(super) async fn connect_for_call(client: ClientId, connection: Uuid, reason: &str, cx: &mut AsyncApp) -> Option<super::errors::AgentError> {
+pub(super) async fn connect_for_call(client: ClientId, connection: Uuid, reason: &str, t: &Target, cx: &mut AsyncApp) -> Option<super::errors::AgentError> {
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client))?;
     let why = why_for(reason, crate::agent_log::RECONNECT_FOR_CALL);
-    let outcome = reconnect_connection(&agent, connection, &why, Vec::new(), cx).await;
+    // Lost sessions come back with it, the user's terminals too: as
+    // `reconnect` does, each says so and nothing comes back silently.
+    let lost = cx.update(|cx| lost_terminals(connection, t, cx));
+    if cx.update(|cx| ConnectionRegistry::global(cx).read(cx).is_lost(connection)) {
+        cx.update(|cx| super::session_state::news::agent_reconnects(client, connection, cx));
+    }
+    let outcome = reconnect_connection(&agent, connection, &why, lost, cx).await;
+    cx.update(|cx| brought_back(connection, &outcome, cx));
     let name = cx.update(|cx| name_of(connection, cx));
     answer(&outcome, &name).err().map(|mut e| {
         e.message = format!("Your call didn't run: {}", e.message);
@@ -416,7 +426,7 @@ pub(super) async fn connect_for_call(client: ClientId, connection: Uuid, reason:
 /// [`connect_for_call`] for query or table tab `tab`, restored and waiting
 /// for Connect, on Production, or after a failed open. A tab that waited
 /// for Connect is released: the agent's call asked for it.
-pub(super) async fn connect_tab(client: ClientId, tab: &Entity<jnana_query::QueryTab>, reason: &str, cx: &mut AsyncApp) -> Option<super::errors::AgentError> {
+pub(super) async fn connect_tab(client: ClientId, tab: &Entity<jnana_query::QueryTab>, reason: &str, t: &Target, cx: &mut AsyncApp) -> Option<super::errors::AgentError> {
     let (connection, connect) = cx.update(|cx| {
         let f = tab.read(cx);
         let connection = f.connection(cx)?;
@@ -437,11 +447,21 @@ pub(super) async fn connect_tab(client: ClientId, tab: &Entity<jnana_query::Quer
             };
         Some((connection, connect))
     })?;
-    if connect && let Some(e) = connect_for_call(client, connection, reason, cx).await {
+    if connect && let Some(e) = connect_for_call(client, connection, reason, t, cx).await {
         return Some(e);
     }
     cx.update(|cx| tab.update(cx, |t, cx| t.set_held(false, cx)));
     None
+}
+
+/// The user connected it by hand (or it came back): a refusal remembered for
+/// it no longer stands.
+pub(super) fn on_registry(event: &RegistryEvent, cx: &mut App) {
+    let RegistryEvent::StatusChanged(id) = event else { return };
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    if registry.status(*id) == ConnStatus::Connected && !registry.is_lost(*id) && registry.reconnect_error(*id).is_none() && cx.has_global::<Reconnects>() {
+        cx.global_mut::<Reconnects>().refused.remove(id);
+    }
 }
 
 /// Whether a call on a file or table tab reconnects a lost connection first,
@@ -695,13 +715,20 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
         {
             return Some(Outcome::SshRefused { reason: jnana_db::ssh_reason(e) });
         }
-        if let ConnStatus::Failed(e) = &status
-            && jnana_ui::status::is_refused_sign_in(e)
+        // A refused sign-in, of the connection or of a Reconnect that left
+        // other sessions alive, or remembered from an agent's own attempt.
+        let refusal = match &status {
+            ConnStatus::Failed(e) => jnana_ui::status::is_refused_sign_in(e),
+            _ => registry.reconnect_error(id).is_some_and(|(e, _)| jnana_ui::status::is_refused_sign_in(e)),
+        };
+        let failed_at = registry.failed_at(id);
+        let changed = ProfileStore::global(cx).read(cx).password_changed_at(id);
+        let refused_at = Reconnects::get(cx).refused.get(&id).copied().or_else(|| refusal.then(|| failed_at.unwrap_or(now)));
+        if let Some(refused_at) = refused_at
+            && !may_retry_refused(refused_at, changed)
         {
-            let refused_at = registry.failed_at(id).unwrap_or(now);
-            if !may_retry_refused(refused_at, ProfileStore::global(cx).read(cx).password_changed_at(id)) {
-                return Some(Outcome::PasswordRefused { refused_at });
-            }
+            Reconnects::get(cx).refused.insert(id, refused_at);
+            return Some(Outcome::PasswordRefused { refused_at });
         }
         waiting(key, cx)
     });
@@ -754,6 +781,15 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, lost_before: Vec
         }
     };
     cx.update(|cx| finish(key, &outcome, cx));
+    cx.update(|cx| match &outcome {
+        Outcome::PasswordRefused { refused_at } => {
+            Reconnects::get(cx).refused.insert(id, *refused_at);
+        }
+        Outcome::Connected { .. } => {
+            Reconnects::get(cx).refused.remove(&id);
+        }
+        _ => {}
+    });
     // QA Run 12 (defect 3): the connection's reconnect brings back every
     // lost session there, the user's terminals too; each one says so in
     // its transcript, and Activity names them. Nothing comes back

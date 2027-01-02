@@ -89,6 +89,9 @@ pub struct Entry {
     pub agent_name: Option<String>,
     /// The tab's name as it was, for a restored row whose tab is gone.
     pub place: Option<String>,
+    /// Who ended the transaction this line waited on, where no block of its
+    /// own says it ("you", "Jnana"); else whose row it is.
+    pub ended_by: Option<String>,
 }
 
 /// The tag of a presence line: an agent connected, stopped or left.

@@ -42,12 +42,20 @@ pub(super) fn on_registry(event: &RegistryEvent, cx: &mut App) {
                 TxnEnding::RolledBack { .. } => "rolled back",
                 TxnEnding::Unknown { .. } => "outcome unknown",
             };
+            // Who ended it, as `wait_tools` saw (it hears the event first);
+            // the agent's own name is the row's already.
+            let by = super::wait_tools::last_ended(*key, cx).filter(|e| e.txn == ending.txn()).and_then(|e| match e.ended_by {
+                "user" => Some("you".to_string()),
+                "jnana" => Some("Jnana".to_string()),
+                _ => None,
+            });
             let Some(steps) = AgentSteps::try_global(cx) else { return };
             steps.update(cx, |s, cx| {
                 for line in lines.into_iter().filter(|l| l.txn == ending.txn()) {
                     s.update(line.connection, line.ix, |e| {
                         if e.outcome.as_deref() == Some(line.said) {
                             e.outcome = Some(ended.into());
+                            e.ended_by = by.clone();
                         }
                     }, cx);
                 }

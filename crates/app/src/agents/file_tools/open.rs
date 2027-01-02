@@ -70,7 +70,7 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
                     && matches!(registry.status(connection), jnana_connections::ConnStatus::Idle | jnana_connections::ConnStatus::Failed(_))
                     && registry.metadata(connection).is_none())
     });
-    if idle && let Some(e) = crate::agents::reconnect::connect_for_call(client, connection, &reason, cx).await {
+    if idle && let Some(e) = crate::agents::reconnect::connect_for_call(client, connection, &reason, t, cx).await {
         return Err(e);
     }
     // Stuck fix: never a table query on a lost or connecting connection.

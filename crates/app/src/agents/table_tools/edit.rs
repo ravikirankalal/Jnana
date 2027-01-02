@@ -60,7 +60,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
     if let Some(why) = cx.update(|cx| tab.update(cx, |t, cx| t.hold_send(cx))) {
         return Err(busy(format!("{why}, so nothing was run; call again once the tab has reconnected")));
     }
-    if let Some(answer) = cannot_load(client, args, &tab, cx).await {
+    if let Some(answer) = cannot_load(client, args, &tab, t, cx).await {
         return answer;
     }
     ensure_rows(&tab, t, cx).await?;

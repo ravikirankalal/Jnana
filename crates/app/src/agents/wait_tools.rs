@@ -407,7 +407,7 @@ fn terminal_of(key: SessionKey, t: &Target, cx: &App) -> Option<Entity<TerminalT
 }
 
 /// How the last transaction on `key` ended, if Jnana saw it.
-fn last_ended(key: SessionKey, cx: &App) -> Option<Ended> {
+pub(super) fn last_ended(key: SessionKey, cx: &App) -> Option<Ended> {
     cx.try_global::<Txns>().and_then(|t| t.ended.get(&key).cloned())
 }
 
@@ -610,7 +610,7 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
         v["next_args"] = json!({ "rollback": true });
         return (v, if known { "holds nothing to save" } else { "no write counted" });
     }
-    cx.update(|cx| {
+    let sent = cx.update(|cx| {
         let txns = jnana_query::txn::Transactions::ensure(cx);
         let sent = txns.update(cx, |t, cx| {
             let free = !t.is_busy(key);
@@ -622,11 +622,15 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
         if sent {
             super::session_state::news::agent_did(client, jnana_connections::acts::Did::Ended, tab, cx);
         }
+        sent
     });
     // A ROLLBACK already sent: its end is waited for whatever the run does.
     let mut out = watch_transaction(client, key, txn, Duration::from_secs(5), &Value::Null, cx).await;
     let done = out["status"] != "still_open";
-    if done {
+    // Ours only when it was sent and rolled back: the user's own end already
+    // on its way keeps their words.
+    let ours = done && sent && out["status"] == "rolled_back";
+    if ours {
         out["ended_by"] = json!("agent");
         // Not the user's words: Jnana sent it for the agent, and `last`
         // keeps saying so (MySQL, MariaDB: the end is the session's
@@ -639,13 +643,16 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
         });
         let lost = if known { ", so nothing was lost" } else { "" };
         out["message"] = json!(format!("Rolled back at your request, without a card: {why}{lost}."));
-    } else {
+    } else if !done && sent {
         out["message"] = json!("Jnana sent the ROLLBACK, but hasn't seen the transaction end within 5 s. Call wait_transaction again to learn how it ended.");
     }
-    let step = match (done, known) {
-        (true, true) => "rolled back (held nothing to save)",
-        (true, false) => "rolled back (no write counted)",
-        (false, _) => "rollback sent, end not seen yet",
+    let step = match (ours, out["status"].as_str()) {
+        (true, _) if known => "rolled back (held nothing to save)",
+        (true, _) => "rolled back (no write counted)",
+        (false, Some("committed")) => "committed",
+        (false, Some("rolled_back")) => "rolled back",
+        (false, _) if sent => "rollback sent, end not seen yet",
+        (false, _) => "still open",
     };
     (out, step)
 }

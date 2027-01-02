@@ -387,7 +387,7 @@ pub fn row(f: &Facts) -> Row {
 
     let detail = detail(f, &state, &sql, edit, waiting);
     let statement = !presence && !read && !waits_commit && (block.is_some() || !f.sql.trim().is_empty() || looks_like_sql(&f.title) || tag == ASKED || f.title == "Was refused");
-    let ended_by = block.and_then(|b| b.txn_end.as_ref()).and_then(|e| e.by.clone());
+    let ended_by = block.and_then(|b| b.txn_end.as_ref()).and_then(|e| e.by.clone()).or_else(|| f.ended_by.clone());
     let state_label = state.as_ref().map(|s| state_label(s, &f.who, ended_by.as_deref(), &f.agent));
     let running_for = block.and_then(|b| match b.status {
         MarginStatus::Running(d) => Some(d),
