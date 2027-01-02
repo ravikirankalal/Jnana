@@ -131,6 +131,7 @@ impl QueryTab {
                     file.note_landed(text);
                     cx.notify();
                 }
+                this.compare_with_file(cx);
             }
             AutosaveEvent::Saved | AutosaveEvent::Failed(_) => {}
         })];
@@ -686,6 +687,17 @@ impl QueryTab {
         cx.emit(QueryTabEvent::SaveStateChanged);
         cx.notify();
         outcome
+    }
+
+    /// A write landed: the file is looked at once more. While the write was on
+    /// its way the text before it still counted as the tab's own, so a report
+    /// of another program putting that text back was turned down.
+    fn compare_with_file(&mut self, cx: &mut Context<Self>) {
+        // A file gone since is the watcher's to say.
+        if self.file.as_ref().is_some_and(|f| f.path.exists()) {
+            // What the file holds is read there, not taken from the report.
+            self.on_disk_change(DiskChange::Changed(String::new()), cx);
+        }
     }
 
     /// The watcher saw the file change. What it holds now decides: nothing to

@@ -183,6 +183,26 @@ fn f17_a_restore_of_an_earlier_text_is_taken_and_undo_has_the_typed_one(cx: &mut
     case.undo_brings_back(cx, &typed);
 }
 
+/// The earlier text put back after the tab's write reached the file and
+/// before the tab was told: no report of it is needed to take it.
+#[gpui_kit::test]
+fn f17_an_earlier_text_put_back_as_the_write_lands_is_taken(cx: &mut TestAppContext) {
+    let case = Case::open(cx, b"SELECT 1;");
+    case.ui.type_text(cx, "-- mine\n");
+    let typed = case.sql(cx);
+    cx.executor().advance_clock(jnana_scripts::Autosaver::DELAY);
+    while case.file() != typed {
+        assert!(cx.executor().tick(), "the text is written");
+    }
+    assert!(!case.saved(cx), "the tab hasn't been told yet");
+    case.write("SELECT 1;");
+    // No time passes, so the watcher's report, were there one, is not in yet.
+    cx.run_until_parked();
+    assert_eq!(case.sql(cx), "SELECT 1;");
+    assert_eq!(case.asks(cx), None);
+    assert!(case.saved(cx));
+}
+
 #[gpui_kit::test]
 fn f18_a_text_never_held_is_taken_and_undo_has_the_typed_one(cx: &mut TestAppContext) {
     let case = Case::open(cx, b"SELECT 1;");

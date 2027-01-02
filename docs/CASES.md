@@ -215,7 +215,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 
 | Id | Event | Right outcome | Level | Today |
 |---|---|---|---|---|
-| F17 | `git restore` brings an earlier text of this tab, at once or after the file was gone | taken quietly; one Undo gives the typed text back, saved as your edit (#279) | W | **real**, not yet run: `f17_a_restore_of_an_earlier_text_is_taken_and_undo_has_the_typed_one` |
+| F17 | `git restore` brings an earlier text of this tab, at once or after the file was gone | taken quietly; one Undo gives the typed text back, saved as your edit (#279) | W | **real**, not yet run: `f17_a_restore_of_an_earlier_text_is_taken_and_undo_has_the_typed_one`, `f17_an_earlier_text_put_back_as_the_write_lands_is_taken` |
 | F18 | `git restore` or a branch brings a text this tab never held | as F17 (#279) | W | **real**, not yet run: `f18_a_text_never_held_is_taken_and_undo_has_the_typed_one` |
 | F19 | Stash, then pop | the tab switches quietly at each, no bar (#279) | W | **real**, not yet run: `f19_stash_and_pop_switch_the_tab_without_asking` |
 | F20 | Late or repeated reports of the tab's own writes | no bar | F | **real**: `twenty_quick_saves_of_the_tab_never_ask`, `a_file_tab_edited_and_run_at_once_never_reports_its_own_writes` |

@@ -251,6 +251,10 @@ pub fn watch<T: 'static>(
 fn attach(dir: &Path, name: Option<std::ffi::OsString>, tx: mpsc::UnboundedSender<()>) -> Option<notify::RecommendedWatcher> {
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
+            // Reading a file is no change to it. Linux reports every open, the
+            // watcher's own read too: it would wake itself without end, and
+            // read at any moment, between a write being noted and made.
+            && !matches!(event.kind, notify::EventKind::Access(_))
             && event.paths.iter().any(|p| p.file_name() == name.as_deref())
         {
             let _ = tx.unbounded_send(());

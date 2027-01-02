@@ -73,7 +73,8 @@ pub(crate) fn quit_now(cx: &mut App) {
     cx.quit();
 }
 
-/// Whether [`quit_now`] has run.
+/// Whether [`quit_now`] has run: asked where macOS brings a quit.
+#[cfg(target_os = "macos")]
 pub(crate) fn ours() -> bool {
     OURS.load(Ordering::SeqCst)
 }

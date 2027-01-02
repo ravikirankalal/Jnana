@@ -147,7 +147,13 @@ fn a_run_that_never_quit_takes_only_function_names_from_macos() {
     r.begin_run();
     let text = r.crash().expect("a crash");
     assert!(text.contains("CFRelease") && text.contains("jnana::draw"));
-    assert!(!text.contains("ada"), "{text}");
+    // The user's name is nowhere, the two random ids aside: their hex can
+    // spell it.
+    let mut sent: Value = serde_json::from_str(&text).unwrap();
+    for random in ["event_id", "user"] {
+        assert!(sent.as_object_mut().unwrap().remove(random).is_some(), "{text}");
+    }
+    assert!(!sent.to_string().contains("ada"), "{text}");
     r.end_run();
     // Once only: the next launch finds a clean quit.
     r.begin_run();
