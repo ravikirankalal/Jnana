@@ -2167,6 +2167,48 @@ fn open_tab(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::En
     (window.into(), tab)
 }
 
+/// Issue 232: with a 5,000-line query opened, a frame (one a key) builds the
+/// lines near the view alone, and the transcript keeps its height.
+#[gpui_kit::test]
+fn a_very_long_opened_query_builds_only_the_lines_near_the_view(cx: &mut TestAppContext) {
+    let (window, tab) = open_tab(cx);
+    let sql = (0..5000).map(|n| format!("select {n}")).collect::<Vec<_>>().join("\n");
+    tab.update(cx, |t, cx| {
+        let mut b = Block::new(1, "shop=#".into(), sql.clone());
+        b.statements = vec![sql.clone()];
+        b.mark = Mark::Ok;
+        b.finished = Some(chrono::Local::now());
+        t.blocks.push(b);
+        t.next_block = 2;
+        t.open_statement(1, cx);
+    });
+    let frame = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.statement_rows_built.set(0);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let t = tab.read(cx);
+            (t.statement_rows_built.get(), t.scroll.max_offset().y)
+        })
+        .expect("window is open")
+    };
+    // Measured once, whole.
+    frame(cx);
+    let (_, tall) = frame(cx);
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| t.focus_prompt(window, cx));
+        window.render_frame(cx);
+        window.input("s", cx);
+    })
+    .expect("window is open");
+    let (built, height) = frame(cx);
+    assert!(built > 0 && built <= 500, "{built} of 5000 lines built for a key");
+    assert!((height - tall).abs() < px(30.), "the lines out of sight keep their room: {height} of {tall}");
+}
+
 fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: gpui_kit::Entity<TerminalTab>) {
     let shown = Rc::new(RefCell::new(Vec::new()));
     let seen = shown.clone();

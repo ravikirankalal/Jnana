@@ -36,6 +36,14 @@ const HEIGHT: gpui_kit::Rems = gpui_kit::Rems(1.625);
 /// How wide a note may be before it wraps (rem).
 const NOTE_WIDTH: f32 = 15.0;
 
+/// Names a kit menu's item from the element row inside it. The kit names only
+/// its plain items; an element item's node has no name, and AccessKit takes
+/// one from the label nodes inside it, by their value. A value and no label,
+/// so that it is read once.
+pub fn named_in_menu(row: gpui_kit::Stateful<gpui_kit::Div>, name: impl Into<SharedString>) -> gpui_kit::Stateful<gpui_kit::Div> {
+    row.role(Role::Label).aria_value(name.into())
+}
+
 /// One menu row.
 #[derive(Clone, IntoElement)]
 pub struct MenuRow {
@@ -207,10 +215,10 @@ impl MenuRow {
         h_flex()
             .id(self.id.clone())
             .test_support()
-            .aria_label(self.label.clone())
-            // In a popup the kit's own menu item node has no name (it names
-            // only its plain items), so the content says it.
-            .when(self.in_popup, |d| d.role(Role::Group).when_some(self.description(), |d, said| d.aria_description(said)))
+            .map(|d| match self.in_popup {
+                true => named_in_menu(d, self.label.clone()).when_some(self.description(), |d, said| d.aria_description(said)),
+                false => d.aria_label(self.label.clone()),
+            })
             .w_full()
             .min_w_0()
             .gap_4()

@@ -1,9 +1,10 @@
 //! A block's query: its lines in the SQL palette with Jnana's notes, folded
 //! when it is long (board `terminal-long-query`) and opened or folded again.
 //!
-//! Only the lines in sight are built and laid out; each frame still copies
-//! and counts the whole text of a long query in view. The result of the same
-//! block is `result_grid.rs`'s.
+//! Only the lines in sight are built and laid out, of an opened one by runs
+//! (`jnana_ui::system::LinesInSight`); each frame still copies and counts the
+//! whole text of a long query in view. The result of the same block is
+//! `result_grid.rs`'s.
 //!
 //! Not here: the rule of what folds and how the lines and their fold line are
 //! drawn (`jnana_ui::system`: `StatementFold`, `StatementLines`,
@@ -87,6 +88,12 @@ impl TerminalTab {
         let styles = self.sql_styles(&shown, theme);
         // Jnana's noted lines come after these and are never cut.
         let fold_lines = own_lines(block).count();
+        // A very long query shown whole builds the runs in sight alone; the
+        // find bar scrolls to matches, so it has them all.
+        let whole = (open || fold.is_none()) && self.search.is_none() && !self.draw_all_blocks;
+        let sight = whole
+            .then(|| self.statement_sight.borrow_mut().entry(id).or_default().frame(id, fold_lines, self.statement_width, &self.scroll, cx.entity_id()))
+            .flatten();
         let mut offset = 0;
         let comment = HighlightStyle { color: Some(syntax(theme, "comment", theme.muted_foreground)), font_style: Some(FontStyle::Italic), ..Default::default() };
         let mut rows: Vec<StatementRow> = shown
@@ -96,9 +103,11 @@ impl TerminalTab {
                 let mut range = offset..offset + text.len();
                 offset = range.end + 1;
                 // Behind the fold: its place, and nothing built for it.
-                if !open && fold.is_some_and(|fold| !fold.draws(li)) {
+                if !open && fold.is_some_and(|fold| !fold.draws(li)) || sight.as_ref().is_some_and(|s| li < fold_lines && s.skips(li)) {
                     return StatementRow::Faded(String::new());
                 }
+                #[cfg(test)]
+                self.statement_rows_built.set(self.statement_rows_built.get() + 1);
                 let note = typed.get(li).and_then(|line| block.line_note(line));
                 if note.as_ref().is_some_and(block::LineNote::faded) {
                     return StatementRow::Faded(text.to_string());
@@ -140,7 +149,10 @@ impl TerminalTab {
         if let Some(note) = block.autocommit_note(txn, self.block_writes(block)) {
             rows.push(StatementRow::Comment { id: ("terminal-autocommit-note", id as usize).into(), said: None, text: note.into() });
         }
-        let lines = StatementLines::new(rows);
+        let mut lines = StatementLines::new(rows);
+        if let Some(sight) = sight {
+            lines = lines.in_sight(sight);
+        }
         let Some(fold) = fold else { return lines };
         let focus = self.statement_focus(id, cx);
         let tab = cx.weak_entity();

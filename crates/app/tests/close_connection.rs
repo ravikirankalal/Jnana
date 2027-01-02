@@ -191,8 +191,10 @@ fn two_tables_of_one_name_are_told_apart(cx: &mut TestAppContext) {
     }
     ui.click(cx, "tab-list");
     ui.look(cx, |w, _| {
+        // Each row's name is its value, which the menu's item takes.
+        let rows: Vec<String> = (0..8).filter_map(|ix| w.try_find(format!("tab-list-row-{ix}")).and_then(|row| row.value().map(str::to_string))).collect();
         for name in ["public.orders", "lab.orders"] {
-            assert!(has_visible_label(w, name), "{name} in the list");
+            assert!(rows.iter().any(|row| row == name), "{name} in the list: {rows:?}");
         }
     });
     ui.press(cx, "escape");

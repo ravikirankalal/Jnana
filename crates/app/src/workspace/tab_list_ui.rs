@@ -210,10 +210,8 @@ fn tab_list_menu(
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
                 let r = &shown;
-                h_flex()
-                    .id(SharedString::from(format!("tab-list-row-{ix}")))
+                jnana_ui::system::named_in_menu(h_flex().id(SharedString::from(format!("tab-list-row-{ix}"))), r.title.clone())
                     .test_support()
-                    .aria_label(r.title.clone())
                     .w_full()
                     .min_w_0()
                     .gap(rems(0.5))
@@ -250,7 +248,8 @@ fn tab_list_menu(
             // and the names one line; such a row draws its own key.
             let item = PopupMenuItem::element(move |window, cx| {
                 let key = last.then(|| Kbd::binding_for_action(&ReopenClosedTab, None, window)).flatten();
-                h_flex()
+                jnana_ui::system::named_in_menu(h_flex().id(SharedString::from(format!("tab-list-closed-{ix}"))), title.clone())
+                    .test_support()
                     .w_full()
                     .min_w_0()
                     .gap(rems(0.5))

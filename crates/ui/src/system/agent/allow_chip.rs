@@ -10,9 +10,9 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
-use gpui_kit::{App, ClickEvent, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, rems};
+use gpui_kit::{App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, rems};
 
-use crate::system::{OnClick, Tone, words};
+use crate::system::{OnClick, Tone, named_in_menu, words};
 use crate::{AppIcon, PopupTrigger as _};
 
 type OnToggle = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -98,7 +98,9 @@ impl RenderOnce for AllowChip {
                         // sizes to its content, so the words carry the
                         // limit (the menu's 21 rem less its check column
                         // and padding).
-                        words(label.clone()).id(("allow-kind", ix)).secondary(detail.clone()).text_sm().max_w(rems(17.5)).whitespace_normal()
+                        let said = format!("{label} {detail}");
+                        let shown = words(label.clone()).id(("allow-kind", ix)).secondary(detail.clone()).text_sm().max_w(rems(17.5)).whitespace_normal();
+                        named_in_menu(div().id(("allow-kind-named", ix)), said).child(shown)
                     });
                     menu = menu.item(item.checked(on).on_click(move |_, window, cx| toggle(window, cx)));
                 }
