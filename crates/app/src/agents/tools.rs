@@ -927,10 +927,15 @@ pub(super) fn connection_not_connected(connection: Uuid, not_run: Value, cx: &Ap
     let registry = ConnectionRegistry::global(cx).read(cx);
     let name = registry.profile(connection).map(|p| p.display_name()).unwrap_or_default();
     if registry.connection_lost(connection) {
+        // A Manual profile is not opened by this call: never said it would be.
+        let next = match registry.profile(connection).is_some_and(|p| p.reconnect == jnana_db::ReconnectMode::Manual) {
+            true => "The connection is set to reconnect by hand, so this call did not reconnect it.",
+            false => "Jnana reconnects it when the user or a call opens it again.",
+        };
         return Some(json!({
             "status": "not_connected",
             "connection": name,
-            "message": format!("{name}: the connection's session was lost ({}). Nothing was sent. Jnana reconnects it when the user or a call opens it again.", registry.lost_end(connection).unwrap_or(SessionEnd::Unknown).why()),
+            "message": format!("{name}: the connection's session was lost ({}). Nothing was sent. {next}", registry.lost_end(connection).unwrap_or(SessionEnd::Unknown).why()),
             "retry_after_ms": 1000,
             "not_run": not_run,
         }));

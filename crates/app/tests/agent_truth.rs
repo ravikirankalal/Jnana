@@ -535,14 +535,18 @@ fn another_tabs_lost_session_stops_no_agent(cx: &mut TestAppContext) {
     let run = json!({ "file": opened["handle"], "reason": "Look" });
     let out = answer(&ui, cx, "run_file", run.clone());
     assert_eq!(sent.borrow().len(), 1, "{out}");
-    let shown = answer(&ui, cx, "open_table", json!({ "table": "public.users", "reason": "Read", "wait_ms": 1500 }));
-    assert_ne!(shown["status"], "not_connected", "{shown}");
+    // A table that isn't there: refused by the catalog, so the call got past
+    // the connection's state, and no table's rows are waited for.
+    let shown = answer(&ui, cx, "open_table", json!({ "table": "public.missing", "connection": PROFILE_NAME, "reason": "Read" }));
+    assert!(shown["message"].as_str().is_some_and(|m| m.contains("No table or view")), "{shown}");
     cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.lose_session_for_test(first, cx)));
     cx.run_until_parked();
     let out = answer(&ui, cx, "run_file", run);
     assert_eq!(out["status"], "not_connected", "{out}");
-    let shown = answer(&ui, cx, "open_table", json!({ "table": "public.orders", "reason": "Read", "wait_ms": 1500 }));
+    let shown = answer(&ui, cx, "open_table", json!({ "table": "public.orders", "connection": PROFILE_NAME, "reason": "Read" }));
     assert_eq!(shown["status"], "not_connected", "{shown}");
+    // Manual: the answer promises no reconnect by a call.
+    assert!(shown["message"].as_str().is_some_and(|m| m.contains("reconnect by hand")), "{shown}");
     assert_eq!(sent.borrow().len(), 1, "nothing more was sent");
 }
 

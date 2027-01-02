@@ -124,7 +124,14 @@ fn rows_are_told_with_their_own_query_not_a_newer_one_that_did_not_run(cx: &mut 
         temp_objects: vec![],
         end: jnana_db::SessionEnd::Unknown,
     };
-    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, vec![lost], cx)));
+    // The table tab's own session: a loss of one it never held is not its own.
+    let holder = tab.entity_id();
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.open_session_for_test(id, 1, Some(holder), cx);
+            c.push_session_events(id, vec![lost], cx);
+        })
+    });
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
     ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.agent_query(None, None, Some(Some(7)), window, cx).expect("set")));
     let answer = call(&ui, cx, &tab, "table_read", json!({}));
