@@ -120,7 +120,7 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
         out["stopped_at_step"] = json!(at);
         out["not_run_steps"] = json!((at + 1..steps.len()).collect::<Vec<_>>());
         out["message"] = json!(format!(
-            "Step {at} stopped at a question for the user (or they declined it); the steps after it didn't run. Collect its request with wait if it has one, then call again for the rest."
+            "Step {at} waits for the user (a question, or a COMMIT held for them), or they declined it; the steps after it didn't run. Collect its request with wait if it has one, then call again for the rest."
         ));
     }
     Ok(out)
@@ -134,7 +134,8 @@ fn opened_by(yours: bool) -> &'static str {
 /// Whether a step's answer `v` waits for the user's answer (Run it, Run
 /// anyway): its request to collect.
 fn step_waits(v: &Value) -> bool {
-    matches!(v["status"].as_str(), Some("needs_user" | "no_answer")) || v["pending"] == json!(true)
+    // A held COMMIT waits too, a file's (`status`) or a terminal's.
+    matches!(v["status"].as_str(), Some("needs_user" | "no_answer" | "waits_for_user")) || v["commit"]["status"] == json!("waits_for_user") || v["pending"] == json!(true)
 }
 
 /// Whether a batch ends at step answer `v`, whatever stop_on_error says:
@@ -354,8 +355,22 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 // next: wait_transaction after Release).
                 // {open: false} when none is open, as files say it (live
                 // MariaDB retest: terminals said null).
+                // In the user's terminal, one holding only this agent's own
+                // writes is told as its run answers tell it: its to end.
+                let own = !yours && me.is_some() && t.agent_own_txn() == me;
                 let transaction = super::tools::transaction_of(t.session_key(), t.connection(), cx)
-                    .map_or_else(|| json!({ "open": false }), |txn| if yours { txn } else { users_transaction(txn) });
+                    .map_or_else(
+                        || json!({ "open": false }),
+                        |txn| {
+                            if yours {
+                                txn
+                            } else if own {
+                                super::tools::transaction_in(t, cx).unwrap_or(txn)
+                            } else {
+                                users_transaction(txn)
+                            }
+                        },
+                    );
                 json!({
                     // 14k: what you have, before opening more; 14g: t1, t2…
                     "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),

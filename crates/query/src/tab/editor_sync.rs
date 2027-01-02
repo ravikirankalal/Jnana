@@ -71,6 +71,8 @@ impl QueryTab {
             }
             ConnStatus::Failed(e) => {
                 self.pending = None;
+                // That run is over: its agent's reason goes with it.
+                self.next_run_reason = None;
                 // Named, as board q23-not-sent shows: with several
                 // connections open, "Couldn't connect" alone doesn't say
                 // which one wouldn't (QA 24).
@@ -95,6 +97,7 @@ impl QueryTab {
             // not sent, now or when the connection is opened later.
             ConnStatus::Idle => {
                 self.pending = None;
+                self.next_run_reason = None;
                 self.show_problem("Not connected", Some("Connecting was cancelled: nothing was sent.".into()), cx);
                 cx.notify();
             }

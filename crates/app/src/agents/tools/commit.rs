@@ -211,6 +211,14 @@ pub(in crate::agents) async fn run_held_commit_only(args: &Value, tab: &Entity<T
         _ => "not committed",
     };
     cx.update(|cx| crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome.into()), cx)));
+    // Its line says how the transaction ended, once it does.
+    if outcome == "waits for your Commit" {
+        cx.update(|cx| {
+            if let Some(key) = tab.read(cx).session_key() {
+                crate::agents::held_commits::waits(key, connection, entry, "waits for your Commit", cx);
+            }
+        });
+    }
     out["step"] = json!(step);
     out
 }

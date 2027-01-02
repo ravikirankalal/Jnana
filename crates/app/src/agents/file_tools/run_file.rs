@@ -227,6 +227,9 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if paging {
         return Err(busy("the file's tab is still loading more rows, so nothing ran; wait for them, or the user can stop it with Esc"));
     }
+    if cx.update(|cx| file.read(cx).users_run_waits()) {
+        return Err(busy("the user's run in this file waits for its connection, so nothing ran; wait for it"));
+    }
     // A tab that lost its session sends nothing: said, never taken as a run.
     if let Some(why) = cx.update(|cx| file.update(cx, |f, cx| f.hold_send(cx))) {
         return Err(busy(&format!("{why}, so nothing ran; call again once the tab has reconnected")));
@@ -712,7 +715,17 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if moved > 0 {
         out["lines_moved"] = json!(format!("Jnana added {moved} -- jnana: name line(s), so lines below moved: read_file before edit_file."));
     }
+    // A held COMMIT's line says how its transaction ended, once it does.
+    let waiting = outcome == "waits for the user" && all.held.is_some();
     finish(&file, ix, Some(outcome), cx);
+    if waiting {
+        cx.update(|cx| {
+            let f = file.read(cx);
+            if let (Some(key), Some(connection)) = (f.session_key(cx), f.connection(cx)) {
+                crate::agents::held_commits::waits(key, connection, ix, "waits for the user", cx);
+            }
+        });
+    }
     if timed_out {
         // The statement the step's last word waits on: the one running, or
         // the first of the part still waiting for its connection.

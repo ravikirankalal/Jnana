@@ -403,6 +403,8 @@ impl QueryTab {
             self.trail.at -= 1;
         }
         self.came_back = false;
+        // You followed the key: this load is yours.
+        self.table_run_yours = true;
         self.queue_table_run(window, cx);
         self.arrived(focus, in_grid, window, cx);
     }

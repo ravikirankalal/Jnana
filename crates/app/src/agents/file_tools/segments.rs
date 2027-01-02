@@ -56,6 +56,10 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, card: Opt
             if let Some(why) = file.update(cx, |f, cx| f.hold_send(cx)) {
                 return Some(why);
             }
+            // The user's own run waits for its connection here: theirs.
+            if file.read(cx).users_run_waits() {
+                return Some("your run waits for its connection in this file tab");
+            }
             // Nor into a transaction of the user's, opened since or not.
             let (first, last) = match &which {
                 Which::Script => (1, file.read(cx).statement_count()),

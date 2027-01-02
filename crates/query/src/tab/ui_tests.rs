@@ -5165,6 +5165,24 @@ mod query_results {
         assert!(started.get(), "and the statement the tab was holding is the one that then went");
     }
 
+    /// Your run waits for its connection: an agent's press doesn't join it,
+    /// and it goes out as yours though the agent's step is here.
+    #[gpui_kit::test]
+    fn a_run_held_for_a_connection_stays_its_starters(cx: &mut TestAppContext) {
+        let (id, tab, mut vcx) = connecting_tab(cx, "select 1;\n");
+        let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.set_agent_note(Some(note));
+            t.set_next_run_reason(Some("Count".into()));
+            t.run_script(window, cx);
+        });
+        tab.update_in(&mut vcx, |t, _, _| t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| Some(jnana_db::Gated::Ran(Vec::new())))));
+        assert!(tab.read_with(&vcx, |t, _| t.users_run_waits()));
+        vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent.is_none()), "yours");
+    }
+
     /// The connect fails: the wait is over too, and the panel's connect row
     /// is what the user and the agent read instead.
     #[gpui_kit::test]

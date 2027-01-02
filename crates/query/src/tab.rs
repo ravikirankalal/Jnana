@@ -626,6 +626,12 @@ pub struct QueryTab {
     /// The current (or last) run is one you started: it is never tagged
     /// with an agent's note, though the agent's step is here.
     run_by_you: bool,
+    /// An agent's reason was just given: the press that follows is its own
+    /// ([`Self::set_next_run_reason`]).
+    reason_is_new: bool,
+    /// The table query on its way (or shown last) is one you asked for, so
+    /// an agent's note here never tags it.
+    table_run_yours: bool,
     /// The agent's own COMMIT in the current (or last) run that waits for
     /// the user's Commit (others' writes are in its transaction).
     held_commit: Option<HeldCommit>,
@@ -1081,6 +1087,8 @@ impl QueryTab {
             off_card: false,
             run_by: None,
             run_by_you: false,
+            reason_is_new: false,
+            table_run_yours: false,
             held_commit: None,
             sqlplus_stop: None,
             unread_rest: None,

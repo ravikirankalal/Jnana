@@ -226,7 +226,11 @@ pub fn follow_registry_for_test(window: gpui_kit::AnyWindowHandle, workspace: En
     cx.set_global(FollowingForTest);
     session_state::news::start(&target, cx);
     let registry = jnana_connections::ConnectionRegistry::global(cx);
-    cx.subscribe(&registry, move |_, event: &jnana_connections::RegistryEvent, cx| super::wait_tools::on_registry(event, &target, cx)).detach();
+    cx.subscribe(&registry, move |_, event: &jnana_connections::RegistryEvent, cx| {
+        super::wait_tools::on_registry(event, &target, cx);
+        super::held_commits::on_registry(event, cx);
+    })
+    .detach();
 }
 
 fn call_for_test(

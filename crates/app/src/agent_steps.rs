@@ -664,7 +664,7 @@ fn answered_end(outcome: &str) -> Option<crate::agents::code::run::StepEnd> {
         "declined" | "not now" | "cancelled at the confirmation" => StepEnd::Declined,
         o if o.starts_with("not run: the user chose") => StepEnd::Declined,
         o if o.starts_with("not run") || o.starts_with("cancelled") || o == "stopped" => StepEnd::Cancelled,
-        "error" | "failed" | "not sent" => StepEnd::Failed,
+        "error" | "failed" | "not sent" | "outcome unknown" => StepEnd::Failed,
         "refused" => StepEnd::Refused,
         "done" | "ran" | "turned on" | "committed" | "committed automatically" | "approved" | "confirmed" | "rolled back" => StepEnd::Done,
         _ => return None,

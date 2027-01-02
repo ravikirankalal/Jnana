@@ -1029,6 +1029,21 @@ fn an_agents_queries_are_its_own(cx: &mut TestAppContext) {
     assert_eq!(last.agent_name.as_deref(), Some("RaviBot"));
 }
 
+/// A load you ask for while an agent's step is on the table tab is yours.
+#[gpui_kit::test]
+fn your_reload_during_an_agents_step_is_yours(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    call(&ui, cx, &tab, "table_query", json!({ "limit": 2, "reason": "Two of them" }));
+    let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.set_agent_note(Some(note))));
+    let before = tab.read_with(cx, |t, _| t.table_run_agents().len());
+    run_again(&ui, cx, &tab);
+    let agents = tab.read_with(cx, |t, _| t.table_run_agents().to_vec());
+    assert_eq!(agents.len(), before + 1, "your load ran");
+    assert_eq!(agents.last(), Some(&None));
+}
+
 /// public.users open with its rows and nothing read of its columns: the edit
 /// check has only the fake metadata lane to answer it.
 fn unchecked(ui: &Ui, cx: &mut TestAppContext) -> (Entity<QueryTab>, std::sync::Arc<jnana_db::FakeMeta>) {

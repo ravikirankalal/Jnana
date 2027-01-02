@@ -77,6 +77,15 @@ impl QueryTab {
             self.preconfirmed = None;
             return;
         }
+        // A run waiting for its connection stays its starter's: the other
+        // side's press doesn't join it, or take its name.
+        let by_agent = std::mem::take(&mut self.reason_is_new);
+        if by_agent != self.run_by.is_some() && self.next_run_reason.is_some() && self.is_waiting_for_connection() {
+            if by_agent {
+                self.next_run_reason = None;
+            }
+            return;
+        }
         // A new run of its own: not the rest of a stopped file run (nor one
         // that waits in line for a connection).
         if self.running.is_none() && self.confirming.is_none() && self.waiting.is_none() {

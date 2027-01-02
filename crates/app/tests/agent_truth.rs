@@ -419,6 +419,32 @@ fn a_refusal_in_the_users_terminal_names_no_wait(cx: &mut TestAppContext) {
     assert_eq!(refused["code"], "no_terminal", "why it isn't named: {refused}");
 }
 
+/// A transaction in the user's terminal that holds only the agent's own
+/// writes is the agent's to end, in list_tabs as in its run answers.
+#[gpui_kit::test]
+fn list_tabs_says_the_agents_own_transaction_in_the_users_terminal(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    let id = profile().id;
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("the user's terminal");
+    cx.update(|cx| {
+        terminal.update(cx, |t, _| {
+            t.force_session_key_for_test(jnana_connections::SessionKey::first(id));
+            t.simulate(Rc::new(|sql: &str| {
+                Some(Gated::Ran(StatementResult { sql: sql.to_string(), outcome: Outcome::Affected(1), elapsed: Duration::from_millis(1), error_kind: None, note: None, kind: StatementKind::Write, warnings: 0, sent: None }))
+            }));
+        })
+    });
+    answer(&ui, cx, "run", json!({ "sql": "update accounts set status = 'x';", "terminal": terminal.entity_id().as_u64(), "reason": "Freeze", "preview_ms": 0 }));
+    users_txn(cx, jnana_db::TxnId::for_test(9));
+    let out = answer(&ui, cx, "list_tabs", json!({}));
+    let txn = out["terminals"].as_array().and_then(|ts| ts.iter().find(|t| t["session"] == "not yours")).map(|t| t["transaction"].clone()).unwrap_or_default();
+    assert_eq!((txn["opened_by"].as_str(), txn["next"].as_str()), (Some("agent"), Some("COMMIT")), "{out}");
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
 /// A file's COMMIT held for the user: nothing is "done" while it waits.
 #[gpui_kit::test]
 fn a_file_run_whose_commit_waits_for_the_user_is_not_done(cx: &mut TestAppContext) {
@@ -442,10 +468,24 @@ fn a_file_run_whose_commit_waits_for_the_user_is_not_done(cx: &mut TestAppContex
             }))
         })
     });
-    users_txn(cx, jnana_db::TxnId::for_test(9));
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::follow_registry_for_test(window, workspace, cx));
+    let txn = jnana_db::TxnId::for_test(9);
+    users_txn(cx, txn);
     let out = answer(&ui, cx, "run_file", json!({ "file": opened["handle"], "reason": "Keep it" }));
     assert_eq!((out["status"].as_str(), out["commit"]["status"].as_str()), (Some("waits_for_user"), Some("waits_for_user")), "{out}");
     assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+    // The user commits: the line says so, and waits no longer.
+    let id = profile().id;
+    let line = |cx: &mut TestAppContext| {
+        cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).read(cx).entries(id).iter().rev().find(|e| e.reason == "Keep it").and_then(|e| e.outcome.as_deref().map(str::to_string)))
+    };
+    assert_eq!(line(cx).as_deref(), Some("waits for the user"));
+    let snapshot = jnana_db::SessionSnapshot { rev: 2, link: jnana_db::Link::Connected, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+    let events = vec![jnana_db::SessionEvent::TxnCommitted(txn), jnana_db::SessionEvent::State(snapshot)];
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+    assert_eq!(line(cx).as_deref(), Some("committed"));
 }
 
 /// A transaction of the user's is open on the connection's first session.

@@ -49,6 +49,7 @@ mod file_tools;
 mod guides;
 mod halt;
 mod handles;
+mod held_commits;
 mod hello;
 mod hold;
 mod hold_api;

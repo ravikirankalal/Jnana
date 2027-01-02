@@ -126,11 +126,12 @@ impl ResultsControls {
             // Open changes are kept: they follow their rows (`edit_reread`).
             Some(_) => {
                 // Not the query an agent just set: the user's own change.
-                if self.agent_set.as_ref() != Some(&self.query) {
+                let yours = self.agent_set.as_ref() != Some(&self.query);
+                if yours {
                     jnana_connections::acts::by_user(self.tab.entity_id(), jnana_connections::acts::Did::Queried, cx);
                 }
                 self.count_query_use(cx);
-                self.run_table(window, cx);
+                self.run_table_for(yours, window, cx);
             }
             None => {
                 let local = Some(self.query.clone());
@@ -151,6 +152,11 @@ impl ResultsControls {
     /// that ⌘↵, Copy SQL and Open as query are about the query shown; it says
     /// itself when it sends it ([`Self::table_run_sent`]).
     pub fn run_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_table_for(true, window, cx);
+    }
+
+    /// [`Self::run_table`], saying whether you asked or an agent did.
+    pub(super) fn run_table_for(&mut self, yours: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sql) = self.table_sql(cx) else { return };
         self.note_composed(&sql);
         let tab = self.tab.clone();
@@ -164,7 +170,7 @@ impl ResultsControls {
                     return;
                 }
                 tab.set_table_query_sql(sql, cx);
-                tab.run_table_query(window, cx);
+                tab.run_table_as(Some(yours), window, cx);
             });
         });
     }
