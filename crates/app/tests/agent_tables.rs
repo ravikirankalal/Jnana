@@ -973,8 +973,10 @@ fn a_step_along_the_trail_is_told_and_stops_the_next_call(cx: &mut TestAppContex
 }
 
 /// The user takes back the agent's only change: the transaction that held it
-/// is closed. The agent's next edit is told once that its change was rolled
-/// back; the one after asks as usual, waiting on nobody.
+/// is closed. The agent's next edit is told once; the one after asks as
+/// usual, waiting on nobody. The stand-in publishes no session events, so
+/// what is told here is the tab's own `tab_changed`; on a server's session
+/// the transaction's end says `transaction_lost` and why.
 #[gpui_kit::test]
 fn after_the_user_undoes_the_agents_only_change_its_next_edit_goes_on(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -990,7 +992,8 @@ fn after_the_user_undoes_the_agents_only_change_its_next_edit_goes_on(cx: &mut T
     pump(&ui, cx, |_| db.calls().iter().any(|c| c.starts_with("roll back")));
     assert!(!controls.read_with(cx, |c, _| c.agent_users_hand()), "nothing open is nobody's");
     let told = call(&ui, cx, &tab, "table_edit", set_name("x"));
-    assert_eq!(told["code"], "transaction_lost", "{told}");
+    assert_eq!(told["code"], "tab_changed", "{told}");
+    assert!(told["changed_since"].to_string().contains("the transaction ended"), "{told}");
     let task = asked(&ui, cx, &tab, "x");
     db.answer_row(&["1", "x"]);
     ui.click(cx, "table-agent-card-allow");
