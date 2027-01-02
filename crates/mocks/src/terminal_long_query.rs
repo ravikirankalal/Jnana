@@ -132,7 +132,7 @@ fn key(id: &str, what: &str) -> SharedString {
 }
 
 /// A statement as a block draws it in a pane with `room` characters in a row.
-fn statement(id: &str, sql: &str, room: usize, failed: Option<usize>, open: bool, cx: &App) -> StatementLines {
+pub(crate) fn statement(id: &str, sql: &str, room: usize, failed: Option<usize>, open: bool, cx: &App) -> StatementLines {
     let colours = highlights(sql, cx.theme());
     let mut start = 0;
     let rows = sql

@@ -4,7 +4,14 @@
 //! single control grants it). Nothing has run while it shows. It takes no
 //! keys of its own: the host wraps it in `CardKeys`.
 //!
-//! Not here: the changes' own rows (`DiffTable`), when a write asks and what
+//! The same card asks before an agent ends a transaction that holds changes of
+//! yours (board `shared-transaction`): [`WriteCard::commits`] and
+//! [`WriteCard::rolls_back`]. A rollback would lose them, so there Deny is the
+//! filled button, Allow is danger's outline, and no standing permission is
+//! offered.
+//!
+//! Not here: the changes' own rows (`DiffTable`), whose a transaction's changes
+//! are (`TxnParts`), when a write asks and what
 //! an answer does (the app), the terminal's card for a statement
 //! (`jnana-terminal`).
 
@@ -16,7 +23,7 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div};
 
-use crate::system::{DiffTable, Tag, Tone, words};
+use crate::system::{DiffTable, Tag, Tone, TxnParts, words};
 
 const ALWAYS_ALLOW: &str = "Always allow writes";
 
@@ -31,11 +38,21 @@ pub enum WriteAnswer {
 
 type OnAnswer = Rc<dyn Fn(WriteAnswer, &mut Window, &mut App)>;
 
+/// What is asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    Write,
+    Commit,
+    RollBack,
+}
+
 #[derive(IntoElement)]
 pub struct WriteCard {
     id: SharedString,
     title: SharedString,
+    asks: Asks,
     changes: Option<DiffTable>,
+    parts: Option<(SharedString, TxnParts)>,
     reason: SharedString,
     blocked: Option<SharedString>,
     on_answer: Option<OnAnswer>,
@@ -45,7 +62,21 @@ impl WriteCard {
     /// `title`: who wants to change what ("RaviBot wants to edit
     /// public.orders on Shop").
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), title: title.into(), changes: None, reason: SharedString::default(), blocked: None, on_answer: None }
+        Self { id: id.into(), title: title.into(), asks: Asks::Write, changes: None, parts: None, reason: SharedString::default(), blocked: None, on_answer: None }
+    }
+
+    /// It would commit the open transaction that holds `parts`. `does`: what
+    /// Allow does, and that it can't be undone.
+    pub fn commits(mut self, does: impl Into<SharedString>, parts: TxnParts) -> Self {
+        (self.asks, self.parts) = (Asks::Commit, Some((does.into(), parts)));
+        self
+    }
+
+    /// It would roll it back, and `parts` would be lost. `does`: what Allow
+    /// and what Deny does.
+    pub fn rolls_back(mut self, does: impl Into<SharedString>, parts: TxnParts) -> Self {
+        (self.asks, self.parts) = (Asks::RollBack, Some((does.into(), parts.losing())));
+        self
     }
 
     /// The call's changes, by row.
@@ -90,23 +121,39 @@ impl RenderOnce for WriteCard {
         let why = self.blocked.map(|why| {
             div().id(SharedString::from(format!("{id}-blocked"))).test_support().role(Role::Label).aria_label(why.clone()).text_color(Tone::Warning.fg(cx)).child(why)
         });
-        let allow = Button::new(SharedString::from(format!("{id}-allow"))).warning().xsmall().label("Allow").disabled(blocked).on_click(answer(WriteAnswer::Allow));
+        let (word, tone) = match self.asks {
+            Asks::Write => ("Write", Tone::Warning),
+            Asks::Commit => ("Commit", Tone::Warning),
+            Asks::RollBack => ("Roll back", Tone::Danger),
+        };
+        let loses = self.asks == Asks::RollBack;
+        let deny = Button::new(SharedString::from(format!("{id}-deny"))).xsmall().label("Deny").on_click(answer(WriteAnswer::Deny));
+        let deny = if loses { deny } else { deny.outline() };
+        let allow = Button::new(SharedString::from(format!("{id}-allow"))).xsmall().label("Allow").disabled(blocked).on_click(answer(WriteAnswer::Allow));
+        let allow = if loses { allow.danger().outline() } else { allow.warning() };
         // One kit split button, as on the terminal's card: the chevron only
         // opens the menu, so a standing permission takes two clicks.
         let always = on_answer.clone();
-        let allow = DropdownButton::new(SharedString::from(format!("{id}-always")))
-            .button(allow)
-            .xsmall()
-            .disabled(blocked)
-            .menu_accessibility_label(ALWAYS_ALLOW)
-            .dropdown_menu(move |menu, _, _| {
-                let always = always.clone();
-                menu.item(PopupMenuItem::new(ALWAYS_ALLOW).on_click(move |_, window, cx| {
-                    if let Some(handler) = &always {
-                        handler(WriteAnswer::Always, window, cx);
-                    }
-                }))
-            });
+        let allow = if loses {
+            allow.into_any_element()
+        } else {
+            DropdownButton::new(SharedString::from(format!("{id}-always")))
+                .button(allow)
+                .xsmall()
+                .disabled(blocked)
+                .menu_accessibility_label(ALWAYS_ALLOW)
+                .dropdown_menu(move |menu, _, _| {
+                    let always = always.clone();
+                    menu.item(PopupMenuItem::new(ALWAYS_ALLOW).on_click(move |_, window, cx| {
+                        if let Some(handler) = &always {
+                            handler(WriteAnswer::Always, window, cx);
+                        }
+                    }))
+                })
+                .into_any_element()
+        };
+        let (does, parts) = self.parts.unzip();
+        let does = does.map(|does| div().id(SharedString::from(format!("{id}-does"))).test_support().role(Role::Label).aria_label(does.clone()).child(does));
         v_flex()
             .id(id.clone())
             .test_support()
@@ -117,22 +164,26 @@ impl RenderOnce for WriteCard {
             .text_xs()
             .rounded(theme.radius)
             .border_1()
-            .border_color(Tone::Warning.line(cx))
+            .border_color(tone.line(cx))
             .child(
                 h_flex()
+                    .w_full()
                     .gap_2()
-                    .items_center()
-                    .child(Tag::new("Write").tone(Tone::Warning))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.title)),
+                    .items_start()
+                    .child(div().flex_none().child(Tag::new(word).tone(tone)))
+                    // In a narrow pane it wraps.
+                    .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.title)),
             )
+            .children(does)
             .children(self.changes)
+            .children(parts)
             .child(
                 h_flex()
                     .w_full()
                     .gap_2()
                     .items_center()
                     .child(v_flex().flex_1().min_w_0().child(words(reason).text_color(theme.muted_foreground)).children(why))
-                    .child(Button::new(SharedString::from(format!("{id}-deny"))).outline().xsmall().label("Deny").on_click(answer(WriteAnswer::Deny)))
+                    .child(div().flex_none().child(deny))
                     .child(div().flex_none().child(allow)),
             )
     }
@@ -176,5 +227,34 @@ mod tests {
             assert_eq!(window.find_all_by_role(Role::Menu).len(), 1, "the menu opened");
         });
         assert_eq!(got.borrow().len(), 2, "nothing answered");
+    }
+
+    /// Ending a transaction with changes of yours: a rollback says what is
+    /// lost and offers no standing permission; a commit keeps the menu.
+    #[gpui_kit::test]
+    fn ending_your_transaction_is_asked_with_its_parts(cx: &mut TestAppContext) {
+        use crate::system::TxnChange;
+
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let seen = got.clone();
+        let window = harness::mount_sized(cx, 420., 600., move |_, _| {
+            let parts = |id: &'static str| TxnParts::new(id).yours([TxnChange::new("DELETE FROM refunds", 3)]);
+            let seen = seen.clone();
+            v_flex()
+                .child(WriteCard::new("commit", "RaviBot wants to commit your change on Shop").commits("Allow saves it for good.", parts("saved")))
+                .child(WriteCard::new("back", "RaviBot wants to roll back your change on Shop").rolls_back("Deny keeps it.", parts("lost")).on_answer(move |a, _, _| seen.borrow_mut().push(a)))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("commit-does").label(), Some("Allow saves it for good."));
+            assert_eq!(window.find("saved-yours").label(), Some("Yours"));
+            assert_eq!(window.find("lost-yours").label(), Some("Yours, would be lost"));
+            let menu = |window: &mut Window, id: &'static str| window.within(id).try_find("popup").is_some();
+            assert!(menu(window, "commit-always") && !menu(window, "back-always"));
+        });
+        for click in ["back-deny", "back-allow"] {
+            harness::act(cx, window, |window, cx| window.click(click, cx));
+        }
+        assert_eq!(*got.borrow(), [WriteAnswer::Deny, WriteAnswer::Allow]);
     }
 }
