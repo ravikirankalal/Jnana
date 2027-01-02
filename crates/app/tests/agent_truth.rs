@@ -206,6 +206,29 @@ fn a_delete_card_does_not_take_text_typed_while_it_waited(cx: &mut TestAppContex
     assert!(path.exists(), "kept");
 }
 
+/// A file changed on disk while the delete card waits: the card says so and
+/// its Delete is off.
+#[gpui_kit::test]
+fn a_delete_card_says_the_file_changed_on_disk(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    hold(&ui, cx);
+    let open = json!({ "path": "agent-delete-disk.sql", "text": "select 1;", "connection": PROFILE_NAME, "reason": "Count" });
+    let opened = answer(&ui, cx, "open_file", open);
+    let file = ui.front(cx);
+    pump(&ui, cx, |cx| file.read_with(cx, |t, cx| t.sql(cx).contains("select 1;")));
+    let path = file.read_with(cx, |t, _| t.file_path().expect("a file").to_path_buf());
+    let delete = call(&ui, cx, "delete_file", json!({ "file": opened["handle"], "reason": "Not needed" }));
+    pump(&ui, cx, |cx| file.read_with(cx, |t, _| t.delete_asking().is_some()));
+    cx.update(|cx| file.update(cx, |t, cx| t.simulate_changed_on_disk("select 2;", cx)));
+    cx.run_until_parked();
+    assert!(ui.look(cx, |w, _| shown(w, "query-delete-held")), "the card says so");
+    ui.click(cx, "query-delete-confirm");
+    assert!(file.read_with(cx, |t, _| t.delete_asking().is_some()) && path.exists(), "Delete is off");
+    ui.click(cx, "query-delete-decline");
+    let out = wait_for(&ui, cx, delete);
+    assert_eq!(out["status"], "declined", "{out}");
+}
+
 /// A COMMIT with nothing open in the terminal is never a success.
 #[gpui_kit::test]
 fn a_commit_with_nothing_open_is_not_done(cx: &mut TestAppContext) {

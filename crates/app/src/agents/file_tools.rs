@@ -483,6 +483,11 @@ fn edit_args(args: &Value) -> Result<(usize, usize, String), AgentError> {
 async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     let (start, end, text) = edit_args(args)?;
+    // An edit now would mix a third text into the user's choice.
+    if cx.update(|cx| file.read(cx).changed_on_disk()) {
+        show(&file, t, cx)?;
+        return Err(changed_on_disk(&file, "nothing was edited", cx));
+    }
     // expect_version: the version the agent's line numbers come from.
     if let Some(expected) = str_arg(args, "expect_version") {
         let now = cx.update(|cx| text_version(&file.read(cx).sql(cx)));
@@ -542,6 +547,10 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // The lines come into view, selected, before they change.
     cx.update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.reveal_lines(start, end.max(start), window, cx))).map_err(window_gone)?;
     sleep(cx, LOOK).await;
+    if cx.update(|cx| file.read(cx).changed_on_disk()) {
+        finish(&file, ix, Some("not edited".into()), cx);
+        return Err(changed_on_disk(&file, "nothing was edited", cx));
+    }
     cx.update(|cx| super::session_state::news::agent_did(client, jnana_connections::acts::Did::Edited, file.entity_id(), cx));
     let edit = cx
         .update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.replace_lines(start, end, &text, window, cx)))
@@ -675,7 +684,7 @@ fn changed_on_disk(file: &Entity<QueryTab>, what: &str, cx: &mut AsyncApp) -> Ag
     cx.update(|cx| {
         file.update(cx, |f, cx| f.bring_file_bar_into_sight(cx));
         let name = name_of(file, cx);
-        err(Code::UnsavedChanges, format!("{name} changed on disk under unsaved edits, so {what}. The user chooses Reload or Keep mine in its tab; call again after that."))
+        err(Code::UnsavedChanges, format!("{name} changed on disk under unsaved edits, so {what}. The user chooses Reload or Keep mine in its tab; call again after that. read_file still works: it gives the tab's text, not the disk's."))
     })
 }
 

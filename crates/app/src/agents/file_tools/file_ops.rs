@@ -13,7 +13,7 @@ use jnana_query::QueryTab;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{begin_step, calm_strip, file_connection_gone, finish, readable_file, show, tab_connection};
+use super::{begin_step, calm_strip, changed_on_disk, file_connection_gone, finish, readable_file, show, tab_connection};
 use crate::agent_steps::AgentState;
 use crate::agents::errors::{AgentError, Code, bad_args, busy, err, still_opening, window_gone};
 use crate::agents::tools::{Res, own_terminal, sleep, str_arg};
@@ -44,6 +44,9 @@ pub(super) async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: 
         _ => readable_file(client, args, t, cx)?,
     };
     show(&file, t, cx)?;
+    if cx.update(|cx| file.read(cx).changed_on_disk()) {
+        return Err(changed_on_disk(&file, "nothing was deleted", cx));
+    }
     let (agent, label) = cx.update(|cx| {
         let h = Hub::global(cx).read(cx);
         (h.client_name(client).unwrap_or_default(), h.agent_label(client).unwrap_or_default())
@@ -189,6 +192,12 @@ pub(super) fn move_or_rename(client: ClientId, args: &Value, t: &Target, change:
         cx.update(|cx| ws.read(cx).all_query_tabs().into_iter().filter(|q| q.read(cx).file_path().is_some_and(|p| p == from)).collect());
     if cx.update(|cx| tabs.iter().any(|q| q.read(cx).is_running())) {
         return Err(busy("the file is running; wait for it (or stop it) before moving or renaming it"));
+    }
+    // Both texts stay the user's to choose from, under the name they know; a
+    // check still under way would not survive the path changing.
+    if let Some(held) = cx.update(|cx| tabs.iter().find(|q| q.read(cx).changed_on_disk()).cloned()) {
+        show(&held, t, cx)?;
+        return Err(changed_on_disk(&held, "nothing was moved or renamed", cx));
     }
     // Where it goes, checked before anything shows.
     let dir = match change {

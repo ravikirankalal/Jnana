@@ -359,10 +359,11 @@ fn an_agents_background_tab_leaves_the_chosen_table(cx: &mut TestAppContext) {
     assert_eq!(about(cx), (Some("orders".to_string()), false), "another tab in front");
 }
 
-/// A file changed on disk under the tab's text: the agent's save_file and
-/// run_file are refused with the reason, and the file stays as it is.
+/// A file changed on disk under the tab's text: whatever would write, run,
+/// edit, move or delete it is refused with the reason; the file and the
+/// tab's text stay as they are, and reading still works.
 #[gpui_kit::test]
-fn an_agent_neither_saves_nor_runs_over_a_file_changed_on_disk(cx: &mut TestAppContext) {
+fn an_agent_leaves_a_file_changed_on_disk_to_the_user(cx: &mut TestAppContext) {
     let ui = boot(cx);
     agent(&ui, cx);
     open_file(&ui, cx, "disk-agent.sql");
@@ -370,12 +371,17 @@ fn an_agent_neither_saves_nor_runs_over_a_file_changed_on_disk(cx: &mut TestAppC
     cx.update(|cx| tab.update(cx, |t, cx| t.simulate_changed_on_disk("select 2;", cx)));
     cx.run_until_parked();
     let path = tab.read_with(cx, |t, _| t.file_path().expect("a file").to_path_buf());
-    for tool in ["save_file", "run_file"] {
-        let out = answer(&ui, cx, tool, json!({ "file": "disk-agent.sql", "reason": "Keep it" }));
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    for tool in ["save_file", "run_file", "edit_file", "rename_file", "move_file", "delete_file"] {
+        let args = json!({ "file": "disk-agent.sql", "reason": "Keep it", "start_line": 1, "text": "select 3;", "new_name": "other", "folder": "sub" });
+        let out = answer(&ui, cx, tool, args);
         assert_eq!(out["code"], "unsaved_changes", "{tool}: {out}");
-        assert!(out.to_string().contains("changed on disk"), "{tool}: {out}");
+        assert!(out.to_string().contains("changed on disk") && out.to_string().contains("read_file"), "{tool}: {out}");
         assert_eq!(std::fs::read_to_string(&path).expect("the file"), "select 2;", "{tool}");
+        assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), text, "{tool}");
     }
+    let read = answer(&ui, cx, "read_file", json!({ "file": "disk-agent.sql" }));
+    assert!(read.to_string().contains("select 1;") && !read.to_string().contains("select 2;"), "the tab's text: {read}");
 }
 
 #[gpui_kit::test]
