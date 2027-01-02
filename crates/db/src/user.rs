@@ -701,13 +701,18 @@ impl UserSession {
     }
 
     /// MySQL, MariaDB: the server's last packet said a transaction is open
-    /// and Jnana tracks none. It is tracked from here; whether it was.
+    /// and Jnana tracks none. It is tracked from here, as the person's (no
+    /// agent may end it); whether it was.
     async fn adopt_unseen_txn(&self) -> bool {
         if self.engine() != Engine::MySql || self.in_transaction() || self.server_flag(false).await != Some(true) {
             return false;
         }
         self.actor.apply(session::Input::BeginImplicit);
-        self.in_transaction()
+        let open = self.snapshot().txn.map(|t| t.id);
+        if open.is_some() {
+            *self.persons_txn.lock() = open;
+        }
+        open.is_some()
     }
 
     /// Time left before the open transaction rolls back by itself.
@@ -804,13 +809,20 @@ impl UserSession {
             && !self.verify_safety().await;
         // So this statement is told as not run, never "may or may not".
         self.notice_cut();
+        // A transaction the server holds and Jnana didn't know of, found
+        // before this statement: this one didn't open it, so it is the
+        // person's. Found so, nothing of Jnana's own (START TRANSACTION,
+        // ROLLBACK) is sent into it either.
+        let found = source != gate::Source::Internal && purpose == session::Purpose::Statement && self.adopt_unseen_txn().await;
         let refusal = if source == gate::Source::Internal {
             None
+        } else if found && self.history_agent().is_some() {
+            Some(FOUND_OPEN.to_string())
         } else {
-            gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name)
+            gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name).map(|r| r.message)
         };
-        let (outcome, kind) = if let Some(r) = refusal {
-            (StreamOutcome::Error(r.message), Some(ErrorKind::Refused))
+        let (outcome, kind) = if let Some(message) = refusal {
+            (StreamOutcome::Error(message), Some(ErrorKind::Refused))
         } else if !self.actor.usable() {
             if self.profile().reconnect == ReconnectMode::Manual {
                 (StreamOutcome::Error(gate::session_lost_message(&name)), Some(ErrorKind::SessionLost))
@@ -829,10 +841,6 @@ impl UserSession {
             } else {
                 gate::guard(self.mode(), engine, stmt, gate::guard_class(stmt, class), in_txn)
             };
-            // Nothing of Jnana's own is sent into a transaction it didn't
-            // know of: its START TRANSACTION would commit it, its ROLLBACK
-            // undo it.
-            let guard = if guard != gate::Guard::None && self.adopt_unseen_txn().await { gate::Guard::None } else { guard };
             let (before, after) = gate::guard_statements(guard, engine);
             // The COMMIT is safe only where READ ONLY is held to: elsewhere
             // it could save a write, so ROLLBACK ends it.
@@ -916,7 +924,10 @@ impl UserSession {
                     }
                     // A read Jnana wrapped that tried to write: say how to
                     // run it.
+                    // Not where the connection is read-only: BEGIN changes
+                    // nothing there.
                     if guard == gate::Guard::ReadTxn
+                        && !self.mode().read_only
                         && let StreamOutcome::Error(e) = &mut outcome
                     {
                         gate::explain_read_only_refusal(e);
@@ -2433,6 +2444,10 @@ impl Drop for InUse {
 /// The run's note when Jnana rolled back the transaction its own BEGIN
 /// opened for a statement that failed.
 pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
+
+/// An agent's statement, when Jnana first finds a transaction already open as
+/// it is about to send it.
+const FOUND_OPEN: &str = "Not run: a transaction was already open here, which this statement didn't open, so it is the user's to commit or roll back. An agent runs nothing in it.";
 
 /// The same of a CALL or compound statement, which may have written before it
 /// failed.

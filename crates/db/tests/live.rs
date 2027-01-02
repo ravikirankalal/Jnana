@@ -5469,6 +5469,46 @@ fn live_mysql_a_transaction_a_set_opens_is_seen_and_left_alone() {
     });
 }
 
+/// On a read-only MySQL connection a read leaves no transaction behind, so
+/// nothing after it is said to have one open, for the user or an agent, and a
+/// later read sees what has been committed since.
+#[test]
+fn live_mysql_a_read_only_connection_holds_no_transaction_after_a_read() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let writer = connected(Engine::MySql).await;
+        done(&writer, "DROP TABLE IF EXISTS jnana_ro").await;
+        done(&writer, "CREATE TABLE jnana_ro (id int) ENGINE=InnoDB").await;
+        let mut p = profile(Engine::MySql);
+        p.read_only = true;
+        let reader = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        for sql in ["SELECT id FROM jnana_ro", "USE shop", "SET @x = 1"] {
+            script(&reader, sql, 10).await;
+            assert!(reader.snapshot().txn.is_none(), "{sql}");
+        }
+        done(&writer, "INSERT INTO jnana_ro VALUES (1)").await;
+        let got = script(&reader, "SELECT id FROM jnana_ro", 10).await;
+        assert_eq!(rows(&got[0]).row_count(), 1, "not the first read's snapshot: {got:?}");
+
+        let agent = jnana_db::AgentSession { name: "jnana live test".into(), read_only: true, ask_writes: false };
+        let defaults = jnana_db::console::ConsoleDefaults::native(Engine::MySql);
+        let t = step("open", writer.open_terminal_for(Borrower(9402), &defaults, Some(agent), Some("Qa31Bot"))).await.expect("open");
+        for who in [Agent, User] {
+            for sql in ["SELECT id FROM jnana_ro", "USE shop", "SET @x = 1"] {
+                ok_by(&t, who, sql).await;
+                // The user's own run is read-write, where SET opens nothing either.
+                assert!(t.snapshot().txn.is_none(), "{who:?}: {sql}");
+            }
+        }
+        done(&writer, "DROP TABLE jnana_ro").await;
+        step("close", reader.close()).await;
+        step("close", writer.close()).await;
+    });
+}
+
 /// A compound statement and a `DELIMITER` script, as typed.
 #[test]
 fn live_mariadb_compound_statements_and_delimiter() {

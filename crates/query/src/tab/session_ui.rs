@@ -1174,7 +1174,10 @@ impl QueryTab {
         let open = writers.is_some() || ConnectionRegistry::global(cx).read(cx).txn(key).is_some();
         let writers = writers.unwrap_or_default();
         let agents = !self.users_ran && writers.iter().all(Option::is_some) && (self.agents_txn || !writers.is_empty());
-        open && !agents
+        // One the session says is the person's, whatever run it was first
+        // seen at (found open on the server, MySQL).
+        let persons = || ConnectionRegistry::global(cx).read(cx).user_session(key).is_some_and(|s| s.persons_change_open());
+        open && (!agents || persons())
     }
 
     /// Whether an agent's run of statements `first..=last` (1-based) here

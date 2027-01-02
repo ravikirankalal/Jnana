@@ -760,7 +760,9 @@ fn fold(in_txn: bool, stmt: &str, engine: Engine, adds_begin: bool) -> bool {
 /// guard's ROLLBACK), and so does a PostgreSQL statement that cannot run in a
 /// transaction block (`VACUUM`…: Jnana asks before it, as for DDL that
 /// commits by itself). A read-only connection has the server's read-only
-/// mode and needs no wrap.
+/// mode and needs no wrap, but for a MySQL read: autocommit is off there too,
+/// so it is ended like any other, else it would leave a transaction open and
+/// later reads would see the first one's snapshot.
 ///
 /// A read pays no extra round trip when its text calls nothing that could
 /// write (keywords and listed built-ins only): PostgreSQL gets it alone, and
@@ -772,7 +774,8 @@ fn fold(in_txn: bool, stmt: &str, engine: Engine, adds_begin: bool) -> bool {
 /// typed SQL and Jnana's own, Production included.
 pub fn guard(mode: Mode, engine: Engine, stmt: &str, class: StatementClass, in_txn: bool) -> Guard {
     let caps = engine.capabilities();
-    if !mode.confirm_commits || mode.read_only || !caps.begins_explicitly || in_txn {
+    let ends_a_read = engine == Engine::MySql && class == StatementClass::Read;
+    if !mode.confirm_commits || mode.read_only && !ends_a_read || !caps.begins_explicitly || in_txn {
         return Guard::None;
     }
     if safety::outside_transaction_verb(stmt, engine).is_some() {
@@ -1256,7 +1259,9 @@ mod tests {
         for stmt in ["SELECT 1", "SELECT f()"] {
             for engine in [Postgres, MySql, Oracle] {
                 assert_eq!(sent(engine, stmt, true, CC), none, "{engine:?} in a transaction: {stmt}");
-                assert_eq!(sent(engine, stmt, false, RO), none, "{engine:?} read-only: {stmt}");
+                // MySQL's read is ended all the same: autocommit is off.
+                let read_only = if engine == MySql { sent(engine, stmt, false, CC) } else { none };
+                assert_eq!(sent(engine, stmt, false, RO), read_only, "{engine:?} read-only: {stmt}");
             }
             assert_eq!(sent(Oracle, stmt, false, CC), none, "{stmt}");
         }
