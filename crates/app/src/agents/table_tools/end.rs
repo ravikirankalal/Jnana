@@ -54,6 +54,8 @@ pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t
         let out = json!({ "status": "not_run", "message": "A change of yours has not run, so neither COMMIT nor ROLLBACK was sent; table_read shows where it stands." });
         return Ok(answered(client, &tab, step, out, cx));
     }
+    // The end is this agent's: told as such, never as somebody unknown.
+    cx.update(|cx| super::super::session_state::news::agent_did(client, jnana_connections::acts::Did::Ended, tab.entity_id(), cx));
     let outcome = loop {
         let outcome = cx.update(|cx| controls.read(cx).agent_end_outcome(&session));
         if outcome != AgentOutcome::Sending {

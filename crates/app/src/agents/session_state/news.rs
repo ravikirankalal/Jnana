@@ -813,24 +813,32 @@ pub(in crate::agents) fn for_step(client: ClientId, args: &Value, result: &Res, 
     (!events.is_empty()).then_some(Value::Array(events))
 }
 
-/// Whose the open writes of a file or table tab are, where its record says:
-/// its runs' (`None` the user's), else its grid edits'.
-fn writer_of(client: ClientId, tab: &Entity<QueryTab>, cx: &App) -> Option<&'static str> {
-    let runs = tab.read(cx).session_key(cx).and_then(|key| {
-        let transactions = jnana_query::txn::Transactions::try_global(cx)?;
-        let writers = transactions.read(cx).open(key)?.writers();
-        (!writers.is_empty()).then(|| writers.iter().any(Option::is_none))
-    });
-    if runs == Some(true) {
-        return Some("user");
-    }
-    let edits = super::super::table_tools::listed_transaction(client, tab, cx)?;
-    let changes = edits["changes"].as_object()?;
-    if changes.contains_key("user") {
-        Some("user")
+/// Whether the user wrote in a file tab's open transaction, by its runs'
+/// record (`None` the user's).
+fn writer_of(tab: &Entity<QueryTab>, cx: &App) -> Option<&'static str> {
+    let key = tab.read(cx).session_key(cx)?;
+    let transactions = jnana_query::txn::Transactions::try_global(cx)?;
+    let users = transactions.read(cx).open(key)?.writers().iter().any(Option::is_none);
+    users.then_some("user")
+}
+
+/// A table tab's open transaction as its own answers tell it (the table's
+/// edits, `table_tools::state`), so that `now` and `table_read` never
+/// disagree on whose it is or how it ends.
+fn table_open(client: ClientId, tab: &Entity<QueryTab>, cx: &App) -> Option<Value> {
+    let mut open = super::super::table_tools::listed_transaction(client, tab, cx)?;
+    let changes = open["changes"].as_object()?;
+    let by = if changes.contains_key("user") {
+        "user"
+    } else if changes.keys().all(|k| k == "you") {
+        "agent"
     } else {
-        changes.keys().all(|k| k == "you").then_some("you")
-    }
+        "another_agent"
+    };
+    let writes: u64 = changes.values().filter_map(Value::as_u64).sum();
+    open["opened_by"] = json!(by);
+    open["writes"] = json!(writes);
+    Some(open)
 }
 
 /// `now`: the connections, tabs, transactions and questions of `client`'s
@@ -916,7 +924,11 @@ fn now(client: ClientId, listed: bool, t: &Target, cx: &mut App) -> Value {
             title: f.title().to_string(),
             kind: if f.is_table_tab() { "table" } else { "file" },
             running: f.is_running(),
-            open: f.connection(cx).and_then(|c| super::super::tools::transaction_of(f.session_key(cx), c, cx)),
+            open: f
+                .is_table_tab()
+                .then(|| table_open(client, tab, cx))
+                .flatten()
+                .or_else(|| f.connection(cx).and_then(|c| super::super::tools::transaction_of(f.session_key(cx), c, cx))),
             waits,
             session,
         });
@@ -929,8 +941,9 @@ fn now(client: ClientId, listed: bool, t: &Target, cx: &mut App) -> Value {
             let by = match open["opened_by"].as_str() {
                 Some("agent") => "you",
                 Some("user") => "user",
-                // A file or table tab: by who wrote in it.
-                _ => files.iter().find(|f| f.entity_id().as_u64() == tab.id).and_then(|f| writer_of(client, f, cx)).unwrap_or("not known"),
+                Some("another_agent") => "agent",
+                // A file tab: by who wrote in it.
+                _ => files.iter().find(|f| f.entity_id().as_u64() == tab.id).and_then(|f| writer_of(f, cx)).unwrap_or("not known"),
             };
             let next = open["next"].as_str().unwrap_or("COMMIT or ROLLBACK");
             Some(json!({ "where": tab.title, "by": by, "writes": open["writes"], "rows": open["rows_changed"], "next": next }))

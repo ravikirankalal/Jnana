@@ -519,6 +519,34 @@ fn an_allowed_edit_runs_and_the_agent_commits_it(cx: &mut TestAppContext) {
     assert_eq!((calls.first().map(String::as_str), calls.last().map(String::as_str)), (Some("begin for RaviBot"), Some("commit for RaviBot")), "{calls:?}");
 }
 
+/// `now` says of the agent's own open change what the table's answers say,
+/// and its own commit is never news from nobody.
+#[gpui_kit::test]
+fn the_agents_own_open_change_and_commit_are_told_as_its_own(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let task = asked(&ui, cx, &tab, "x");
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    finish(&ui, cx, task);
+
+    let read = read_told(&ui, cx, &tab);
+    assert_eq!(read["transaction"]["next"], "table_commit", "{read}");
+    let open = &read["now"]["transactions"][0];
+    assert_eq!((&open["by"], &open["next"], &open["writes"]), (&json!("you"), &json!("table_commit"), &json!(1)), "{read}");
+
+    let out = told(&ui, cx, "table_commit", json!({ "file": tab.entity_id().as_u64(), "reason": "Keep it" }));
+    assert_eq!(out["status"], "committed", "{out}");
+    assert!(news(&out).iter().all(|n| !n.contains("committed")), "its own act is no news: {out}");
+    // The session's end, as the server's events arrive after the answer.
+    let txn = jnana_db::TxnId::for_test(9);
+    session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn))]);
+    session(cx, vec![jnana_db::SessionEvent::TxnCommitted(txn), published(2, jnana_db::Link::Connected, None)]);
+    let after = read_told(&ui, cx, &tab);
+    assert!(news(&after).iter().any(|n| n.starts_with("agent: the open transaction was committed")), "{after}");
+}
+
 /// Deny runs nothing, and `table_review` says it is gone.
 #[gpui_kit::test]
 fn a_denied_edit_runs_nothing(cx: &mut TestAppContext) {
