@@ -2,7 +2,7 @@
 
 **What this is for.** The two places where a fault costs the most: an agent in the user's transaction, and the user's typed text. Each row is one case with its one right outcome, and each row is a test. The outcome follows the user's rules: what an agent does is seen and told truthfully, in doubt a transaction is the user's, and typed text is never lost.
 
-**Who adds rows.** Whoever finds a fault adds its row, before the cure. Whoever changes a rule here changes the row first, in the same branch. A builder who writes the test updates **Today**. A row is never removed because it is rare. Numbers are never used again.
+**Who adds rows.** Whoever finds a fault adds its row, before the cure. Whoever changes a rule here changes the row first, in the same branch. A builder who writes the test updates **Today**. A row is never removed because it is rare; it goes when its rule goes. Numbers are never used again.
 
 **Where a test belongs**
 
@@ -30,16 +30,7 @@ States were filled in on 2 January 2027 (alpha.40) by reading the tests, not by 
 ## A. Whose transaction is open, and what an agent may do in it
 
 **Three outcomes stand for the usual answers:**
-- **Shared:** in a **terminal** you and agents work in one transaction (#282, decided by the user on 2 January 2027). An agent's reads and writes run in it; its writes ask as always. What would **end** it goes through one of three doors:
-
-| Door | What goes through it | With something of yours in it | With nothing of yours in it |
-|---|---|---|---|
-| **Saves** | COMMIT, and everything that commits by itself | "Always allow": at once. Else a card that shows what would be saved, yours included | as in its own |
-| **Loses** | ROLLBACK, ROLLBACK TO before a change of yours, `wait_transaction` with rollback | always a card that says what would be lost, also with "Always allow" | as in its own |
-| **Can't tell** | what may hide a COMMIT or ROLLBACK, such as a procedure | as **Saves** (the user, ?5): "Always allow" is enough. Else a card that says that Jnana can't see what it does | as in its own |
-
-The menu on a card says **Always allow writes and commits**, and that is what "Always allow" means here. An agent that was allowed before commits were part of it is asked once more before it ends something of yours (T104). An explicit ROLLBACK always asks.
-
+- **Shared:** in a **terminal** you and agents work in one transaction (#282, decided by the user on 2 January 2027). **Without the write permission an agent only reads plainly there; everything else gets the ordinary write prompt. With it, everything runs** (COMMIT and ROLLBACK too). One exception: its `BEGIN` or `START TRANSACTION` isn't sent inside an open transaction.
 - **Yours:** in a **file or table tab**, as before. The agent's reads, writes, ROLLBACK and closing are refused, nothing is sent, and it is told that the transaction is the user's. Its COMMIT waits for the user.
 - **Its own:** the agent's reads, writes, COMMIT and ROLLBACK run, and are told as its own.
 
@@ -67,7 +58,7 @@ In A1 and A2, **yours** means for a terminal: shared, with something of yours in
 | T12 | The agent sends `COMMIT AND CHAIN` (MySQL, PostgreSQL), or DDL that commits, in its own | the next one is its own too | S | **none** |
 | T13 | The agent types `BEGIN` as a guest in your terminal, and goes on in its next call | its own, as long as you change nothing in it | A | **FAILS** #267: told that it is the user's |
 | T14 | Jnana began it for a statement that then failed, or only read | ended at once; nothing stays open, for you or the agent | S | **part**: `a_mistyped_statement_leaves_no_transaction_behind` (PostgreSQL), `live_mariadb_a_program_that_only_reads_leaves_nothing_to_commit` |
-| T15 | One that nobody saw open is found right before the agent's statement | yours, what it holds isn't known. In a terminal the statement runs in it, and ending it takes a card that says so; in a file or table tab it is not sent and the agent is told | S, MySQL and MariaDB | **none** |
+| T15 | One that nobody saw open is found right before the agent's statement | yours, what it holds isn't known. In a terminal it is judged as in any transaction of yours; in a file or table tab it is not sent and the agent is told | S, MySQL and MariaDB | **none** |
 | T16 | The same while the server left a ping unanswered | as T15, asked again once it answers | S, MySQL and MariaDB | **FAILS** #267: the agent's statement counts as the opener |
 | T17 | A table tab's edit opens it, yours or the agent's | whose edit it was; no agent edits, commits or undoes on top of yours | S | **real**: `live_edit_transaction` |
 
@@ -93,19 +84,16 @@ T29 to T37 are about a terminal, changed by #282; T38 and T39 keep files and tab
 
 | Id | The agent… | Right outcome | Level | Today |
 |---|---|---|---|---|
-| T29 | reads, in your terminal or its own | runs; your change stays open and untouched, also when the read fails (A6) | S | **none**; old rule: `an_agent_ends_nothing_of_the_users_transaction` |
-| T30 | writes | asks as any write; Allow or "Always allow" runs it inside the same transaction and saves nothing. The card says that it joins your open transaction, and on MySQL and MariaDB in one line that a deadlock there can undo your changes too | S | **none**; old rule: as T29 |
-| T31 | sends COMMIT, alone or last | "Always allow": goes at once, yours with it, and both are told what was saved. Else the card; until Allow nothing is saved, and the agent hears "waits", never "done" | S | **part**: the door in the session, `live_t29_t31_t33_t77_the_doors`, not run yet; no card, and the app still refuses every send; old rule: `an_agents_commit_waits_when_the_user_wrote_too` |
-| T32 | sends COMMIT in the middle or at the end of an input with writes | one card for the whole input, before anything of it is sent: what it writes, and that it saves yours too. A failing statement before the COMMIT stops the input, and the COMMIT isn't sent | S | **part**: the permission holds through the card's own writes, `live_t32_a_permission_outlives_the_agents_own_writes`, not run yet; old rule: `confirm_commits_holds_the_agent_s_commit` |
-| T33 | sends ROLLBACK | always a card that says what would be lost; Deny leaves everything as it was | S | **part**: as T31, refused where the card will be |
-| T34 | sends what may hide an end: T72, T73 | the door "can't tell": with "Always allow" it runs, else a card | S | **none**; old rule: as T29 |
-| T35 | calls `wait_transaction` with `rollback: true` | the same card as T33, judged once what you run has answered | A | **part**: the session refuses it (`UserSession::rollback_for`), `live_t35_an_agents_rollback_waits_for_what_you_run_and_is_refused`, not run yet; the app doesn't ask it yet; old rule: as T29 |
+| T29 | reads plainly, in your terminal or its own | runs; your change stays open and untouched, also when the read fails (A6) | S | **part**: `live_t29_t31_t33_t77_the_one_rule`, not run yet |
+| T30 | writes | asks as any write; allowed, it runs inside the same transaction and saves nothing | S | **part**: as T29 |
+| T31 | sends anything else: COMMIT, ROLLBACK, SAVEPOINT, SET, KILL, a CALL or block | without the write permission the ordinary write prompt, and until it is answered nothing runs; with it, it runs. An agent's ROLLBACK of your changes tells you, with your statements to run again | S | **part**: as T29; old rules: `an_agents_commit_waits_when_the_user_wrote_too`, `confirm_commits_holds_the_agent_s_commit` |
+| T35 | calls `wait_transaction` with `rollback: true` | as its ROLLBACK, judged once what you run has answered | A | **part**: `live_t35_an_agents_rollback_waits_for_what_you_run_and_is_refused`, not run yet |
 | T36 | closes the terminal, also with `force` | refused, no card: the terminal is where your change can be seen and ended. The agent is told to COMMIT or ROLLBACK first, each through its door | A | **imitated**: `an_agent_cannot_force_close_over_the_persons_open_change` |
 | T37 | calls `stop` while your statement runs | your statement goes on, and the agent is told so | A | **imitated**: `an_agents_stop_leaves_the_persons_statement_running` |
 | T38 | runs a file, or one statement of it, in a file tab with a transaction of yours | refused, with its line in Activity | A, then S | **imitated**: `a_file_run_sends_nothing_into_the_users_transaction` |
 | T39 | edits, commits or undoes in a table tab | waits or is refused with no card; never ends yours | A | **imitated** through the tools: `the_users_transaction_is_the_users` (the session itself: T17) |
 | T40 | disconnects, or you release it | the transaction stays open, its changes and yours in it; its waiting card closes as not answered | A | **none** |
-| T41 | is another agent than the one whose changes are in it | nothing of yours in it: may commit or roll it back (the user, ?2), and the first agent is told who did. Something of yours: the doors, as for any agent | S | **none** |
+| T41 | is another agent than the one whose changes are in it | nothing of yours in it: may commit or roll it back (the user, ?2), and the first agent is told who did. Something of yours: as for any agent | S | **none** |
 
 ### A4. What an agent may do in its own
 
@@ -120,8 +108,8 @@ T29 to T37 are about a terminal, changed by #282; T38 and T39 keep files and tab
 
 | Id | When | Right outcome | Level | Today |
 |---|---|---|---|---|
-| T46 | You open one during the agent's preview pause | file tab: refused right before the send. Terminal: the statement runs in it, judged by the doors as it is sent, not as the pause began (#282) | S | **none**; old rule: as T29 |
-| T47 | You open one while the agent's write card waits, then press Allow | file tab: not sent, and the answer says why. Terminal: the write runs in it, for it saves nothing; an input that also ends it is not sent and its card shows the new state (T84) (#282) | S | **none** |
+| T46 | You open one during the agent's preview pause | file tab: refused right before the send. Terminal: judged as it is sent, not as the pause began (#282) | S | **none** |
+| T47 | You open one while the agent's write card waits, then press Allow | file tab: not sent, and the answer says why. Terminal: it runs in it (#282) | S | **none** |
 | T48 | You open one between two parts of the agent's file run | the rest is not sent and is listed as not run | A, then S | **none** |
 | T49 | You roll back while the agent's next write waits behind it | that write is not sent, also where it builds on your changes and its own together | S | **part**: PostgreSQL only, `live_a_run_that_builds_on_a_rolled_back_transaction_is_not_sent` |
 | T50 | You roll back the agent's between two of its calls | its next write or COMMIT is refused once and told; a read goes | A | **imitated**: `a_commit_after_a_rollback_behind_the_agent_is_refused_once`, `a_read_goes_through_and_the_next_write_does_not` |
@@ -147,7 +135,6 @@ On PostgreSQL one failing statement breaks the whole transaction. So Jnana sets 
 | T63 | A read or write of the agent's fails on PostgreSQL | only that statement is undone; yours stays open and a write of yours after it works. The agent gets the server's error, and that the transaction goes on. Not after a conflict with another session (SQLSTATE 40001, SERIALIZABLE and REPEATABLE READ): going back works, and the COMMIT may still fail and lose everything, so that is what is said. You see the failed block, nothing else | S, PostgreSQL | **part**: `live_t63_t64_t65_postgres_an_agents_failure_costs_only_itself`, `live_t63_a_conflict_is_not_told_as_going_on`, `live_t63_an_error_past_the_row_limit_is_a_failure` (an error among the rows dropped past the limit is the statement's failure all the same), not run yet |
 | T64 | The same where you typed only `BEGIN`, or your last statement was a read | as T63: your transaction isn't broken either | S, PostgreSQL | **part**: as T63 |
 | T65 | The agent sends SAVEPOINT, RELEASE or ROLLBACK TO itself | works as typed. Releasing Jnana's savepoint would take the agent's along, and its ROLLBACK TO takes Jnana's away: after a success none of these three is followed by a release | S, PostgreSQL | **part**: as T63 |
-| T66 | The agent names a savepoint as one of yours is named, or releases one of yours | not sent, told to take another name: on MySQL and Oracle it would move yours (on PostgreSQL it would shadow it, yours being kept under the new one), and a release would take your way back. MySQL and MariaDB take names without regard to case; so does Jnana everywhere, quoted ones too | S | **part**: `live_t66_an_agent_cannot_move_or_release_your_savepoint`, `live_t66_your_savepoint_before_any_write`, not run yet |
 | T67 | The agent sends what PostgreSQL refuses in a transaction: VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE | not sent; told that it needs the open transaction ended first, and whose changes are in it | S, PostgreSQL | **none** |
 | T68 | Going back to Jnana's savepoint fails, is not answered, or the connection is lost in between | never told that yours is kept: told as lost, or as not known until the server answers | S, PostgreSQL | **none** |
 | T69 | You stop the agent's statement | only that statement ends; yours stays open, on every server | S | **part**: `live_t69_stopping_an_agents_statement_keeps_yours` (PostgreSQL, MySQL), not run yet |
@@ -159,59 +146,32 @@ On PostgreSQL one failing statement breaks the whole transaction. So Jnana sets 
 
 | Id | The agent sends, with something of yours in it | Right outcome | Level | Today |
 |---|---|---|---|---|
-| T72 | MySQL, MariaDB: a CALL, EXECUTE of a prepared statement, `BEGIN NOT ATOMIC`, an executable comment. Oracle: a PL/SQL block, CALL, EXEC | the door "can't tell". "Always allow": it runs at once. Else a card: "This may commit or roll back your 2 changes; Jnana can't see what it does." Either way the server is asked afterwards: if it ended the transaction, you are told at once and in front, with your statements listed, and whether they were saved or lost only where that is known | S, not PostgreSQL | **part**: the door, as T71; the session keeps that it ended, with your statements; nothing is drawn. One that ends it and writes on, leaving another open: `live_t72_a_procedure_that_commits_and_writes_on_is_seen`, not run yet |
-| T73 | PostgreSQL: a DO block or CALL | no such card: inside a transaction the server refuses a COMMIT or ROLLBACK in it, and T63 catches the error | S, PostgreSQL | **none** |
-| T74 | A function in a SELECT, on any server | no end can hide there; whether it wrote may be unknown, which changes what the transaction holds, not the door | S | **none** |
-| T75 | MySQL, Oracle: DDL, TRUNCATE, RENAME, GRANT, ANALYZE TABLE, LOCK TABLES, SET PASSWORD and the rest of the one list (`implicit_commit`) | the door "saves", and one card for both: what it does, and that it first saves yours. It saves them even when the statement itself then fails (the table exists, a right is missing, a LOCK TABLES or ALTER waits in vain): told as saved, never as still open. Some of the list commit nothing (UNLOCK TABLES with nothing locked, CACHE INDEX and LOAD INDEX on MariaDB, a private temporary table on Oracle): one card too many there. What an executable comment does depends on the server and its version | S, not PostgreSQL | **part**: the failed one on MySQL, `live_t75_a_failed_statement_that_commits_has_saved_your_rows`, not run yet |
+| T72 | MySQL, MariaDB, Oracle: a CALL or block in a transaction | afterwards the transaction says that what is in it isn't known, as it may have ended yours and begun another. Gone, you are told with your statements listed | S, not PostgreSQL | **part**: `live_t72_after_a_procedure_what_is_open_is_not_known`, not run yet |
+| T73 | PostgreSQL: a DO block or CALL | inside a transaction the server refuses a COMMIT or ROLLBACK in it, and T63 catches the error | S, PostgreSQL | **none** |
+| T74 | A function in a SELECT, on any server | no end can hide there; whether it wrote may be unknown, which changes what the transaction holds | S | **none** |
+| T75 | MySQL, Oracle: a statement that commits by itself (`implicit_commit`) | it saves your changes even when it then fails (the table exists, a right is missing, a LOCK TABLES or ALTER waits in vain): told as saved, never as still open | S, not PostgreSQL | **part**: MySQL, `live_t75_a_failed_statement_that_commits_has_saved_your_rows`, not run yet |
 | T76 | PostgreSQL: DDL, TRUNCATE | a write like any: waits for COMMIT, ends nothing | S, PostgreSQL | **none** |
-| T77 | `BEGIN` / `START TRANSACTION` | PostgreSQL: the server only warns; nothing ends, and the agent is told that it goes on in the open one. MySQL: it would be a COMMIT. **Not sent**, also with "Always allow"; the agent is told that one is open and that it goes on in it (?6). The same for what sets how a shared transaction or your next ones run, also with nothing of yours in it yet: `BEGIN READ ONLY` (on PostgreSQL your later writes would fail), `SET TRANSACTION`, `SET SESSION CHARACTERISTICS` | S, not Oracle | **part**: `live_t29_t31_t33_t77_the_doors`, `live_t77_an_agent_doesnt_set_how_your_transaction_runs`, not run yet |
-| T78 | `BEGIN; UPDATE …; COMMIT` in one input | the COMMIT is over yours too: T32, never taken for the agent's own because it typed `BEGIN` | S, not Oracle | **none** |
-| T79 | `COMMIT AND CHAIN`, `END`; `ROLLBACK AND CHAIN`, `ABORT`; PostgreSQL's `PREPARE TRANSACTION` | the first two by "saves", the next two by "loses", the last always a card: it sets your changes aside, neither saved nor lost | S | **none** |
-| T80 | `SET autocommit = 1` on MySQL; an executable comment that says what it does | the first commits what is open: "saves"; `/*! COMMIT */` by "saves"; `/*! ROLLBACK */` by "loses", for it is an explicit ROLLBACK, whatever the server's version makes of it; one that can't be read by "can't tell". Your `SET @id = f()` is a change of yours, not counted | S, MySQL and MariaDB | **part**: `live_t80_what_mysql_ends_a_transaction_by`, not run yet |
-| T81 | SHUTDOWN, or a KILL that may be of this connection: any but KILL QUERY and one of a plainly written other id | the door "loses" | S, MySQL and MariaDB | **part**: `live_t81_an_agents_kill_is_the_loses_door`, not run yet |
+| T77 | `BEGIN` / `START TRANSACTION` | **not sent**, also with the write permission: agents type it from habit, and on MySQL it would save your work by accident. The agent is told that one is open and that it goes on in it | S, not Oracle | **part**: `live_t29_t31_t33_t77_the_one_rule`, not run yet |
 | T82 | COMMIT, and the server refuses it for a deferred rule that the agent's own change breaks | your changes aren't lost with it: before such a COMMIT the deferred rules are checked inside the transaction (`SET CONSTRAINTS ALL IMMEDIATE`, behind a savepoint that is gone back to either way: a failure breaks a PostgreSQL transaction, and rules left immediate would refuse your next deferred row). Broken: no COMMIT is sent, the transaction stays open, both are told which rule | S, PostgreSQL and Oracle | **part**: `live_t82_a_deferred_rule_costs_you_nothing` (PostgreSQL, Oracle), not run yet; only the agent is told |
 | T83 | COMMIT, and it still fails or isn't answered | never "saved". Rolled back by the server: told to you in front as T70. Not known: told as not known | S | **none** |
 
-### A8. Between the card and Allow (#282)
-
-The card is for what it showed. The session keeps a count that moves with each change, and the permission carries the count it was given for. Both are compared right before the send, under the run lock. What the allowed agent changes with the other statements on the card doesn't spend it, so a card for `UPDATE …; COMMIT` holds for both (T32). The permission is for that door and that statement, once: a card for a COMMIT lets no ROLLBACK through, and no second COMMIT (`live_t84_a_word_is_for_one_statement_once`).
-
-| Id | While a card of a door waits | Right outcome | Level | Today |
-|---|---|---|---|---|
-| T84 | You, or another agent, change something in the transaction | Allow for the old card sends nothing. The card shows the new content with "Changed since you were asked" and waits for a new press; a press in the moment of the change doesn't count | S | **part**: the count in the session, `live_t84_t88_a_permission_is_good_for_what_was_seen`, not run yet; no card |
-| T85 | You commit it yourself | the card closes; the agent is told that you committed, its changes too, and sends nothing | A | **none** |
-| T86 | You roll it back, or the idle time runs out | the card closes; the agent is told that its changes are gone. A COMMIT card never ends up committing a later transaction | S | **none** |
-| T87 | The connection is lost | as T86, and you are told what was lost | A | **none** |
-| T88 | You only read, scroll, or type without running | the card stays as it is | A | **part**: a read leaves the count, as T84 |
-| T89 | You turn "Always allow" on or off | on: the waiting card still waits for you. Off: a COMMIT not yet sent asks | A | **none** |
-| T90 | Deny, or nobody answers | nothing sent, the transaction stays open with everything in it, the agent hears which of the two | A | **none** |
-| T91 | The terminal was busy with your statement when the agent's COMMIT came | the agent is told that your statement runs; nothing of its is kept to go later unasked | A | **none** |
-
 ### A9. Savepoints (#282)
-
-What counts is what would be lost, not who set the savepoint.
 
 | Id | Case | Right outcome | Level | Today |
 |---|---|---|---|---|
-| T92 | The agent goes back to a savepoint, and only its own changes came after it | goes, as in its own; yours before it stay | S | **part**: `live_t92_t93_a_savepoint_with_something_of_yours_behind_it`, not run yet |
-| T93 | The agent goes back to a savepoint, and a change of yours came after it | the door "loses", and the card names only that part | S | **part**: as T92; the card's data lists all of yours, not that part alone |
 | T94 | You go back to a savepoint, and changes of the agent's came after it | goes; the agent is told once that they are gone, and its next write that builds on them isn't sent | S | **none** |
-| T95 | The same, and it can't be told whose uncounted write came after it | taken as yours | S | **none** |
 
 ### A10. What you and the agent read (#282)
 
 | Id | Where | Right outcome | Level | Today |
 |---|---|---|---|---|
 | T96 | The bar, with changes of both | "3 changes: 2 yours, 1 RaviBot's"; uncounted ones are said beside it, never as a number; locks are said as locks | A | **none** |
-| T97 | The bar, a SELECT of yours with `count(*)` in the agent's transaction on MySQL | nothing of yours. Today any `(` in a SELECT counts as a possible write on MySQL, which would raise a card on a normal day | S, MySQL and MariaDB | **part**: `live_t97_your_count_in_the_agents_raises_no_door`, not run yet; no bar |
-| T98 | The card of a door | the verb as sent, the connection (Production in its colour, no other rule), each change with its author, yours first, and how many more. The menu offers "Always allow writes and commits" on a card of "saves" and "can't tell", never on one of "loses", as it wouldn't cover that | A | **none** |
+| T97 | The bar, a SELECT of yours with `count(*)` in the agent's transaction on MySQL | nothing of yours | S, MySQL and MariaDB | **part**: `live_t20_a_read_after_anothers_write_is_no_change` covers the like; no bar |
 | T99 | Blocks and Activity | each statement under who ran it. The end says who ended it and by what right: "RaviBot committed it · you allowed it", "· Always allow"; a card's Allow never makes it "you committed" | A | **none** |
 | T100 | The agent's answers and news | its own changes and yours counted apart, what ended them and who; "done" only for what is saved | A | **none**; also #212 |
 | T101 | An agent's COMMIT went at once by "Always allow" with yours in it | you are told without asking: a line in the terminal and in Activity, "RaviBot committed 3 changes, 2 of them yours" | A | **none** |
 | T102 | You close, disconnect or quit, or the idle time runs out, with changes of both | asked and told as today, with both counts; an agent's statement starts the idle time again, as yours does | A | **none** |
 | T103 | An agent limited to reading, in a transaction that can write | refused as today: on that session the server can't be held to reading | S | **none** |
-| T104 | An agent allowed by "Always allow writes" from before commits were part of it sends a COMMIT, or what may hide one, over something of yours | asked once more, with a card that says that "Always allow" would now cover commits too. Its writes go on without a card. Allow: this once; "Always allow writes and commits": from now on; Deny: asked again the next time | A | **none** |
-| T105 | The same, kept over a restart and read by an older Jnana | the old permission never widens by itself: what isn't known to cover commits doesn't | F | **part**: `an_old_always_allow_covers_no_commit`, not run yet; nothing asks "once more" yet (T104) |
 
 ---
 
@@ -328,5 +288,5 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 2. **?2 (T41)** Answered: any agent may end what another agent left open. The line runs between the user and agents.
 3. **?3 (F18)** Answered (#279): the tab takes the new text quietly and keeps yours in Undo; only text not yet saved asks.
 4. **?4 (T70)** Answered: agents write in your open transaction on MySQL too, and the write card says in one line that a deadlock can undo your changes.
-5. **?5 (T72)** Answered: "Always allow" is enough for a procedure or block that may hide an end, as for a COMMIT. An explicit ROLLBACK always asks.
+5. **?5** Replaced: there is no question of its own for a COMMIT, a ROLLBACK or what may hide one (the user, 2 January 2027): the write permission decides.
 6. **?6 (T77)** Decided with the design: `START TRANSACTION` is not sent, and the agent goes on in the open transaction.

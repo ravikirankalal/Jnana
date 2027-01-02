@@ -360,16 +360,6 @@ impl Session {
         self.inner.lock().core.committed(txn)
     }
 
-    /// [`SessionCore::takes_persons_savepoint`].
-    pub(crate) fn takes_persons_savepoint(&self, stmt: &str) -> bool {
-        self.inner.lock().core.takes_persons_savepoint(stmt)
-    }
-
-    /// [`SessionCore::rolls_back_yours`].
-    pub(crate) fn rolls_back_yours(&self, stmt: &str) -> bool {
-        self.inner.lock().core.rolls_back_yours(stmt)
-    }
-
     pub(crate) fn gate_state(&self) -> GateState {
         self.inner.lock().core.gate_state()
     }

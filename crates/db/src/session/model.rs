@@ -185,8 +185,6 @@ pub struct Share {
     /// They changed a setting of the session in it (PostgreSQL takes it back
     /// with a rollback).
     pub setting: bool,
-    /// How much of [`Held::changes`] is an agent's own.
-    pub(super) changes: u64,
 }
 
 /// One counted write: its statement, whose it was (`None`: Jnana's), whether
@@ -207,18 +205,10 @@ pub struct Held {
     pub opened_by: Option<Party>,
     /// One entry per party with something in it, in the order they came.
     pub shares: Vec<Share>,
-    /// Goes up whenever anything that can be lost or saved is added or taken
-    /// back: a permission is good for exactly one of these.
-    pub(super) changes: u64,
-    /// The same of the person's part alone: what a savepoint can tell its
-    /// going back would take.
-    pub(super) yours_changes: u64,
     /// The server has said, or may now say, that this transaction wrote
     /// (PostgreSQL and Oracle keep its id after a write that was undone): its
     /// saying so again tells nothing of the statement just run.
     pub(crate) server_wrote: bool,
-    /// The cards whose word has been used.
-    pub(super) spent: Vec<u64>,
 }
 
 impl Held {
@@ -232,29 +222,12 @@ impl Held {
         self.shares.iter().any(|s| &s.by == by && s.released)
     }
 
-    /// Counts a change of `by`'s part (`None`: Jnana's, taken as the
-    /// person's).
-    pub(super) fn changed(&mut self, by: Option<&Party>) {
-        self.changes += 1;
-        match by {
-            Some(agent @ Party::Agent(_)) => self.share(agent).changes += 1,
-            _ => self.yours_changes += 1,
-        }
-    }
-
-    /// The changes counted that aren't `agent`'s own: what spends a
-    /// permission given to it. What it let go of counts among them.
-    pub(super) fn changes_but(&self, agent: &Party) -> u64 {
-        let own: u64 = self.shares.iter().filter(|s| &s.by == agent && !s.released).map(|s| s.changes).sum();
-        self.changes - own
-    }
-
     /// The share `by`'s next statement goes into, called by its latest name.
     pub(super) fn share(&mut self, by: &Party) -> &mut Share {
         let at = match self.shares.iter().position(|s| &s.by == by && !s.released) {
             Some(at) => at,
             None => {
-                self.shares.push(Share { by: by.clone(), released: false, ran: false, wrote: false, uncounted: false, locked: false, setting: false, changes: 0 });
+                self.shares.push(Share { by: by.clone(), released: false, ran: false, wrote: false, uncounted: false, locked: false, setting: false });
                 self.shares.len() - 1
             }
         };
@@ -384,13 +357,9 @@ pub(super) struct SavepointMark {
     pub(super) txn: TxnId,
     /// Upper-cased, as the statement's words read it.
     pub(super) name: String,
-    /// Whose it is.
-    pub(super) by: Option<Party>,
     pub(super) writes: usize,
     pub(super) rows_changed: u64,
     pub(super) pending_ddl: usize,
-    /// The person's changes counted by then ([`Held::yours_changes`]).
-    pub(super) yours: u64,
 }
 
 /// Whether `stmt` is a `SAVEPOINT`, `ROLLBACK TO` or `RELEASE`.

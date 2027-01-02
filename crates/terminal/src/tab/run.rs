@@ -215,7 +215,7 @@ impl TerminalTab {
                 agent_name: agent.display.clone().or_else(|| self.guest_name(&agent.name)).map(Into::into),
                 code: self.collab.code_step_ref.clone(),
                 session: session.map(|s| s.token.as_str().into()),
-                word: session.and_then(|s| s.word.clone()),
+                may_write: session.is_some_and(|s| s.may_write),
             })
         };
         match block.by() {

@@ -424,8 +424,9 @@ pub struct AgentNote {
     /// another whatever they are called, over a reconnect too. Not written to
     /// rows.
     pub session: Option<Arc<str>>,
-    /// The person's word for what is run now (#282). Not written to rows.
-    pub word: Option<crate::Word>,
+    /// What is run now has the write permission (#282): given always, or
+    /// allowed on its prompt. Not written to rows.
+    pub may_write: bool,
 }
 
 /// An agent's session tag: its name, and the reason for the statement it
@@ -503,7 +504,7 @@ impl AgentTag {
     }
 
     pub fn note(&self) -> AgentNote {
-        AgentNote { name: self.name.clone(), reason: self.reason(), agent_name: self.agent_name(), code: self.code_step(), session: None, word: None }
+        AgentNote { name: self.name.clone(), reason: self.reason(), agent_name: self.agent_name(), code: self.code_step(), session: None, may_write: false }
     }
 }
 

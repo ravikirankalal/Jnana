@@ -129,14 +129,12 @@ impl UserSession {
         self.ending_safely("rolling back", self.stoppable(UNRECORDED.scope((), self.end_txn(txn, end, Origin::User)))).await
     }
 
-    /// [`UserSession::rollback`] asked for someone: an agent's is judged under
-    /// the run lock, once what ran before it is in, and is refused where
-    /// something of the person's is in the transaction (a change, a lock, a
-    /// setting, aborted or not): only their own press takes that back.
+    /// [`UserSession::rollback`] asked for someone: an agent's `ROLLBACK` is
+    /// judged as one it sends ([`UserSession::judge`]), under the run lock,
+    /// once what ran before it is in.
     pub async fn rollback_for(&self, txn: TxnId, who: &gate::Who) -> Result<(), TxnError> {
         let _lock = self.run_lock.lock().await;
-        let agents = matches!(who, gate::Who::Agent(_));
-        if agents && self.snapshot().txn.is_some_and(|t| t.id == txn && session::persons_stake(&t.writes)) {
+        if self.judge("ROLLBACK", who) != session::Verdict::Runs {
             return Err(TxnError::Failed(super::NEEDS_WORD.to_string()));
         }
         let end = session::TxnEnd::Rollback(RollbackCause::User);

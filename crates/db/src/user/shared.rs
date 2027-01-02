@@ -46,15 +46,19 @@ pub enum EndedHow {
     RolledBack,
     /// A CALL or block ended it; saved or lost isn't known from that alone.
     Program,
+    /// The agent rolled the person's changes back, or ended the connection.
+    ByAgent,
 }
 
-/// The transaction as it was before a CALL or block
-/// ([`UserSession::mark_txn`]).
-pub(super) struct TxnMark {
-    txn: TxnId,
-    /// Oracle's id of it; `None` on MySQL, where a savepoint of Jnana's marks
-    /// it.
-    server: Option<String>,
+/// A CALL or block: what it did in a transaction can't be read from its words.
+/// Not on PostgreSQL, whose server answers for it.
+pub(super) fn calls_a_program(stmt: &str, engine: Engine) -> bool {
+    let first = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_default();
+    match engine {
+        Engine::Postgres => false,
+        Engine::Oracle => matches!(first.as_str(), "BEGIN" | "DECLARE" | "CALL" | "EXEC" | "EXECUTE"),
+        Engine::MySql => first == "EXECUTE" || safety::runs_a_program(stmt, engine),
+    }
 }
 
 /// A savepoint of Jnana's own, and the transaction it is in.
@@ -70,6 +74,8 @@ pub(super) struct PersonsPart {
     writes: Vec<String>,
     /// A change or a lock of theirs, counted or not.
     something: bool,
+    /// A change of anyone's.
+    any: bool,
 }
 
 impl UserSession {
@@ -157,67 +163,6 @@ impl UserSession {
         }
     }
 
-    /// MySQL, MariaDB, Oracle: before a CALL or block in a transaction, what
-    /// tells afterwards whether it is still the same one: one that commits and
-    /// then writes leaves one open too. `None`: nothing can tell.
-    pub(super) async fn mark_txn(&self) -> Option<TxnMark> {
-        let txn = self.snapshot().txn?.id;
-        let server = match self.engine() {
-            Engine::MySql => {
-                self.own_step("SAVEPOINT jnana_call").await.ok()?;
-                None
-            }
-            Engine::Oracle => Some(self.local_txn_id().await??),
-            Engine::Postgres => return None,
-        };
-        Some(TxnMark { txn, server })
-    }
-
-    /// Where the server's transaction is another one than at `mark` while the
-    /// session still shows the old: ends that one, whose changes may be saved
-    /// or lost, opens the one that is there, and says so with the outcome.
-    pub(super) async fn see_replaced(&self, mark: TxnMark, outcome: &mut StreamOutcome, sink: &mut stream::Sink<'_>) {
-        if !self.actor.usable() {
-            return;
-        }
-        // Whether the old one ended, and whether one is open now.
-        let (ended, open) = match &mark.server {
-            None => match self.own_step("RELEASE SAVEPOINT jnana_call").await {
-                Err((e, _)) if e.contains("1305") => (true, self.server_flag(false).await == Some(true)),
-                _ => (false, true),
-            },
-            Some(before) => match self.local_txn_id().await {
-                Some(now) => (now.as_ref() != Some(before), now.is_some()),
-                None => (false, true),
-            },
-        };
-        let Some(txn) = self.snapshot().txn.filter(|t| ended && t.id == mark.txn) else { return };
-        let words = (!txn.writes.is_empty() || session::persons_stake(&txn.writes)).then_some(
-            "This statement ended the open transaction with a COMMIT or ROLLBACK of its own, and began another. Whether the earlier changes were committed is unknown, so check what was saved.",
-        );
-        self.actor.apply(session::Input::EndedUnseen);
-        if open {
-            let by = self.run_party();
-            self.actor.apply(session::Input::RunBy { by, marks: false, wrote: true, unsure: true, setting: false });
-            self.actor.apply(session::Input::BeginImplicit);
-            self.actor.apply(session::Input::WritesUncounted);
-        }
-        let Some(words) = words else { return };
-        match outcome {
-            StreamOutcome::Error(e) => {
-                e.push('\n');
-                e.push_str(words);
-            }
-            _ => {
-                let note = match sink.take_note() {
-                    Some(other) => format!("{other}\n{words}"),
-                    None => words.to_string(),
-                };
-                sink.set_note(note);
-            }
-        }
-    }
-
     /// A read of Jnana's for a terminal command (psql's `\d`, `\dt`): in a
     /// PostgreSQL transaction behind a savepoint, so that one that fails (an
     /// older server) breaks nobody's transaction.
@@ -270,37 +215,48 @@ impl UserSession {
         self.agent_ended.lock().take()
     }
 
-    /// Keeps it where the transaction `before` saw is gone after `stmt`: by
-    /// the server rolling it back, or by a program that went through the
-    /// "can't tell" door.
-    pub(super) fn note_agent_ended(&self, before: &PersonsPart, agent: &str, stmt: &str, door: Option<session::Door>, rolled: bool) {
-        if !before.something || self.snapshot().txn.is_some_and(|t| t.id == before.txn) {
+    /// Keeps it where an agent's `stmt` took or ended what the person had at
+    /// `before`: the server rolled all back with it, the agent rolled it back
+    /// (or ended the connection), or a CALL or block ended the transaction.
+    pub(super) fn note_agent_ended(&self, before: &PersonsPart, agent: &str, stmt: &str, rolled: bool) {
+        if !before.something {
             return;
         }
-        let how = match door {
-            _ if rolled => EndedHow::RolledBack,
-            Some(session::Door::CantTell) => EndedHow::Program,
-            _ => return,
+        // The person's counted statements still there, if it is the same one.
+        let left = self.snapshot().txn.filter(|t| t.id == before.txn).map(|t| t.writes.counted_for_you().len());
+        let verb = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_default();
+        let (how, yours) = if rolled {
+            (EndedHow::RolledBack, before.writes.clone())
+        } else if matches!(verb.as_str(), "ROLLBACK" | "ABORT" | "KILL") {
+            match left {
+                Some(n) if n >= before.writes.len() => return,
+                Some(n) => (EndedHow::ByAgent, before.writes[n..].to_vec()),
+                None => (EndedHow::ByAgent, before.writes.clone()),
+            }
+        } else if left.is_none() && calls_a_program(stmt, self.engine()) {
+            (EndedHow::Program, before.writes.clone())
+        } else {
+            return;
         };
-        *self.agent_ended.lock() =
-            Some(AgentEnded { agent: agent.into(), statement: stmt.trim().into(), how, yours: before.writes.clone() });
+        *self.agent_ended.lock() = Some(AgentEnded { agent: agent.into(), statement: stmt.trim().into(), how, yours });
     }
 
-    /// What the person has in the open transaction now.
+    /// What is in the open transaction now.
     pub(super) fn persons_part(&self) -> Option<PersonsPart> {
         let txn = self.snapshot().txn?;
         let writes = txn.writes.counted_for_you();
         let something = session::persons_stake(&txn.writes);
-        Some(PersonsPart { txn: txn.id, writes, something })
+        let any = !txn.writes.is_empty() || txn.writes.uncounted();
+        Some(PersonsPart { txn: txn.id, writes, something, any })
     }
 
     /// MySQL and MariaDB: the server rolled back the whole transaction with
     /// `stmt`, savepoints too. Says so with its error, and what of the
     /// person's went with it, to run again. `agent`: whose statement it was,
-    /// `None` for the person's own.
+    /// `None` for the person's own. Also where only an agent's changes went.
     pub(super) fn say_all_lost(&self, before: &PersonsPart, agent: Option<&str>, stmt: &str, outcome: &mut StreamOutcome) {
         let StreamOutcome::Error(e) = outcome else { return };
-        if !before.something {
+        if !before.something && !before.any {
             return;
         }
         let why = if e.starts_with("ERROR 1205") {
@@ -319,6 +275,8 @@ impl UserSession {
         );
         let theirs = if agent.is_some() { "The user’s" } else { "Your" };
         match before.writes.len() {
+            // Only an agent's went.
+            0 if !before.something => {}
             0 => {
                 let who = if agent.is_some() { "the user" } else { "you" };
                 said.push_str(&format!(" What {who} had changed or locked in it is lost too."));

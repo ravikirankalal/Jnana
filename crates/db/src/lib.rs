@@ -118,7 +118,7 @@ pub(crate) use commits::commits_nothing_on;
 pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEnd, SessionEvent, SessionEvents, SessionSnapshot, commit_cut_by,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes, zero_is_unknown, AgentParty, Held, Party, Share,
-    Asked, Counted, Door, Seen, Stake, Verdict, Word, persons_stake, stakes,
+    Counted, Verdict, persons_stake,
 };
 pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest, Who};
 #[cfg(any(test, feature = "test-support"))]

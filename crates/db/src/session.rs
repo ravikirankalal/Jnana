@@ -14,7 +14,7 @@
 //! [`Output`] it speaks and [`SessionCore`]) and its tests; the rest lives in
 //! children, re-exported here so `crate::session::X` paths do not change:
 //! - `model`: the ids, the state a snapshot shows, the events and errors.
-//! - `door`: what an agent's statement may do in a shared transaction.
+//! - `door`: what an agent may run in a shared transaction.
 //! - `policy`: the transaction policy, steps and what the server says.
 //! - `handle`: the clock, [`Session`] (lock, fan-out, tokens) and the upkeep.
 //! - `end`: why a session ended ([`SessionEnd`]) and the words for it.
@@ -29,8 +29,8 @@ mod handle;
 mod model;
 mod policy;
 
-pub use door::{Asked, Door, Seen, Stake, Verdict, Word, persons_stake, stakes};
-pub(crate) use door::{Judged, cant_tell, judge};
+pub use door::{Verdict, persons_stake};
+pub(crate) use door::judge;
 pub use end::*;
 pub use handle::*;
 pub use model::*;
@@ -106,8 +106,6 @@ pub enum Input {
     RunBy { by: Option<Party>, marks: bool, wrote: bool, unsure: bool, setting: bool },
     /// The agents let go of their part of the open transaction (Release).
     Released,
-    /// The word of this card is used up: it allowed the statement now sent.
-    Spend { card: u64 },
     /// The server may now say "wrote" of the open transaction whatever runs
     /// ([`Held::server_wrote`]).
     ServerWrote,
@@ -225,9 +223,8 @@ pub struct SessionCore {
     /// transaction are ignored and dropped.
     savepoints: Vec<SavepointMark>,
     /// Savepoints set while no transaction was counted (Oracle, before its
-    /// first write): marks of nothing in the one that opens next, each with
-    /// whose it is.
-    early_savepoints: Vec<(String, Option<Party>)>,
+    /// first write): marks of nothing in the one that opens next.
+    early_savepoints: Vec<String>,
     /// The statement that may have committed this transaction, until the
     /// server says ([`Input::InDoubt`]).
     doubt: Option<(TxnId, String)>,
@@ -578,18 +575,12 @@ impl SessionCore {
             Input::Released => {
                 if let Some(t) = &mut self.txn {
                     t.writes.let_go();
-                    t.writes.held.changed(None);
                 }
             }
             Input::Restored => {
                 if let Some(t) = &mut self.txn {
                     t.writes.aborted = false;
                     t.writes.held.server_wrote = true;
-                }
-            }
-            Input::Spend { card } => {
-                if let Some(t) = &mut self.txn {
-                    t.writes.held.spent.push(card);
                 }
             }
             Input::ServerWrote => {
@@ -606,7 +597,6 @@ impl SessionCore {
                     {
                         let share = t.writes.held.share(by);
                         (share.wrote, share.uncounted) = (true, true);
-                        t.writes.held.changed(Some(by));
                     }
                 }
             }
@@ -630,7 +620,6 @@ impl SessionCore {
                         let share = t.writes.held.share(by);
                         (share.uncounted, share.wrote) = (true, true);
                     }
-                    t.writes.held.changed(self.by.as_ref());
                 }
             }
             Input::KeepOpen { txn } => {
@@ -761,7 +750,6 @@ impl SessionCore {
             && let Some(txn) = &mut self.txn
         {
             txn.writes.push(statement.clone(), self.by.clone(), rows_changed);
-            txn.writes.held.changed(self.by.as_ref());
             txn.rows_changed += rows_changed;
         }
         if class == StatementClass::Transaction && step == TxnStep::None {
@@ -795,41 +783,6 @@ impl SessionCore {
         }
     }
 
-    /// Whether `stmt` would move or take away a savepoint of the person's: a
-    /// `SAVEPOINT` of the same name (MySQL and Oracle move theirs), or a
-    /// `RELEASE` of theirs or of one set before theirs.
-    pub fn takes_persons_savepoint(&self, stmt: &str) -> bool {
-        let marks: Vec<(&str, Option<&Party>)> = match &self.txn {
-            Some(t) => self.savepoints.iter().filter(|m| m.txn == t.id).map(|m| (m.name.as_str(), m.by.as_ref())).collect(),
-            // Set before the transaction was counted: still theirs.
-            None => self.early_savepoints.iter().map(|(name, by)| (name.as_str(), by.as_ref())).collect(),
-        };
-        let persons = |(_, by): &(&str, Option<&Party>)| *by == Some(&Party::You);
-        match SavepointOp::of(stmt) {
-            Some(SavepointOp::Set(name)) => marks.iter().any(|m| m.0 == name && persons(m)),
-            Some(SavepointOp::Release(name)) => {
-                marks.iter().rposition(|m| m.0 == name).is_some_and(|at| marks[at..].iter().any(persons))
-            }
-            // Going back destroys the ones set after it.
-            Some(SavepointOp::RollbackTo(name)) => {
-                marks.iter().rposition(|m| m.0 == name).is_some_and(|at| marks[at + 1..].iter().any(persons))
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether `stmt` goes back to a savepoint behind which something of the
-    /// person's came: it would be taken back with the rest. A savepoint
-    /// Jnana doesn't know of is taken to be.
-    pub fn rolls_back_yours(&self, stmt: &str) -> bool {
-        let Some(SavepointOp::RollbackTo(name)) = SavepointOp::of(stmt) else { return false };
-        let Some(t) = &self.txn else { return false };
-        self.savepoints
-            .iter()
-            .rfind(|m| m.txn == t.id && m.name == name)
-            .is_none_or(|m| m.yours != t.writes.held.yours_changes)
-    }
-
     /// Keeps the savepoint marks of a successful `SAVEPOINT`, `ROLLBACK TO
     /// SAVEPOINT` or `RELEASE SAVEPOINT` (phase 14e):
     /// - `SAVEPOINT x` records the counts under `x`. Marks stack; a later
@@ -849,7 +802,7 @@ impl SessionCore {
         let Some(txn) = &mut self.txn else {
             self.savepoints.clear();
             if let Some(SavepointOp::Set(name)) = SavepointOp::of(statement) {
-                self.early_savepoints.push((name, self.by.clone()));
+                self.early_savepoints.push(name);
             }
             return;
         };
@@ -861,11 +814,9 @@ impl SessionCore {
             SavepointOp::Set(name) => self.savepoints.push(SavepointMark {
                 txn: id,
                 name,
-                by: self.by.clone(),
                 writes: txn.writes.len(),
                 rows_changed: txn.rows_changed,
                 pending_ddl: self.pending_ddl.len(),
-                yours: txn.writes.held.yours_changes,
             }),
             SavepointOp::RollbackTo(name) => {
                 if let Some(i) = latest(&self.savepoints, &name) {
@@ -874,12 +825,6 @@ impl SessionCore {
                     // PostgreSQL: rolling back to a savepoint ends the abort.
                     txn.writes.aborted = false;
                     txn.writes.rewind(m.writes);
-                    // Taking back its own, not spending its permission; what
-                    // of the person's would go with it has its own door.
-                    txn.writes.held.changes += 1;
-                    if let Some(by @ Party::Agent(_)) = &self.by {
-                        txn.writes.held.share(by).changes += 1;
-                    }
                     txn.rows_changed = m.rows_changed;
                     self.pending_ddl.truncate(m.pending_ddl);
                 }
@@ -949,7 +894,6 @@ impl SessionCore {
                         let share = t.writes.held.share(by);
                         (share.uncounted, share.wrote) = (true, true);
                     }
-                    t.writes.held.changed(self.by.as_ref());
                 }
             }
             // One the server reports and the statement's words didn't open
@@ -988,7 +932,7 @@ impl SessionCore {
         self.savepoints.clear();
         let id = self.ids.next_txn();
         let early = std::mem::take(&mut self.early_savepoints);
-        self.savepoints.extend(early.into_iter().map(|(name, by)| SavepointMark { txn: id, name, by, writes: 0, rows_changed: 0, pending_ddl: 0, yours: 0 }));
+        self.savepoints.extend(early.into_iter().map(|name| SavepointMark { txn: id, name, writes: 0, rows_changed: 0, pending_ddl: 0 }));
         let mut writes = Writes::default();
         writes.held.opened_by = self.by.clone();
         self.txn = Some(TxnInfo {
@@ -1016,9 +960,6 @@ impl SessionCore {
             share.locked |= locks;
             share.uncounted |= self.unsure;
             share.setting |= self.setting;
-            if locks || self.unsure || self.setting {
-                t.writes.held.changed(Some(by));
-            }
         }
     }
 

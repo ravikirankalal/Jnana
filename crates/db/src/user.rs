@@ -525,34 +525,22 @@ impl UserSession {
         self.snapshot().txn.is_some_and(|t| session::persons_stake(&t.writes))
     }
 
-    /// What the doors say of `stmt`, run for `who`, as things stand: the
-    /// person's word, asked for the first time or again, is needed, or not
-    /// (#282). `exec` judges each statement again as it is sent.
+    /// What becomes of `stmt`, run for `who`, as things stand (#282): it
+    /// runs, needs the write permission or isn't sent. `exec` judges each
+    /// statement again right before it is sent.
     pub fn judge(&self, stmt: &str, who: &gate::Who) -> session::Verdict {
         // Terminals only: a file's or a table tab's transaction is refused as
         // a whole, before this.
-        let Some(txn) = self.snapshot().txn.filter(|_| self.id.is_terminal()) else { return session::Verdict::Runs(None) };
-        let Some(session::Party::Agent(agent)) = self.party_of(who.clone()) else { return session::Verdict::Runs(None) };
-        let shared = self.shared_with_others(&agent);
-        let by = session::Party::Agent(agent);
+        if !self.id.is_terminal() {
+            return session::Verdict::Runs;
+        }
+        let Some(session::Party::Agent(agent)) = self.party_of(who.clone()) else { return session::Verdict::Runs };
+        if !self.shared_with_others(&agent) {
+            return session::Verdict::Runs;
+        }
+        let may_write = matches!(who, gate::Who::Agent(Some(note)) if note.may_write);
         let engine = self.engine();
-        let word = match who {
-            gate::Who::Agent(Some(note)) => note.word.clone(),
-            _ => None,
-        };
-        session::judge(
-            &txn,
-            session::Judged {
-                stmt,
-                engine,
-                step: session::TxnStep::with(stmt, engine, false),
-                by,
-                shared,
-                rolls_back_yours: self.actor.rolls_back_yours(stmt),
-                own_id: self.server_session_id(),
-                word,
-            },
-        )
+        session::judge(stmt, engine, safety::classify(stmt, engine), may_write)
     }
 
     /// Release: the agents let go of what they have in the open transaction,
@@ -884,33 +872,19 @@ impl UserSession {
         // before this statement: this one didn't open it, so it is the
         // person's. Found so, nothing of Jnana's own (START TRANSACTION,
         // ROLLBACK) is sent into it either.
-        let found = source != gate::Source::Internal && purpose == session::Purpose::Statement && self.adopt_unseen_txn().await;
-        // The door an agent's statement goes through by the person's word.
-        let mut door = None;
+        if source != gate::Source::Internal && purpose == session::Purpose::Statement {
+            self.adopt_unseen_txn().await;
+        }
         let refusal = if source == gate::Source::Internal {
             None
-        } else if found && self.history_agent().is_some() {
-            Some(FOUND_OPEN.to_string())
-        } else if matches!(self.run_party(), Some(session::Party::Agent(_))) && self.actor.takes_persons_savepoint(stmt) {
-            Some(PERSONS_SAVEPOINT.to_string())
         } else {
             gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name).map(|r| r.message).or_else(|| {
                 if purpose != session::Purpose::Statement || origin != Origin::User {
                     return None;
                 }
                 match self.judge(stmt, &crate::current_run_who()) {
-                    session::Verdict::Runs(through) => {
-                        door = through;
-                        // A card's word is good once.
-                        if through.is_some()
-                            && let gate::Who::Agent(Some(note)) = crate::current_run_who()
-                            && let Some(session::Word::Once(seen)) = note.word
-                        {
-                            self.actor.apply(session::Input::Spend { card: seen.card() });
-                        }
-                        None
-                    }
-                    session::Verdict::NeedsWord(_) => Some(NEEDS_WORD.to_string()),
+                    session::Verdict::Runs => None,
+                    session::Verdict::Write => Some(NEEDS_WORD.to_string()),
                     session::Verdict::NotSent => Some(ALREADY_OPEN.to_string()),
                 }
             })
@@ -1025,14 +999,17 @@ impl UserSession {
                         }
                         _ => None,
                     };
-                    // What of the person's is there to be lost, where the
-                    // server can take it all back: an agent's statement in a
-                    // shared transaction, and on MySQL the person's own.
-                    let persons = (engine != Engine::Postgres
-                        && source != gate::Source::Internal
+                    // What is in the transaction as the statement goes into it,
+                    // for what is said if it takes that away: an agent's
+                    // statement, and on MySQL anyone's.
+                    let agent_name = match self.run_party() {
+                        Some(session::Party::Agent(agent)) => Some(agent.name),
+                        _ => None,
+                    };
+                    let held_before = (source != gate::Source::Internal
                         && purpose == session::Purpose::Statement
                         && origin == Origin::User
-                        && (in_shared.is_some() || engine == Engine::MySql && self.run_party() == Some(session::Party::You)))
+                        && (agent_name.is_some() || engine == Engine::MySql))
                     .then(|| self.persons_part())
                     .flatten();
                     let shield = match &in_shared {
@@ -1042,22 +1019,13 @@ impl UserSession {
                     // A COMMIT over the person's changes that a deferred rule
                     // would refuse takes them with it: the rules are checked
                     // first, inside the transaction.
-                    let unmet = match door {
-                        Some(session::Door::Saves)
-                            if engine != Engine::MySql
-                                && sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "COMMIT" || w == "END")
-                                && !matches!(shield, Some(Err(_))) =>
-                        {
-                            self.check_deferred().await.err()
-                        }
-                        _ => None,
-                    };
-                    let replaceable = source != gate::Source::Internal
-                        && purpose == session::Purpose::Statement
-                        && engine != Engine::Postgres
-                        && session::cant_tell(stmt, engine);
-                    let call_mark = match replaceable {
-                        true => self.mark_txn().await,
+                    let unmet = match in_shared.is_some()
+                        && engine != Engine::MySql
+                        && sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "COMMIT" || w == "END")
+                        && !matches!(shield, Some(Err(_)))
+                        && self.persons_change_open()
+                    {
+                        true => self.check_deferred().await.err(),
                         false => None,
                     };
                     let mut not_sent = false;
@@ -1078,16 +1046,13 @@ impl UserSession {
                         let went = !not_sent && kind != Some(ErrorKind::Refused) && !sink.not_sent();
                         self.leave_shield(point, stmt, went, &mut outcome).await;
                     }
-                    if let Some(mark) = call_mark {
-                        self.see_replaced(mark, &mut outcome, sink).await;
-                    }
-                    if let Some(before) = &persons {
-                        let agent = in_shared.as_ref().map(|a| a.name.as_ref());
+                    if let Some(before) = &held_before {
+                        let agent = agent_name.as_deref();
                         if said.rolled_back_all {
                             self.say_all_lost(before, agent, stmt, &mut outcome);
                         }
                         if let Some(agent) = agent {
-                            self.note_agent_ended(before, agent, stmt, door, said.rolled_back_all);
+                            self.note_agent_ended(before, agent, stmt, said.rolled_back_all);
                         }
                     }
                     if in_shared.is_some()
@@ -1821,7 +1786,13 @@ impl UserSession {
             _ if rolled_back_instead => Some(CommitVerdict::RolledBack),
             _ if unconfirmed => Some(CommitVerdict::Unknown),
             StreamOutcome::Error(e) if failed && !lost && in_txn.is_some() && is_commit_of(stmt, purpose) => {
-                Some(self.commit_verdict(e).await)
+                Some(match answer.status {
+                    // PostgreSQL still in the block: the COMMIT never ran
+                    // (`COMMIT NOW`, `COMMIT PREPARED` inside it), and the
+                    // transaction is there, failed.
+                    Some(b'E' | b'T') if engine == Engine::Postgres => CommitVerdict::StillOpen,
+                    _ => self.commit_verdict(e).await,
+                })
             }
             _ => None,
         };
@@ -1959,7 +1930,8 @@ impl UserSession {
             (answer.status == Some(b'T')).then_some(session::ServerTxn::Open { wrote: false })
         } else if lost
             || said.in_read_guard
-            || commit_failed.is_some()
+            // (PostgreSQL's own status still says whether the block failed.)
+            || commit_failed.is_some_and(|v| !(engine == Engine::Postgres && v == CommitVerdict::StillOpen))
             || gone.is_some()
             || unsettled.is_some()
             || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some())
@@ -2177,7 +2149,10 @@ impl UserSession {
             && engine == Engine::MySql
             && safety::runs_a_program(stmt, engine)
             && self.snapshot().txn.is_some_and(|t| t.opened_by != session::TxnOrigin::Confirming || !t.writes.is_empty());
-        if changed == Some(program::Changed::Uncounted) || unsure || half || explained && !failed {
+        // A CALL or block in a transaction may have done more than anyone
+        // counted, also ended it and begun another: what is in it isn't known.
+        let called = in_txn.is_some() && changed != Some(program::Changed::Nothing) && shared::calls_a_program(stmt, engine);
+        if changed == Some(program::Changed::Uncounted) || unsure || half || called || explained && !failed {
             self.actor.apply(session::Input::WritesUncounted);
         }
         // The transaction it ran in (Activity marks its rows with that
@@ -2738,24 +2713,13 @@ pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled
 const OPEN_NOT_KNOWN: &str =
     "The server didn’t say whether the transaction is still open, so what is in it isn’t known: check before you rely on it.";
 
-/// An agent's statement that needs the person's word (#282): the terminal
+/// An agent's statement that needs the write permission (#282): the terminal
 /// tells it by this.
 pub const NEEDS_WORD: &str =
-    "Not run: this needs the user’s word, as their changes are in the open transaction: it is theirs to commit or roll back.";
+    "Not run: the open transaction isn’t yours alone and this is more than a read, so it needs the user’s word.";
 
-/// An agent's `BEGIN`, or a statement that sets how it runs, in a
-/// transaction that isn't all its own.
-const ALREADY_OPEN: &str =
-    "Not run: a transaction is already open here, which isn’t yours alone. Go on in it as it is: don’t begin another, or set how it runs.";
-
-/// An agent's savepoint statement that would move or take away one of the
-/// person's.
-const PERSONS_SAVEPOINT: &str =
-    "Not run: the user has a savepoint in this transaction that this would move or take away. Give your savepoint another name.";
-
-/// An agent's statement, when Jnana first finds a transaction already open as
-/// it is about to send it.
-const FOUND_OPEN: &str = "Not run: a transaction was already open here, which this statement didn't open, so it is the user's to commit or roll back. An agent runs nothing in it.";
+/// An agent's `BEGIN` where a transaction of others is open.
+const ALREADY_OPEN: &str = "Not run: a transaction is already open here, which isn’t yours alone. Go on in it: don’t begin another.";
 
 /// The same of a CALL or compound statement, which may have written before it
 /// failed.
