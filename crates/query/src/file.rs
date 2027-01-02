@@ -68,6 +68,10 @@ pub(crate) struct ScriptFile {
     /// The file isn't UTF-8 text, so it is never written: the text it was
     /// read as (empty where that isn't known), to tell what was typed since.
     pub(crate) not_utf8: Option<String>,
+    /// The tab's text came from a read that lost letters.
+    pub(crate) unread: bool,
+    /// `path` with links followed: how two tabs know they have one file.
+    pub(crate) real: PathBuf,
     /// Jnana named the file itself (`Query 3.sql`, on a first edit or ⌘S in
     /// "Save to the Jnana folder" mode): the first ⌘S asks the user to
     /// confirm or change the name.

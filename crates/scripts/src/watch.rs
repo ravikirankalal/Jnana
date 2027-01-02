@@ -84,16 +84,15 @@ pub(crate) fn set_known(path: &Path, print: Option<u64>) {
 }
 
 /// What the file holds, where `text` may not be written over it: something
-/// other than `before` (what Jnana last read or wrote), than what it notes
-/// now and than `text` itself. Reads the file; a file gone is no change.
-pub(crate) fn changed_elsewhere(path: &Path, before: Option<u64>, text: &[u8]) -> Option<Vec<u8>> {
+/// other than `own` (what the writing tab last read or wrote) and than `text`
+/// itself. Reads the file; a file gone is no change.
+pub(crate) fn changed_elsewhere(path: &Path, own: Option<u64>, text: &[u8]) -> Option<Vec<u8>> {
     let bytes = std::fs::read(path).ok()?;
     // A file that isn't UTF-8 is never written over, whoever read it.
     if std::str::from_utf8(&bytes).is_err() {
         return Some(bytes);
     }
-    before?;
-    (bytes != text && Some(fsio::fingerprint(&bytes)) != before && !is_own_contents(path, &bytes)).then_some(bytes)
+    (bytes != text && Some(fsio::fingerprint(&bytes)) != Some(own?)).then_some(bytes)
 }
 
 /// A change to a watched file that Jnana did not make.

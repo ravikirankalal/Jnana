@@ -29,6 +29,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// The one spelling of the file at `path`, links followed, to tell whether
+/// two paths are one file. A file not there yet is named in its folder's.
+pub fn canonical(path: &Path) -> PathBuf {
+    let in_folder = || Some(fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?));
+    fs::canonicalize(path).ok().or_else(in_folder).unwrap_or_else(|| crate::paths::normalize(path))
+}
+
 /// The file a symlink points at (followed to the end), else `path` itself.
 fn resolve_symlink(path: &Path) -> PathBuf {
     match fs::symlink_metadata(path) {

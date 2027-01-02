@@ -742,6 +742,53 @@ fn one_file_in_two_tabs_never_loses_either_text(cx: &mut TestAppContext) {
     cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx)));
 }
 
+/// Text a changed file may not take is drafted while it is typed, so that a
+/// crash doesn't lose it.
+#[gpui_kit::test]
+fn held_text_is_drafted_while_typing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let (tab, path, _) = a_script_changed_on_disk(&ui, cx, "typing.sql");
+    ui.type_text(cx, " -- more");
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    // Nothing quit or closed: what the session names is what a crash leaves.
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    let draft = saved.tabs.iter().find_map(|t| match t {
+        jnana::restore::SavedTab::Draft(draft) => Some(draft.clone()),
+        _ => None,
+    });
+    assert_eq!(draft.map(|d| std::fs::read_to_string(d).unwrap()), Some(text));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;");
+}
+
+/// A file opened by its name and through a link is one file to both tabs.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn two_spellings_of_a_file_are_one(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let dir = config_dir().join(format!("linked-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (path, link) = (dir.join("real.sql"), dir.join("link.sql"));
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let open = |cx: &mut TestAppContext, path: &std::path::Path| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_script(id, path, window, cx)));
+        ui.front(cx)
+    };
+    let a = open(cx, &path);
+    let b = open(cx, &link);
+    assert_ne!(a, b);
+    ui.type_text(cx, " -- through the link");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(a.read_with(cx, |t, cx| t.sql(cx)), b.read_with(cx, |t, cx| t.sql(cx)));
+}
+
 /// Delete connection says when text typed there goes with it, and only then.
 #[gpui_kit::test]
 fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {

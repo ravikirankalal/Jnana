@@ -2,7 +2,10 @@
 //! after typing stops, through a temp file and a rename, one write at a time
 //! and always the newest text.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
@@ -47,11 +50,37 @@ pub struct Autosaver {
     /// Retry).
     pending: Option<String>,
     writing: bool,
+    /// The text of the write under way.
+    in_flight: Option<String>,
+    /// The fingerprint of what the file holds as far as this saver knows:
+    /// what its tab read or it wrote. A write goes over that alone, also
+    /// where another tab of Jnana's wrote since.
+    own: Option<u64>,
+    /// Counts the writes made around the one under way: that one, not yet
+    /// started, then never happens.
+    generation: Arc<AtomicU64>,
     debounce: Option<Task<()>>,
     write: Option<Task<()>>,
 }
 
 impl EventEmitter<AutosaveEvent> for Autosaver {}
+
+/// What a write on its way came to.
+enum Wrote {
+    Done,
+    /// Nothing written: the file holds this.
+    Refused(Vec<u8>),
+    /// Nothing written: newer text went in before it started.
+    Superseded,
+    Failed(std::io::Error),
+}
+
+/// One lock for each file, whatever its spelling: a check and its write are
+/// never split by another write of Jnana's.
+fn write_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+    LOCKS.lock().unwrap_or_else(PoisonError::into_inner).entry(fsio::canonical(path)).or_default().clone()
+}
 
 impl Autosaver {
     /// How long typing must pause before the text is written.
@@ -59,7 +88,19 @@ impl Autosaver {
 
     /// An autosaver for `path`, which is taken to hold the tab's text now.
     pub fn new(path: PathBuf) -> Self {
-        Self { path, state: SaveState::Saved, pending: None, writing: false, debounce: None, write: None }
+        let own = watch::known(&path);
+        Self { path, state: SaveState::Saved, pending: None, writing: false, in_flight: None, own, generation: Arc::default(), debounce: None, write: None }
+    }
+
+    /// The tab took the file's `bytes`: writing over them loses nothing.
+    pub fn holds(&mut self, bytes: &[u8]) {
+        self.own = Some(fsio::fingerprint(bytes));
+        watch::note_contents(&self.path, bytes);
+    }
+
+    /// Whether the file's `bytes` are what this saver's tab read or wrote.
+    pub fn is_own(&self, bytes: &[u8]) -> bool {
+        self.own == Some(fsio::fingerprint(bytes))
     }
 
     pub fn path(&self) -> &Path {
@@ -125,14 +166,19 @@ impl Autosaver {
         }
     }
 
-    /// `text` has just been written by other means (⌘S): nothing waits,
-    /// except that a write under way would land over it, so it goes again
-    /// after that one.
-    pub fn written(&mut self, text: String, cx: &mut Context<Self>) {
-        self.discard(cx);
-        if self.writing {
-            self.pending = Some(text);
+    /// Writes `text` on the spot (⌘S, closing). A write under way that has
+    /// started is waited for; one that hasn't never happens: the older text
+    /// can't land after this one.
+    pub fn write_through(&mut self, text: &str, cx: &mut Context<Self>) -> std::io::Result<()> {
+        {
+            let lock = write_lock(&self.path);
+            let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            write_script(&self.path, text)?;
         }
+        self.own = Some(fsio::fingerprint(text.as_bytes()));
+        self.discard(cx);
+        Ok(())
     }
 
     fn set_state(&mut self, state: SaveState, cx: &mut Context<Self>) {
@@ -149,52 +195,66 @@ impl Autosaver {
         }
         let Some(text) = self.pending.take() else { return };
         self.writing = true;
+        self.in_flight = Some(text.clone());
         let path = self.path.clone();
         // Before the write, so the watcher sees the file already as ours.
         let before = watch::known(&path);
         watch::note_contents(&path, text.as_bytes());
+        let (own, generation) = (self.own, self.generation.clone());
+        let mine = generation.load(Ordering::SeqCst);
         let write = cx.background_spawn({
             let path = path.clone();
             let text = text.clone();
-            // The file is read first: one changed elsewhere is left alone,
-            // whether or not a watcher saw it.
             async move {
-                match watch::changed_elsewhere(&path, before, text.as_bytes()) {
-                    Some(found) => Ok(Some(found)),
-                    None => fsio::write_atomic(&path, text.as_bytes()).map(|()| None),
+                let lock = write_lock(&path);
+                let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                if generation.load(Ordering::SeqCst) != mine {
+                    return Wrote::Superseded;
+                }
+                // The file is read first: one changed elsewhere is left
+                // alone, whether or not a watcher saw it.
+                match watch::changed_elsewhere(&path, own, text.as_bytes()) {
+                    Some(found) => Wrote::Refused(found),
+                    None => fsio::write_atomic(&path, text.as_bytes()).map_or_else(Wrote::Failed, |()| Wrote::Done),
                 }
             }
         });
         self.write = Some(cx.spawn(async move |this, cx| {
-            let result = write.await;
-            _ = this.update(cx, |this, cx| this.finish_write(path, text, before, result, cx));
+            let wrote = write.await;
+            _ = this.update(cx, |this, cx| this.finish_write(path, text, before, mine, wrote, cx));
         }));
     }
 
-    fn finish_write(&mut self, path: PathBuf, text: String, before: Option<u64>, result: std::io::Result<Option<Vec<u8>>>, cx: &mut Context<Self>) {
+    fn finish_write(&mut self, path: PathBuf, text: String, before: Option<u64>, mine: u64, wrote: Wrote, cx: &mut Context<Self>) {
         self.writing = false;
         self.write = None;
-        if !matches!(result, Ok(None)) {
+        self.in_flight = None;
+        // Newer text was written around this one: what it came to no longer
+        // says what the file holds.
+        let overtaken = self.generation.load(Ordering::SeqCst) != mine;
+        if !overtaken && !matches!(wrote, Wrote::Done) {
             // `text` is not in the file.
             watch::set_known(&path, before);
         }
-        match result {
-            Ok(Some(found)) => {
+        match wrote {
+            Wrote::Refused(found) if !overtaken => {
                 log::warn!("scripts: {} changed on disk: not written over", path.display());
                 self.pending = None;
                 self.debounce = None;
                 cx.emit(AutosaveEvent::Changed(String::from_utf8_lossy(&found).into_owned()));
             }
-            Ok(None) => {
-                if path != self.path {
-                    self.settle_moved_write(&path, &text);
+            Wrote::Done | Wrote::Refused(_) | Wrote::Superseded => {
+                if matches!(wrote, Wrote::Done) {
+                    if !overtaken {
+                        self.own = Some(fsio::fingerprint(text.as_bytes()));
+                    }
+                    if path != self.path {
+                        self.settle_moved_write(&path, &text);
+                    }
+                    let written = self.path.clone();
+                    crate::note_written(&written, cx);
                 }
-                let written = self.path.clone();
-                crate::note_written(&written, cx);
                 if self.pending.is_some() {
-                    // The file holds this write's text, also where a ⌘S wrote
-                    // newer text before it landed.
-                    watch::note_contents(&written, text.as_bytes());
                     // Newer text arrived meanwhile: write it unless its
                     // debounce is still running.
                     if self.debounce.is_none() {
@@ -205,7 +265,8 @@ impl Autosaver {
                     cx.emit(AutosaveEvent::Saved);
                 }
             }
-            Err(e) => {
+            Wrote::Failed(_) if overtaken => self.set_state(SaveState::Saved, cx),
+            Wrote::Failed(e) => {
                 let reason = describe_error(&e);
                 log::warn!("scripts: couldn't save {}: {e}", path.display());
                 // Keep the text for Retry unless newer text replaced it.
@@ -243,18 +304,23 @@ impl Autosaver {
 
 impl Drop for Autosaver {
     fn drop(&mut self) {
-        // Closing a tab must not lose its last edit.
-        if let Some(text) = self.pending.take() {
-            // Not over another program's text. (While a write is landing the
-            // file still holds the one before it.)
-            if !self.writing && watch::changed_elsewhere(&self.path, watch::known(&self.path), text.as_bytes()).is_some() {
-                log::warn!("scripts: {} changed on disk: not written over on close", self.path.display());
-                return;
-            }
-            watch::note_contents(&self.path, text.as_bytes());
-            if let Err(e) = fsio::write_atomic(&self.path, text.as_bytes()) {
-                log::warn!("scripts: couldn't save {} on close: {e}", self.path.display());
-            }
+        // Closing a tab must not lose its last edit: the text waiting, else
+        // the one in a write that goes with the saver.
+        let under_way = self.in_flight.take();
+        let Some(text) = self.pending.take().or_else(|| under_way.clone()) else { return };
+        let lock = write_lock(&self.path);
+        let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        // Not over another program's text. (The write under way may have
+        // landed already.)
+        let landed = |found: &[u8]| under_way.as_ref().is_some_and(|older| older.as_bytes() == found);
+        if watch::changed_elsewhere(&self.path, self.own, text.as_bytes()).is_some_and(|found| !landed(&found)) {
+            log::warn!("scripts: {} changed on disk: not written over on close", self.path.display());
+            return;
+        }
+        watch::note_contents(&self.path, text.as_bytes());
+        if let Err(e) = fsio::write_atomic(&self.path, text.as_bytes()) {
+            log::warn!("scripts: couldn't save {} on close: {e}", self.path.display());
         }
     }
 }
@@ -358,14 +424,37 @@ mod tests {
         let saver = cx.new(|_| Autosaver::new(path.clone()));
         saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
         // ⌘S while that write is under way.
-        write_script(&path, "v3").unwrap();
-        saver.update(cx, |s, cx| s.written("v3".into(), cx));
+        saver.update(cx, |s, cx| s.write_through("v3", cx)).unwrap();
         cx.run_until_parked();
         assert_eq!(read(&path), "v3");
         // And the next autosave sees no other program's text.
         saver.update(cx, |s, cx| s.save_now("v4".into(), cx));
         cx.run_until_parked();
         assert_eq!(read(&path), "v4");
+    }
+
+    /// A saver dropped while its write is on the way still leaves the newest
+    /// text, and two savers on one file never write over each other.
+    #[gpui_kit::test]
+    fn closing_mid_write_keeps_the_newest_and_twins_do_not_overwrite(cx: &mut TestAppContext) {
+        let path = dir().join("daily.sql");
+        std::fs::write(&path, "v1").unwrap();
+        read_script(&path).unwrap();
+        let (a, b) = (cx.new(|_| Autosaver::new(path.clone())), cx.new(|_| Autosaver::new(path.clone())));
+        a.update(cx, |s, cx| s.save_now("from a".into(), cx));
+        b.update(cx, |s, cx| s.save_now("from b".into(), cx));
+        cx.run_until_parked();
+        let first = read(&path);
+        assert!(first == "from a" || first == "from b");
+        let states = (a.read_with(cx, |s, _| s.state().clone()), b.read_with(cx, |s, _| s.state().clone()));
+        assert!(states.0 == SaveState::Saved || states.1 == SaveState::Saved);
+        // The one that wrote goes on; dropped with a write under way.
+        let winner = if first == "from a" { a } else { b };
+        winner.update(cx, |s, cx| s.save_now("the last words".into(), cx));
+        drop(winner);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert_eq!(read(&path), "the last words");
     }
 
     #[gpui_kit::test]

@@ -137,7 +137,7 @@ impl QueryTab {
     /// letters is sent. A file run stops before the first one; `None`:
     /// nothing is sent, and the tab says why.
     fn before_unreadable(&mut self, kind: RunKind, cx: &mut Context<Self>) -> Option<RunKind> {
-        if kind == RunKind::Table || !self.not_utf8() {
+        if kind == RunKind::Table || !self.has_unread_letters() {
             return Some(kind);
         }
         let file = match kind {

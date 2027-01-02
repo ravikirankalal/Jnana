@@ -671,6 +671,28 @@ fn a_file_that_isnt_utf8_keeps_its_bytes(cx: &mut TestAppContext) {
     assert!(tab.read_with(cx, |t, cx| !t.not_utf8() && !t.is_unsaved(cx)));
 }
 
+/// Another program makes a badly read file UTF-8 under typed text: the tab
+/// still holds the badly read letters, so they stay unsendable until Reload
+/// or Keep mine.
+#[gpui_kit::test]
+fn unread_letters_stay_unsent_until_reload_or_keep_mine(cx: &mut TestAppContext) {
+    let path = temp_dir("unread-utf8").join("names.sql");
+    std::fs::write(&path, b"select 'M\xfcller';\n").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- x\n");
+    cx.run_until_parked();
+    std::fs::write(&path, "select 'Müller';\n").unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("select 'Müller';\n".into()), cx));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| t.disk_version().is_some() && t.unreadable(&t.sql(cx))));
+    tab.update(cx, |t, cx| t.keep_mine(cx));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| !t.unreadable(&t.sql(cx))), "the file holds this text now");
+}
+
 /// Another tab of the same file writes back a text this one once held: it is
 /// the other's change, not this tab's own.
 #[gpui_kit::test]
