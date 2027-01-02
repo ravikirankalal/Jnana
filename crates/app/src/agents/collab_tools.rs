@@ -847,6 +847,7 @@ async fn ask_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         }
         Some(AskOutcome::Ran { block, sql, edited }) => {
             cx.update(|cx| {
+                super::approval::note_sent(args, cx);
                 AgentSteps::global(cx).update(cx, |s, cx| {
                     s.update(
                         connection,

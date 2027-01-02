@@ -520,6 +520,24 @@ fn only_the_request_still_waiting_ends_with_the_code(cx: &mut TestAppContext) {
     assert!(db.calls().iter().any(|c| c.starts_with("begin")), "{:?}", db.calls());
 }
 
+/// A statement handed over with `ask_to_run` and never run: the code's end
+/// takes it back, and the answer never says it runs.
+#[gpui_kit::test]
+fn an_ask_left_open_as_the_code_ends_is_not_said_to_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    // A terminal of the user's in front, for the statement to be put in.
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate(Rc::new(|_| None))));
+    let code = "async () => await jnana.ask_to_run({ sql: 'delete from users where id = 2;', name: 'Drop a user', reason: 'They asked', async: true })";
+    let out = told(&ui, cx, "codemode", json!({ "code": code, "reason": "Ask them" }));
+    assert_eq!(out["result"]["status"], "not_run", "{out}");
+    let words = out["result"]["message"].as_str().unwrap_or_default();
+    assert!(words.contains("won't run") && !words.contains("was sent"), "{out}");
+}
+
 /// What happens to the tab during the agent's own call, and not by it, is
 /// still news on that call's answer.
 #[gpui_kit::test]

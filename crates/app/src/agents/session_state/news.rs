@@ -628,6 +628,11 @@ fn connects(tool: &str) -> bool {
 }
 
 fn note(token: &str, mut event: Event, cx: &mut App) {
+    let denied = event.what.ends_with("was denied");
+    // With a request not yet collected the Deny may be its card's, whatever
+    // else is under way: news. A call's own Deny is then dropped from its
+    // answer (`said_already`).
+    let uncollected = denied && Hub::try_global(cx).is_some_and(|h| !h.read(cx).requests.of_session(token).is_empty());
     let news = cx.default_global::<News>();
     news.seq += 1;
     event.seq = news.seq;
@@ -637,8 +642,7 @@ fn note(token: &str, mut event: Event, cx: &mut App) {
     // A write's Allow or Deny is told in that write's answer. A Deny of an
     // async request's card is told now: that answer waits to be collected,
     // and no call under way gives it.
-    let denied = event.what.ends_with("was denied");
-    let allowed = event.kind == What::Card
+    let allowed = event.kind == What::Card && !uncollected
         && (event.what.ends_with("was allowed") || denied)
         // A code run is not a call that answers a Deny: its own calls are,
         // each counted while it is under way.

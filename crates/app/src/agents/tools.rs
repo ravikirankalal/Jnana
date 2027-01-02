@@ -1317,6 +1317,7 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     }
     let block_id = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
     cx.update(|cx| {
+        super::approval::note_sent(args, cx);
         if let Some(id) = block_id {
             remember_run_start(tab.entity_id(), id, cx);
         }

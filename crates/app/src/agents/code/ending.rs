@@ -234,19 +234,13 @@ fn unanswered_requests(id: CodeRunId, cx: &App) -> Vec<(u32, String)> {
         .iter()
         .filter(|s| s.end == Some(StepEnd::Waiting) && matches!(s.tool.as_str(), "run" | "ask_to_run" | "table_edit"))
         .filter_map(|s| Some((s.n, s.error.as_ref()?.get("request")?.as_str()?.to_string())))
-        // One already sent goes on; only what waits for the user closes.
-        .filter(|(_, request)| waits_for_user(request, cx))
+        // One already sent goes on, and one already answered says its own.
+        .filter(|(_, request)| !super::super::approval::request_sent(request, cx) && Hub::try_global(cx).is_some_and(|h| h.read(cx).requests.peek(request).is_some_and(|(_, done)| done.is_none())))
         .collect()
 }
 
-/// Whether request `request`'s own write waits for the user: its card, its
-/// place in line, or behind the user's transaction.
-fn waits_for_user(request: &str, cx: &App) -> bool {
-    super::super::approval::request_awaits_user(request, cx) || super::super::approval::table_request_waits(request, cx)
-}
-
 /// The words for a request that ended with its code.
-const ENDED_WITH_CODE: &str = "It ended with the script and won't run. In code, call the tool without async: true and await it, so the code waits for the user before it returns.";
+const ENDED_WITH_CODE: &str = "It didn't get as far as being sent before the script ended, and won't run. In code, call the tool without async: true and await it, so the code waits for the user before it returns.";
 
 /// What a `pending` request in the code's answer is by now: ended with the
 /// code, over and waiting to be collected, or sent and still running.
@@ -256,10 +250,10 @@ fn request_now(request: &str, cx: &App) -> Option<Value> {
     if !matches!(tool, "run" | "ask_to_run" | "table_edit") {
         return None;
     }
-    if waits_for_user(request, cx) {
-        return Some(json!({ "request": request, "status": "not_run", "message": ENDED_WITH_CODE }));
-    }
+    // "Sent" only where it is known to have been: everything else, whatever
+    // it waited on, is not said to run.
     let (status, message) = match done {
+        None if !super::super::approval::request_sent(request, cx) => ("not_run", ENDED_WITH_CODE.to_string()),
         None => ("running", "It was sent and still runs: whether it ran isn't known yet. wait { request } has its answer; what it writes is uncommitted in the open transaction.".to_string()),
         Some(answer) => {
             let status = answer.as_ref().ok().and_then(|v| v.get("status")).and_then(Value::as_str).unwrap_or("done");
@@ -319,7 +313,7 @@ fn say_ended_with_the_code(answer: &mut Value, mut left: Vec<String>, cx: &App) 
         return;
     }
     let said = format!(
-        "{} still waited for the user when the code ended. {ENDED_WITH_CODE}",
+        "{} had not been sent when the code ended. {ENDED_WITH_CODE}",
         if left.len() == 1 { format!("Request {}", left[0]) } else { format!("Requests {}", left.join(", ")) }
     );
     answer["message"] = match answer.get("message").and_then(Value::as_str) {

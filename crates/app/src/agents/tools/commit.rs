@@ -25,13 +25,19 @@ use crate::agents::errors::{AgentError, Code, err};
 /// allowance, even for a transaction it began with BEGIN: the line says
 /// "Committed · Always allow for …", ended_by agent). Otherwise Jnana's
 /// automatic commit (never a BEGIN transaction; ended_by jnana).
-pub(in crate::agents) async fn commit_now(tab: &Entity<TerminalTab>, commit: &str, agent: &str, since: &str, step: Option<u32>, asked: bool, t: &Target, cx: &mut AsyncApp) -> Value {
+/// `request`: the call's arguments, where the COMMIT is all the call sends.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::agents) async fn commit_now(tab: &Entity<TerminalTab>, commit: &str, agent: &str, since: &str, step: Option<u32>, asked: bool, request: Option<&Value>, t: &Target, cx: &mut AsyncApp) -> Value {
     cx.update(|cx| crate::agents::allow::sync_tab(tab, cx));
     let started = cx
         .update_window(t.window, |_, window, cx| {
             tab.update(cx, |tab, cx| if asked { tab.commit_for_agent(step, window, cx) } else { tab.commit_automatically(step, window, cx) })
         })
         .is_ok_and(|a| a != jnana_terminal::AutoCommit::No);
+    // The terminal took it: it goes, now or after the run in progress.
+    if started && let Some(args) = request {
+        cx.update(|cx| crate::agents::approval::note_sent(args, cx));
+    }
     let connection = cx.update(|cx| tab.read(cx).connection());
     if !started {
         let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
@@ -140,7 +146,7 @@ pub(in crate::agents) async fn run_held_commit_only(args: &Value, tab: &Entity<T
     crate::agents::record::claim_tab(args, tab, entry, cx);
     let before = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
     let out = if let Some((agent, since)) = allowed {
-        commit_now(tab, commit, agent, since, Some(step), true, t, cx).await
+        commit_now(tab, commit, agent, since, Some(step), true, Some(args), t, cx).await
     } else {
         let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
         held_commit_answer(commit, txn)
@@ -177,7 +183,7 @@ pub(in crate::agents) async fn settle_held_commit(out: &mut Value, commit: &str,
         Some((agent, since)) if settled => {
             // The agent's own COMMIT (held while the run went): goes
             // through even after its own BEGIN.
-            let done = commit_now(tab, commit, agent, since, Some(step), true, t, cx).await;
+            let done = commit_now(tab, commit, agent, since, Some(step), true, None, t, cx).await;
             out["commit"] = done["commit"].clone();
             if let Some(txn) = done.get("transaction") {
                 out["transaction"] = txn.clone();
@@ -206,7 +212,7 @@ pub(in crate::agents) async fn commit_allowed_write(out: &mut Value, agent: &str
     // commits it.
     let began = cx.update(|cx| tab.read(cx).began_txn() || tab.read(cx).agent_own_txn().is_some());
     if settled && open && !began && out["status"] != json!("declined") && out["status"] != json!("no_answer") {
-        let done = commit_now(tab, "COMMIT", agent, since, Some(step), false, t, cx).await;
+        let done = commit_now(tab, "COMMIT", agent, since, Some(step), false, None, t, cx).await;
         if done["commit"]["status"] == json!("committed_automatically") {
             out["commit"] = done["commit"].clone();
             out["transaction"] = done["transaction"].clone();
