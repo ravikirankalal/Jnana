@@ -28,12 +28,19 @@ fn an_older_draft_goes_only_once_the_session_file_stops_naming_it(cx: &mut TestA
     unsafe { std::env::remove_var("JNANA_NO_SESSION") };
     let id = profile().id;
     let session = config_dir().join(SESSION_FILE);
+    // Drafts alone, as quitting writes them; the session file is written here
+    // only when a draft is replaced (quitting writes it again right after).
     let keep = |ui: &Ui, cx: &mut TestAppContext| ui.act(cx, |_, cx| _ = ui.workspace.update(cx, |ws, cx| ws.keep_drafts_for_leaving(cx)));
+    // "Ask where to save": untitled text is kept as a draft, never a file.
+    cx.update(|cx| jnana_scripts::Scripts::global(cx).update(cx, |s, cx| s.set_save_new_mode(jnana_scripts::SaveNewMode::Ask, cx)));
 
-    // An untitled tab's text, quit over and cancelled.
+    // An untitled tab's text, quit over twice and cancelled: the second draft
+    // replaces the first, and the session file names it.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, "SELECT 'kept';".into(), window, cx)));
     keep(&ui, cx);
+    keep(&ui, cx);
     let [first] = named().try_into().expect("one draft named");
+    assert!(first.is_file());
 
     // The session file can't be written: the older draft stays.
     std::fs::remove_file(&session).unwrap();
