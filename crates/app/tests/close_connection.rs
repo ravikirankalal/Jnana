@@ -645,17 +645,22 @@ fn deleting_says_text_typed_in_an_open_connection_is_lost(cx: &mut TestAppContex
         ui.act(cx, |window, cx| jnana_connections::confirm_delete_connection(id, window, cx));
         said(ui, cx, "delete-connection-text")
     };
-    let group = |ui: &Ui, cx: &mut TestAppContext| {
+    // With "Delete its connections too" ticked, or not.
+    let group = |ui: &Ui, cx: &mut TestAppContext, too: bool| {
         ui.act(cx, |window, cx| jnana_connections::groups_ui::confirm_delete_group("doomed".into(), window, cx));
+        if too {
+            ui.click(cx, "delete-group-connections");
+        }
         said(ui, cx, "delete-group-note")
     };
     assert!(!delete(&ui, cx).contains(lost), "a blank tab holds nothing");
-    assert!(!group(&ui, cx).contains(lost));
+    assert!(!group(&ui, cx, true).contains(lost));
 
     let tab = ui.front(cx);
     ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.insert_at_cursor("SELECT 'just typed';", window, cx)));
     assert!(delete(&ui, cx).ends_with(lost));
-    assert!(group(&ui, cx).ends_with(lost));
+    assert!(!group(&ui, cx, false).contains(lost), "they stay, and the text with them");
+    assert!(group(&ui, cx, true).ends_with(lost));
     cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete_by_user(id, cx)));
 }
 

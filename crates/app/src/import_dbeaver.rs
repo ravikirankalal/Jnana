@@ -1063,11 +1063,16 @@ impl ImportDialog {
                         let heading = if self.undone { "Import undone".to_string() } else { done_heading(&self.imported) };
                         div().id("import-done-heading").test_support().aria_label(SharedString::from(heading.clone())).font_weight(FontWeight::SEMIBOLD).child(heading)
                     })
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(if self.undone {
-                        "The connections, their copied scripts and their statements are gone again."
-                    } else {
-                        "Each starts with your DBeaver work: its scripts, their statements in History, and the tables you use most."
-                    }))
+                    .children(
+                        match (self.undone, self.undo_left.len()) {
+                            (false, _) => Some("Each starts with your DBeaver work: its scripts, their statements in History, and the tables you use most."),
+                            (true, 0) => Some("The connections, their copied scripts and their statements are gone again."),
+                            // Each that stayed has its own line below.
+                            (true, stayed) if stayed < self.imported.len() => Some("The other connections, their copied scripts and their statements are gone again."),
+                            (true, _) => None,
+                        }
+                        .map(|words| div().text_sm().text_color(theme.muted_foreground).child(words)),
+                    )
                     .children(
                         self.undo_left
                             .iter()

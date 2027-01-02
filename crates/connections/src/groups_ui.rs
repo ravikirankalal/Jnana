@@ -177,7 +177,8 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
         } else {
             "Their scripts and History stay."
         });
-        if typed {
+        // Only while its connections go: else they stay, and the text with them.
+        if typed && delete_too.get() {
             note.push(' ');
             note.push_str(crate::dialog::TYPED_TEXT_LOST);
         }

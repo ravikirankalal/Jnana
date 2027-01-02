@@ -334,7 +334,7 @@ fn say_ended_with_the_code(answer: &mut Value, mut left: Vec<String>, cx: &App) 
         return;
     }
     let said = format!(
-        "{} had not been sent when the code ended. {ENDED_WITH_CODE}",
+        "{} had not been sent when the code ended, and won't run. In code, call the tool without async: true and await it, so the code waits for the user before it returns.",
         if left.len() == 1 { format!("Request {}", left[0]) } else { format!("Requests {}", left.join(", ")) }
     );
     answer["message"] = match answer.get("message").and_then(Value::as_str) {
