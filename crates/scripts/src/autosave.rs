@@ -28,6 +28,9 @@ pub enum SaveState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutosaveEvent {
     Saved,
+    /// A write landed: the file holds this text, whether or not newer text
+    /// waits.
+    Wrote(String),
     Failed(String),
     /// Nothing was written: the file holds this, which Jnana neither read nor
     /// wrote. The owner asks, and drops the waiting text.
@@ -173,6 +176,12 @@ impl Autosaver {
     /// Whether the file lags behind the tab: a save is pending or failed.
     pub fn is_dirty(&self) -> bool {
         self.state != SaveState::Saved
+    }
+
+    /// Whether a write is on its way: the file may already hold other text
+    /// than was last said.
+    pub fn is_writing(&self) -> bool {
+        self.writing
     }
 
     /// Writes `text` once typing has paused for [`Self::DELAY`], or, where it
@@ -364,6 +373,11 @@ impl Autosaver {
                     }
                     let written = self.path.clone();
                     crate::note_written(&written, cx);
+                    // Said at each write, not only when nothing waits: the
+                    // owner's "unsaved" is judged by what the file holds.
+                    if !overtaken {
+                        cx.emit(AutosaveEvent::Wrote(text));
+                    }
                 }
                 if self.pending.is_some() {
                     // Newer text arrived meanwhile: write it unless its

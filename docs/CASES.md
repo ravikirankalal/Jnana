@@ -245,6 +245,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F14 | The file is gone; quit | a draft is kept, the file is not brought back | F | **real**: as F04 |
 | F15 | The write fails: no rights, disk full, folder gone | "Couldn't save" with the reason; text kept, never Saved, also after a second failure; closing asks | F | **real**: `two_failed_writes_never_read_as_saved`, `closing_a_tab_whose_save_fails_asks_and_loses_nothing` |
 | F16 | Jnana crashes while you type without a pause | the text comes back, but for the last moments | F | **real**, not yet run: written at the latest 3 s after the first key not yet written: `f16_unbroken_typing_reaches_the_file`, `f16_unbroken_typing_reaches_the_draft`, `f16_the_longest_wait_lets_a_composition_end_but_not_for_ever` |
+| F57 | You type for over 3 s, so the file gets that text, then undo it all without a pause | unsaved at once; ⌘S, closing and quitting write the file; a second tab hears of each write | F | **real**, not yet run: `f57_text_undone_while_typing_is_unsaved_and_saved_by_cmd_s`, `f57_text_undone_while_typing_is_written_by_closing_and_quitting`, `f57_a_second_tab_takes_a_write_made_while_typing_goes_on` |
 
 ### B3. Typed and saved
 

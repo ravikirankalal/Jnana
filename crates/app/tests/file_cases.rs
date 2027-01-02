@@ -270,6 +270,21 @@ fn f52_a_tab_with_unsaved_text_asks_while_its_twin_takes_the_write(cx: &mut Test
     delete_connection(second, cx);
 }
 
+#[gpui_kit::test]
+fn f57_a_second_tab_takes_a_write_made_while_typing_goes_on(cx: &mut TestAppContext) {
+    let case = Case::open(cx, b"SELECT 1;");
+    let (typing, second) = twin(&case, cx);
+    for _ in 0..14 {
+        case.ui.type_text(cx, "x");
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+    assert!(case.sql(cx).contains("xxxxxxxx"), "the other tab: {:?}", case.sql(cx));
+    assert_eq!(case.asks(cx), None);
+    assert!(typing.read_with(cx, |t, _| t.disk_version().is_none()), "the typing tab is never asked");
+    delete_connection(second, cx);
+}
+
 /// A tab with typed text over a file another program wrote: the bar asks.
 fn a_bar_up(case: &Case, cx: &mut TestAppContext) -> String {
     case.ui.type_text(cx, "-- newer\n");

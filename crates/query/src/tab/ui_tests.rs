@@ -1118,6 +1118,48 @@ fn f16_unbroken_typing_reaches_the_file(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |t, cx| t.save_state(cx)), Some(SaveState::Saved));
 }
 
+/// F57: 4 s of typing reaches the file on the way, and all of it is undone
+/// without a pause. The tab, looked at at once, is unsaved, and `save` (⌘S,
+/// or what closing and quitting do) writes the file.
+fn undone_while_typing_is_unsaved(cx: &mut TestAppContext, dir: &str, save: fn(&mut QueryTab, &mut gpui_kit::Context<QueryTab>)) {
+    let path = temp_dir(dir).join("q.sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    for _ in 0..14 {
+        cx.simulate_input("x");
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+    assert_ne!(std::fs::read_to_string(&path).unwrap(), "select 1;", "written on the way");
+    for _ in 0..20 {
+        if tab.read_with(cx, |t, cx| t.sql(cx)) == "select 1;" {
+            break;
+        }
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    }
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "select 1;", "all undone");
+    assert!(tab.read_with(cx, |t, cx| t.is_unsaved(cx)), "the file holds the longer text");
+    tab.update(cx, save);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
+}
+
+#[gpui_kit::test]
+fn f57_text_undone_while_typing_is_unsaved_and_saved_by_cmd_s(cx: &mut TestAppContext) {
+    undone_while_typing_is_unsaved(cx, "undone-save", |t, cx| {
+        assert_eq!(t.save_now(cx), SaveOutcome::Saved);
+    });
+}
+
+#[gpui_kit::test]
+fn f57_text_undone_while_typing_is_written_by_closing_and_quitting(cx: &mut TestAppContext) {
+    undone_while_typing_is_unsaved(cx, "undone-close", |t, cx| {
+        assert!(t.save_for_close(cx).is_none());
+    });
+}
+
 /// A program that saves by deleting and writing anew, within the watcher's
 /// settling time (it reports the new text alone).
 #[gpui_kit::test]

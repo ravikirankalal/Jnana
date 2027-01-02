@@ -121,10 +121,18 @@ impl QueryTab {
             }
             cx.emit(QueryTabEvent::SaveStateChanged);
             cx.notify();
-        }), cx.subscribe(&saver, |this: &mut Self, _, event: &AutosaveEvent, cx| {
-            if let AutosaveEvent::Changed(found) = event {
-                this.on_write_refused(found.clone(), cx);
+        }), cx.subscribe(&saver, |this: &mut Self, _, event: &AutosaveEvent, cx| match event {
+            AutosaveEvent::Changed(found) => this.on_write_refused(found.clone(), cx),
+            // Typing may go on: what the file holds is known now, and another
+            // tab of the file hears of it.
+            AutosaveEvent::Wrote(text) => {
+                if let Some(file) = &mut this.file {
+                    file.note_landed(text);
+                    cx.emit(QueryTabEvent::SaveStateChanged);
+                    cx.notify();
+                }
             }
+            AutosaveEvent::Saved | AutosaveEvent::Failed(_) => {}
         })];
         let watch = Self::watch_file(&path, cx);
         if let Some(old) = self.file.take() {
@@ -466,7 +474,9 @@ impl QueryTab {
                 // A pending save of the text the file already holds (an
                 // edit undone, the typo taken out again) leaves nothing
                 // unsaved.
-                let back_to_disk = *state == SaveState::Pending && f.holds(&f.text_of(&self.sql(cx)));
+                // Not while a write is on its way: the file is about to hold
+                // something else.
+                let back_to_disk = *state == SaveState::Pending && !f.saver.read(cx).is_writing() && f.holds(&f.text_of(&self.sql(cx)));
                 f.disk_change.is_some() || f.checking || self.not_utf8_edited(cx) || self.gone_with_text(cx) ||(crate::file::is_unsaved(state) && !back_to_disk)
             }
             // A trashed script, or an edited tab that waits for its first

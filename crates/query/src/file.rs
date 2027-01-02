@@ -118,6 +118,11 @@ impl ScriptFile {
         }
     }
 
+    /// A write of `text` landed: the file holds it.
+    pub(crate) fn note_landed(&mut self, text: &str) {
+        self.on_disk = Some(text_hash(text));
+    }
+
     /// Whether the file holds `text` already, as far as the tab knows.
     pub(crate) fn holds(&self, text: &str) -> bool {
         self.on_disk == Some(text_hash(text))
