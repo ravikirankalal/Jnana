@@ -8,17 +8,17 @@
 use std::path::PathBuf;
 
 use jnana_db::history::RunSource;
-use jnana_db::{ConfirmToken, RunRequest};
+use jnana_db::{ConfirmToken, RunRequest, Who};
 
-/// The request for a run of terminal `title` (the tab's title): the token of
-/// an answered confirmation, and the `.sql` file the statement came from
-/// (`\i`); the source is the terminal either way.
-pub fn request(title: &str, token: Option<ConfirmToken>, file: Option<PathBuf>) -> RunRequest {
+/// The request for a run of `who` in terminal `title` (the tab's title): the
+/// token of an answered confirmation, and the `.sql` file the statement came
+/// from (`\i`); the source is the terminal either way.
+pub fn request(who: Who, title: &str, token: Option<ConfirmToken>, file: Option<PathBuf>) -> RunRequest {
     RunRequest {
         token,
         source_file: file,
         source: Some(RunSource::Terminal { title: title.into() }),
-        ..RunRequest::default()
+        ..RunRequest::of(who)
     }
 }
 
@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     fn a_terminal_run_names_its_tab_even_from_a_file() {
-        let r = request("Terminal 2", None, Some("/tmp/a.sql".into()));
+        let r = request(Who::You, "Terminal 2", None, Some("/tmp/a.sql".into()));
         assert_eq!(r.run_source(), RunSource::Terminal { title: "Terminal 2".into() });
         assert_eq!(r.source_file.as_deref(), Some(std::path::Path::new("/tmp/a.sql")));
     }

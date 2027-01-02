@@ -959,7 +959,7 @@ impl QueryTab {
         let key = self.own_session_key(cx);
         let Some(lease) = self.lease_for_replay(key, epoch, cx) else { return };
         // Your press: never tagged with an agent's step here.
-        let req = RunRequest { agent: None, ..self.run_request(cx) };
+        let req = RunRequest { who: jnana_db::Who::You, ..self.run_request(cx) };
         self.start_replay(lease, epoch, req, window, cx);
     }
 
@@ -1009,7 +1009,7 @@ impl QueryTab {
                     this.ask_confirmation(confirmation, window, cx, |_, _| {}, move |token, window, cx| {
                         _ = tab.update(cx, |tab, cx| {
                             let Some(lease) = tab.lease_for_replay(key, epoch, cx) else { return };
-                            let req = RunRequest { token: Some(token), expect_epoch, expect_txn, agent: None, ..tab.source_request() };
+                            let req = RunRequest { token: Some(token), expect_epoch, expect_txn, who: jnana_db::Who::You, ..tab.source_request() };
                             tab.start_replay(lease, epoch, req, window, cx);
                         });
                     });

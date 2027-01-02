@@ -21,7 +21,7 @@ fn up() -> bool {
 /// One statement through the gate, confirming when asked, then committed: its
 /// rows' cells.
 async fn run(s: &std::sync::Arc<UserSession>, sql: &str) -> Vec<Option<String>> {
-    let mut request = RunRequest::default();
+    let mut request = RunRequest::you();
     let results = loop {
         let (handle, done) = s.start_script(sql, 100, request);
         let answer = tokio::time::timeout(STEP, done).await.expect("no answer").expect("run");

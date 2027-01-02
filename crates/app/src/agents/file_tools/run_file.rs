@@ -419,7 +419,16 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         crate::agents::unsaved::sending(client, file.entity_id(), key, &what, engine, cx);
     });
     let card = carded.as_ref().map(|(_, card)| card);
+    // The parts are the agent's runs, under its name (a code run's step has
+    // said its own).
+    let noted = cx.update(|cx| {
+        let note = crate::agents::table_tools::run_note(client, args, cx);
+        file.update(cx, |f, _| (!f.has_agent_note()).then(|| f.set_agent_note(note)))
+    });
     let all = run_segments(&file, segments, &statements, request, &name, &reason, card, wait, &halted, t.window, cx).await;
+    if noted.is_some() {
+        cx.update(|cx| file.update(cx, |f, _| f.set_agent_note(None)));
+    }
     // The session refused a part: what it builds on was rolled back as it
     // was sent.
     let refused = cx.update(|cx| {

@@ -47,7 +47,7 @@ impl UserSession {
         }
         let mut results = Vec::with_capacity(snap.not_restored.len());
         for stmt in snap.not_restored {
-            let req = RunRequest { expect_epoch: req.expect_epoch.or(Some(epoch)), tab: req.tab, ..RunRequest::default() };
+            let req = RunRequest { expect_epoch: req.expect_epoch.or(Some(epoch)), tab: req.tab, ..RunRequest::of(req.who.clone()) };
             let tab = req.tab;
             match self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), req).await {
                 Ok(approved) => results.push(

@@ -148,7 +148,7 @@ impl ResultsControls {
         };
         self.ran_on_server(cx);
         // The user's run, in this tab's Activity; Jnana's own SQL.
-        let request = RunRequest { tab: Some(self.tab.entity_id().as_u64()), ..RunRequest::default() };
+        let request = RunRequest { tab: Some(self.tab.entity_id().as_u64()), ..RunRequest::of(jnana_db::Who::Jnana(None)) };
         let task_key = key.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = match acquire.await {

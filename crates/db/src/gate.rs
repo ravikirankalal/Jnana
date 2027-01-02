@@ -311,9 +311,37 @@ impl<T> Gated<T> {
     }
 }
 
+/// Who a run is for. Every request says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Who {
+    /// The person's own: typed, pressed, or an agent's ask they ran.
+    You,
+    /// An agent's statement. The note names it on the run's Activity and
+    /// History rows, where it runs on a session that isn't its own (a guest
+    /// in a terminal, a query or table tab); `None`: the session was opened
+    /// for it, and the session's own tag names it.
+    Agent(Option<crate::AgentNote>),
+    /// Jnana's own: a page, a count, a column's menu, a followed key, a
+    /// setting, its own COMMIT. The note: the agent whose step it serves, for
+    /// the rows alone.
+    Jnana(Option<crate::AgentNote>),
+}
+
+impl Who {
+    /// The agent the run's rows are stamped with, if one is named here.
+    pub fn note(&self) -> Option<crate::AgentNote> {
+        match self {
+            Who::You => None,
+            Who::Agent(note) | Who::Jnana(note) => note.clone(),
+        }
+    }
+}
+
 /// What a caller passes with a gated run.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RunRequest {
+    /// Who the run is for.
+    pub who: Who,
     /// The token of an answered [`Confirmation`] for this exact run.
     pub token: Option<ConfirmToken>,
     /// The session the caller saw (when it continues a transaction it saw
@@ -340,12 +368,6 @@ pub struct RunRequest {
     /// script as sent (split order): History and Activity keep each with
     /// its statement. The recorded SQL never holds the `-- jnana:` line.
     pub names: Vec<RunName>,
-    /// The agent this run is for, when an agent's step runs on a session
-    /// that is not its own (a query or table tab, phase 17i): stamped on
-    /// the run's Activity and History rows in place of the session's own
-    /// agent tag (name, reason, registered name, code run and step).
-    /// `None`: the session's tag, if any, as before.
-    pub agent: Option<crate::AgentNote>,
     /// The tab the run is started from: an opaque tag the UI chooses,
     /// stamped on every Activity row the run logs
     /// ([`crate::ActivityEntry::tab`]). `None`: untagged.
@@ -367,8 +389,30 @@ pub struct RunName {
 }
 
 impl RunRequest {
+    /// A request of `who` that says nothing else yet. There is no default:
+    /// no run goes out without saying who it is for.
+    pub fn of(who: Who) -> Self {
+        Self {
+            who,
+            token: None,
+            expect_epoch: None,
+            expect_txn: None,
+            needs_txn: None,
+            source_file: None,
+            source: None,
+            names: Vec::new(),
+            tab: None,
+        }
+    }
+
+    /// [`Self::of`] the person.
+    pub fn you() -> Self {
+        Self::of(Who::You)
+    }
+
+    /// The person's run, sent again with their answer.
     pub fn with_token(token: Option<ConfirmToken>) -> Self {
-        Self { token, ..Self::default() }
+        Self { token, ..Self::you() }
     }
 
     /// The source History records for this run.

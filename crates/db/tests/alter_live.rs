@@ -88,7 +88,7 @@ fn n(engine: Engine, name: &str) -> String {
 
 /// Runs a statement as typed, answering the gate with yes.
 async fn run(session: &Lease, text: &str) -> Outcome {
-    let mut req = RunRequest::default();
+    let mut req = RunRequest::you();
     loop {
         let (handle, done) = session.start_script(text, 10, req);
         let gated = step(text, done).await.expect("the run ran");
@@ -136,7 +136,7 @@ async fn read(conn: &Connection, engine: Engine, name: &str) -> TableSchema {
 async fn apply(conn: &Connection, session: &Lease, draft: &Draft) -> ApplyReport {
     let plan = draft.plan().expect("a plan");
     let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
-    let (handle, done) = conn.apply_alter(session, plan, RunRequest::default(), tx);
+    let (handle, done) = conn.apply_alter(session, plan, RunRequest::you(), tx);
     let report = step("apply", done).await.expect("the run ran");
     drop(handle);
     report
@@ -364,7 +364,7 @@ async fn stopped_change(engine: Engine) {
     let txn = other.snapshot().txn.expect("left open").id;
 
     let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
-    let (handle, done) = conn.apply_alter(&session, d.plan().expect("a plan"), RunRequest::default(), tx);
+    let (handle, done) = conn.apply_alter(&session, d.plan().expect("a plan"), RunRequest::you(), tx);
     // Long enough for the run to have seen that it waits.
     tokio::time::sleep(Duration::from_secs(5)).await;
     step("stop", handle.cancel()).await.expect("stopped");

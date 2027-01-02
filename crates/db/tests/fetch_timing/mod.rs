@@ -65,7 +65,7 @@ async fn timed<T>(what: &str, f: impl std::future::Future<Output = T>) -> (T, Du
 
 async fn run(t: &TerminalSession, sql: &str) -> (StatementResult, Duration) {
     let (g, wall) = timed(sql, async {
-        let (h, d) = t.start_console_typed(sql, None, ROW_LIMIT, RunRequest::default());
+        let (h, d) = t.start_console_typed(sql, None, ROW_LIMIT, RunRequest::you());
         let g = d.await.expect("run");
         drop(h);
         g

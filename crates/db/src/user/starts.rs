@@ -93,7 +93,7 @@ impl UserSession {
         let script = script.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab) = (req.who.note(), req.tab);
         self.start_owned(move |s| async move {
             let budget = crate::ResultBudget::default();
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, budget, req, tx)));
@@ -134,7 +134,7 @@ impl UserSession {
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab) = (req.who.note(), req.tab);
         self.start_owned(move |s| async move {
             let run = UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, budget, req, tx));
             crate::as_run_of(agent, tab, run).await
@@ -146,7 +146,7 @@ impl UserSession {
         let script = script.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab) = (req.who.note(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.script_as(gate::Source::Typed, &script, row_limit, req)));
             crate::as_run_of(agent, tab, run).await
@@ -175,7 +175,7 @@ impl UserSession {
         let typed = typed.map(str::to_string);
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab) = (req.who.note(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.console_as(&stmt, typed.as_deref(), row_limit, req)));
             crate::as_run_of(agent, tab, run).await
@@ -246,7 +246,7 @@ impl UserSession {
         req: RunRequest,
     ) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab) = (req.who.note(), req.tab);
         self.start_owned(move |s| async move {
             let run = UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req));
             crate::as_run_of(agent, tab, run).await
@@ -258,7 +258,7 @@ impl UserSession {
     /// the page it counts for.
     pub fn start_count(self: &Arc<Self>, sql: &str, req: RunRequest) -> (RunHandle, RunDone<Gated<StatementResult>>) {
         let sql = sql.to_string();
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab) = (req.who.note(), req.tab);
         self.start_owned(move |s| async move {
             let run = async {
                 let statements = vec![sql];
@@ -285,7 +285,7 @@ impl UserSession {
         let src = src.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab) = (req.who.note(), req.tab);
         self.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.statement_at(&src, cursor, row_limit, req)));
             crate::as_run_of(agent, tab, run).await
@@ -295,7 +295,7 @@ impl UserSession {
     /// The server's plan for one statement (see [`UserSession::explain`]).
     pub fn start_explain(self: &Arc<Self>, sql_text: &str, analyze: bool, req: RunRequest) -> (RunHandle, RunDone<Result<Gated<Plan>>>) {
         let sql_text = sql_text.to_string();
-        let (agent, tab) = (req.agent.clone(), req.tab);
+        let (agent, tab) = (req.who.note(), req.tab);
         self.start_owned(move |s| async move { crate::as_run_of(agent, tab, s.explain(&sql_text, analyze, req)).await })
     }
 

@@ -6,6 +6,7 @@
 //! (`tab.rs`, `TerminalTab`), drawing (`view.rs`).
 
 use super::*;
+use jnana_db::Who;
 
 /// Runs block `id`'s steps in order (`first`: a confirmed step, with its
 /// token, before them), then finishes the block.
@@ -196,6 +197,33 @@ pub(super) async fn run_step(this: &WeakEntity<TerminalTab>, id: u64, q: Queued,
     Some(Flow::Next(Vec::new()))
 }
 
+impl TerminalTab {
+    /// Who the statements of block `id` are for, as its request says it. A
+    /// guest's carry its note; in an agent's own terminal the session's tag
+    /// names it.
+    fn run_who(&self, id: u64) -> Who {
+        let Some(block) = self.blocks.iter().find(|b| b.id == id) else { return Who::You };
+        let guest = self.session().is_some_and(|s| s.agent().is_none());
+        let note = || {
+            let agent = block.agent.as_ref().filter(|_| guest)?;
+            Some(jnana_db::AgentNote {
+                name: agent.name.as_str().into(),
+                reason: Some(agent.reason.as_str()).filter(|r| !r.is_empty()).map(Into::into),
+                agent_name: agent.display.clone().or_else(|| self.guest_name(&agent.name)).map(Into::into),
+                code: self.collab.code_step_ref.clone(),
+            })
+        };
+        match block.by() {
+            // Its COMMIT, which Jnana sends for it.
+            block::RunBy::Agent if block.sent_by().is_some() => Who::Jnana(note()),
+            block::RunBy::Agent => Who::Agent(note()),
+            block::RunBy::Jnana => Who::Jnana(None),
+            // "Run it" on an agent's ask is the person's.
+            block::RunBy::You | block::RunBy::Assisted => Who::You,
+        }
+    }
+}
+
 /// A statement through the gate on the terminal's session.
 #[allow(clippy::too_many_arguments)]
 async fn run_sql(
@@ -244,7 +272,8 @@ async fn run_sql(
                 })
                 .ok()
                 .flatten();
-            let mut request = record::named(record::request(&title, token, q.file.clone()), q.name.as_ref(), reason);
+            let who = this.read_with(cx, |t, _| t.run_who(id)).ok()?;
+            let mut request = record::named(record::request(who, &title, token, q.file.clone()), q.name.as_ref(), reason);
             request.needs_txn = this.update(cx, |t, _| t.running.as_mut().filter(|r| r.block == id).and_then(|r| r.needs_txn.take())).ok()?;
             let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, request);
             let sent = Instant::now();
@@ -385,7 +414,8 @@ async fn run_sql(
                             EndTxn::Commit => "COMMIT",
                             EndTxn::Rollback => "ROLLBACK",
                         };
-                        let (handle, done) = session.start_console(sql, 0, record::request(&title, None, None));
+                        let who = Who::Jnana(this.read_with(cx, |t, _| t.run_who(id).note()).ok()?);
+                        let (handle, done) = session.start_console(sql, 0, record::request(who, &title, None, None));
                         let ended = done.await;
                         drop(handle);
                         if let Ok(Gated::Ran(r)) = ended {
@@ -603,7 +633,8 @@ async fn run_file(
                 }
             };
             let title = this.read_with(cx, |t, _| t.title()).ok()?;
-            let req = record::request(&title, token, q.file.clone());
+            let who = this.read_with(cx, |t, _| t.run_who(id)).ok()?;
+            let req = record::request(who, &title, token, q.file.clone());
             let path = path.map(|p| resolve(&p));
             let part = path.as_deref().map(files::PartFile::new);
             // The rows go to the file as they come, so none is left out for
@@ -689,7 +720,8 @@ async fn run_file(
             push(this, id, vec![Line::linked(LineKind::Muted, format!("Reading {}", path.display()), path.clone())], Mark::Ok, cx)?;
             let title = this.read_with(cx, |t, _| t.title()).ok()?;
             // Through the Production gate like any typed write.
-            let req = record::request(&title, token, q.file.clone());
+            let who = this.read_with(cx, |t, _| t.run_who(id)).ok()?;
+            let req = record::request(who, &title, token, q.file.clone());
             let started = Instant::now();
             let loaded = on_db(this, cx, async move { console::copy_in(&session, &table, &columns, &format, &data, req).await }).await?;
             match loaded {

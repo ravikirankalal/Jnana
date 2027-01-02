@@ -119,7 +119,7 @@ pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEnd, SessionEvent, SessionEvents, SessionSnapshot, commit_cut_by,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes, zero_is_unknown,
 };
-pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
+pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest, Who};
 #[cfg(any(test, feature = "test-support"))]
 pub use session::ManualClock;
 pub use engine::refused_at;

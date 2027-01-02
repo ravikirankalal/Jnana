@@ -32,7 +32,7 @@ impl Db {
     /// The last result's rows (none for a count), or the first error.
     pub async fn run(&self, sql: &str) -> Result<ResultSet, String> {
         let session = self.session();
-        let mut request = RunRequest::default();
+        let mut request = RunRequest::you();
         let results = loop {
             let (handle, done) = session.start_script(sql, ROW_LIMIT, request);
             let answer = tokio::time::timeout(STEP, done).await.map_err(|_| "no answer".to_string())?;

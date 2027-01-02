@@ -1307,12 +1307,12 @@ fn the_delete_card_asks_and_esc_is_dont_delete(cx: &mut TestAppContext) {
 fn an_agents_step_marks_the_tabs_runs_with_its_note(cx: &mut TestAppContext) {
     let conn = Uuid::new_v4();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::new_agent_untitled(conn, "RaviBot", window, cx));
-    assert!(tab.read_with(cx, |t, cx| t.run_request(cx).agent.is_none()));
+    assert!(tab.read_with(cx, |t, cx| t.run_request(cx).who.note().is_none()));
     let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
     tab.update(cx, |t, _| t.set_agent_note(Some(note.clone())));
-    assert_eq!(tab.read_with(cx, |t, cx| t.run_request(cx).agent), Some(note));
+    assert_eq!(tab.read_with(cx, |t, cx| t.run_request(cx).who.note()), Some(note));
     tab.update(cx, |t, _| t.set_agent_note(None));
-    assert!(tab.read_with(cx, |t, cx| t.run_request(cx).agent.is_none()));
+    assert!(tab.read_with(cx, |t, cx| t.run_request(cx).who.note().is_none()));
 }
 
 #[gpui_kit::test]
@@ -2435,13 +2435,13 @@ mod confirmation_stop {
         tab.update(&mut vcx, |t, _| t.set_agent_note(Some(note.clone())));
         tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
         vcx.run_until_parked();
-        assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent.is_none()));
+        assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).who.note().is_none()));
         tab.update_in(&mut vcx, |t, window, cx| {
             t.set_next_run_reason(Some("Count".into()));
             t.run_script(window, cx);
         });
         vcx.run_until_parked();
-        assert_eq!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent), Some(note));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.run_request(cx).who.note()), Some(note));
     }
 
     /// A file tab on a simulated session (no server) whose runs `simulate`
@@ -5400,7 +5400,7 @@ mod query_results {
         assert!(tab.read_with(&vcx, |t, _| t.users_run_waits()));
         vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
         vcx.run_until_parked();
-        assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).agent.is_none()), "yours");
+        assert!(tab.read_with(&vcx, |t, cx| t.run_request(cx).who.note().is_none()), "yours");
     }
 
     /// An agent's run waits for its connection and you press Run: yours takes

@@ -251,7 +251,7 @@ impl FollowMenu {
                 let count = match &lease {
                     Ok(lease) => {
                         let connection: std::sync::Arc<jnana_db::UserSession> = (**lease).clone();
-                        let request = RunRequest { tab: Some(tab), ..RunRequest::default() };
+                        let request = RunRequest { tab: Some(tab), ..RunRequest::of(jnana_db::Who::Jnana(None)) };
                         // Jnana's own SQL: in Activity, not in History. The
                         // handle lives as long as this task.
                         let (_handle, done) = connection.start_script_unrecorded(&sql, 1, request);

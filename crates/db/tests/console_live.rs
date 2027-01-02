@@ -62,7 +62,7 @@ async fn sql(t: &TerminalSession, text: &str) -> StatementResult {
 /// [`sql`] for a statement the console wrote for `typed` (as the terminal
 /// runs it, with [`Console::typed_for`]).
 async fn sql_as(t: &TerminalSession, text: &str, typed: Option<&str>) -> StatementResult {
-    let (h, d) = t.start_console_typed(text, typed, 10_000, RunRequest::default());
+    let (h, d) = t.start_console_typed(text, typed, 10_000, RunRequest::you());
     let g = step(text, d).await.expect("run");
     drop(h);
     match g {
@@ -108,7 +108,7 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
             }
             Step::Meta(m) => out.push(step("describe", console::describe(t, &m, &c.formatter())).await.expect("describe")),
             Step::File(FileOp::ReadData { table, columns, format, .. }) => {
-                let n = step("copy in", console::copy_in(t, &table, &columns, &format, data.expect("data"), RunRequest::default()))
+                let n = step("copy in", console::copy_in(t, &table, &columns, &format, data.expect("data"), RunRequest::you()))
                     .await
                     .expect("copy in")
                     .ran()
@@ -116,7 +116,7 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
                 out.push(c.copied(n, Duration::ZERO));
             }
             Step::File(FileOp::WriteData { query, format, .. }) => {
-                let (_, text) = step("copy out", console::copy_out(t, &query, &format, RunRequest::default(), || Ok(Vec::new())))
+                let (_, text) = step("copy out", console::copy_out(t, &query, &format, RunRequest::you(), || Ok(Vec::new())))
                     .await
                     .expect("copy out")
                     .ran()
@@ -461,7 +461,7 @@ fn live_console_copy_out_leaves_nothing_out() {
     jnana_db::runtime().block_on(async {
         let (conn, t, _c) = open(Engine::Postgres).await;
         let format = console::DataFormat::csv();
-        let copy = |query: &'static str| console::copy_out(&t, query, &format, RunRequest::default(), || Ok(Vec::new()));
+        let copy = |query: &'static str| console::copy_out(&t, query, &format, RunRequest::you(), || Ok(Vec::new()));
         // 80 values of 1 MiB: more than a result's 64 MiB.
         let query = "SELECT repeat('x', 1048576) FROM generate_series(1, 80)";
         let (copied, text) = step("large copy", copy(query)).await.expect("copy out").ran().expect("ran");
@@ -678,7 +678,7 @@ async fn dead_link_frees_the_terminal() {
     // Killed server session: the driver hears it at once.
     let (conn, t, _c) = open(Engine::Postgres).await;
     let pid: i32 = t.server_info().session_id.parse().expect("pid");
-    let (h, d) = t.start_console_typed("SELECT pg_sleep(30)", None, 100, RunRequest::default());
+    let (h, d) = t.start_console_typed("SELECT pg_sleep(30)", None, 100, RunRequest::you());
     tokio::time::sleep(Duration::from_millis(500)).await;
     let killer = step("killer", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("killer");
     let kt = step("killer terminal", killer.open_terminal(Borrower(9301), &ConsoleDefaults::native(Engine::Postgres))).await.expect("open");
@@ -701,7 +701,7 @@ async fn dead_link_frees_the_terminal() {
     p.port = proxy.port;
     let conn = step("connect via proxy", Connection::open(p, ActivityLog::default())).await.expect("connect");
     let t = step("open via proxy", conn.open_terminal(Borrower(9302), &ConsoleDefaults::native(Engine::Postgres))).await.expect("open");
-    let (h, d) = t.start_console_typed("SELECT pg_sleep(60)", None, 100, RunRequest::default());
+    let (h, d) = t.start_console_typed("SELECT pg_sleep(60)", None, 100, RunRequest::you());
     tokio::time::sleep(Duration::from_millis(500)).await;
     proxy.freeze();
     let pressed = std::time::Instant::now();
@@ -807,7 +807,7 @@ async fn commit_in_flight_when_the_session_dies() {
     // One transaction: the setup's writes opened it, waiting for COMMIT.
     let txn = t.snapshot().txn.expect("a transaction is open").id;
     let mut events = t.events();
-    let (h, d) = t.start_console_typed("COMMIT", None, 100, RunRequest::default());
+    let (h, d) = t.start_console_typed("COMMIT", None, 100, RunRequest::you());
     // The COMMIT now waits in the deferred trigger's sleep.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(t.snapshot().link, jnana_db::Link::Connected, "the link check left the running COMMIT alone");

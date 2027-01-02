@@ -144,7 +144,7 @@ impl Server for Live {
             if asked.get() {
                 return ended(ApplyOutcome::NotStarted(NotStarted::Stopped));
             }
-            let request = RunRequest { tab: Some(tab.as_u64()), source: Some(RunSource::QueryTab { title: title.to_string() }), ..RunRequest::default() };
+            let request = RunRequest { tab: Some(tab.as_u64()), source: Some(RunSource::QueryTab { title: title.to_string() }), ..RunRequest::you() };
             let (handle, done) = pool.apply_alter(&lease, plan, request, events_in);
             *cancel.borrow_mut() = Some(handle.canceller());
             let report = done.await;

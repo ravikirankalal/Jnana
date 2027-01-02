@@ -401,7 +401,8 @@ impl QueryTab {
             self.set_table_query_sql(sql.clone(), cx);
             self.ran_range.clear(cx);
             let agent = self.take_table_run_agent();
-            let req = RunRequest { agent, needs_txn: self.needs_txn.take(), ..self.run_request(cx) };
+            // The table query is Jnana's, whoever it is loaded for.
+            let req = RunRequest { who: jnana_db::Who::Jnana(agent), needs_txn: self.needs_txn.take(), ..self.run_request(cx) };
             self.launch(sql, 1, kind, None, connection, Some(lease), row_limit, req, window, cx);
             return;
         }
@@ -498,7 +499,7 @@ impl QueryTab {
         self.next_run_source = None;
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
-        self.leave_opened_for_run(req.agent.is_some());
+        self.leave_opened_for_run(req.who.note().is_some());
         // The table query is Jnana's SQL, not the user's: Activity, not History.
         let unrecorded = kind == RunKind::Table;
         if kind == RunKind::Table {
@@ -657,13 +658,16 @@ impl QueryTab {
                 let sql = shown_script(&relaunch.script);
                 let send: Rc<dyn Fn(&mut Self, jnana_db::ConfirmToken, &mut Window, &mut Context<Self>)> = Rc::new(move |this, token, window, cx| {
                     let r = relaunch.clone();
-                    let req = RunRequest {
+                    let mut req = RunRequest {
                         token: Some(token),
                         expect_epoch: r.expect_epoch,
                         expect_txn: r.expect_txn,
                         source: r.source.clone(),
                         ..this.source_request()
                     };
+                    if r.kind == RunKind::Table {
+                        req.who = jnana_db::Who::Jnana(req.who.note());
+                    }
                     // On the connection the tab kept through the question.
                     let lease = this.confirm_lease.take();
                     this.launch(r.script, r.total, r.kind, r.base, r.session, lease, r.row_limit, req, window, cx);

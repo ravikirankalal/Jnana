@@ -188,7 +188,7 @@ impl UserSession {
         let stmt = self.schema_switch_sql(schema);
         // Built from the user's pick: generated SQL, through the gate (a
         // refusal is the error).
-        if let Err(stop) = self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), RunRequest::default()).await {
+        if let Err(stop) = self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), RunRequest::of(gate::Who::Jnana(None))).await {
             return match stop {
                 GateStop::Refused(r) => Err(r.into()),
                 GateStop::Confirm(_) => Err(anyhow::anyhow!("Switching the schema needs a confirmation, so it was not run.")),

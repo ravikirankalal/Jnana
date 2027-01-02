@@ -119,7 +119,7 @@ impl ResultsControls {
         // An agent's paging logs under its name, like its other runs; the
         // user's own Fetch more stays the user's, even during its step.
         let tab_tag = Some(self.tab.entity_id().as_u64());
-        let request = move || RunRequest { agent: agent.clone(), tab: tab_tag, ..RunRequest::default() };
+        let request = move || RunRequest { tab: tab_tag, ..RunRequest::of(jnana_db::Who::Jnana(agent.clone())) };
         let task = cx.spawn_in(window, async move |this, cx| {
             // A query connection of the tab's, kept until the page's run has
             // started (the run then counts its own use).

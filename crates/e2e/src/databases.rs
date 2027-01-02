@@ -126,11 +126,11 @@ impl<'a> Side<'a> {
                 results
             })
         };
-        let mut results = run(RunRequest::default());
+        let mut results = run(RunRequest::you());
         // The gate asks before a fixture is made or dropped: answered yes, as
         // the person running this would. A refusal stays one.
         if let Ok(Ok(Gated::NeedsConfirmation(asked))) = results {
-            results = run(RunRequest { token: Some(asked.token), ..RunRequest::default() });
+            results = run(RunRequest { token: Some(asked.token), ..RunRequest::you() });
         }
         match results.map_err(|_| anyhow::anyhow!("no answer in 60 s: {sql}"))? {
             Ok(Gated::Ran(results)) => match results.iter().find_map(|r| match &r.outcome {

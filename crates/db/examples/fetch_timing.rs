@@ -37,7 +37,7 @@ async fn time(engine: Engine) -> anyhow::Result<()> {
     let sql = query(engine);
 
     let started = Instant::now();
-    let Some(results) = ({ let s1 = conn.session(jnana_db::SessionId::FIRST).expect("S1"); let (_h, done) = s1.start_script(sql, ROWS, Default::default()); done.await?.ran() }) else { anyhow::bail!("not run") };
+    let Some(results) = ({ let s1 = conn.session(jnana_db::SessionId::FIRST).expect("S1"); let (_h, done) = s1.start_script(sql, ROWS, jnana_db::RunRequest::you()); done.await?.ran() }) else { anyhow::bail!("not run") };
     let total = started.elapsed();
     let (rows, cols) = match &results[0].outcome {
         Outcome::Rows(rs) => (rs.row_count(), rs.columns.len()),
@@ -55,7 +55,7 @@ async fn time(engine: Engine) -> anyhow::Result<()> {
     let runner = conn.clone();
     let started = Instant::now();
     let s1 = runner.session(jnana_db::SessionId::FIRST).expect("S1");
-    let (_handle, task) = s1.start_streaming(sql, ROWS, Default::default(), tx);
+    let (_handle, task) = s1.start_streaming(sql, ROWS, jnana_db::RunRequest::you(), tx);
     let (mut first, mut chunks, mut cells) = (None, 0usize, 0usize);
     while let Some(ev) = rx.recv().await {
         if let StreamEvent::Rows { cells: c, .. } = ev {

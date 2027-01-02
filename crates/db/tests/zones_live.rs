@@ -38,7 +38,7 @@ async fn open(engine: Engine) -> (Arc<Connection>, Lease) {
 
 /// Runs a statement as typed, answering the gate with yes, and commits.
 async fn run(session: &Lease, text: &str) -> Outcome {
-    let mut req = RunRequest::default();
+    let mut req = RunRequest::you();
     let outcome = loop {
         let (handle, done) = session.start_script(text, 10, req);
         let gated = tokio::time::timeout(STEP, done).await.expect("in time").expect("the run ran");

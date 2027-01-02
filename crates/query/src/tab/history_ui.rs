@@ -18,7 +18,7 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{Action, App, Context, DismissEvent, Focusable as _, WeakEntity, Window};
 use jnana_db::history::RunSource;
-use jnana_db::RunRequest;
+use jnana_db::{RunRequest, Who};
 use jnana_ui::actions::{ExplainStatement, RunStatement};
 
 use super::{OpenMenu, QueryTab};
@@ -110,15 +110,25 @@ impl QueryTab {
     /// source.
     pub(super) fn source_request(&self) -> RunRequest {
         let source = self.next_run_source.clone().unwrap_or_else(|| self.run_source());
-        // An agent's step here (17f, 17i): its rows carry its name and step.
-        // Not a run you start while it is here (#228): that one is yours.
+        // An agent's run or step here (17f, 17i): it is the agent's, and its
+        // rows carry its name and step. Not a run you start while it is here
+        // (#228): that one is yours.
+        let note = self.agent_note.clone();
+        let who = match &self.run_by {
+            _ if self.run_by_you => Who::You,
+            Some(agent) => Who::Agent(Some(note.unwrap_or_else(|| jnana_db::AgentNote {
+                name: agent.as_str().into(),
+                agent_name: Some(agent.as_str().into()),
+                ..Default::default()
+            }))),
+            None => note.map_or(Who::You, |note| Who::Agent(Some(note))),
+        };
         RunRequest {
             source_file: self.file_path().map(Path::to_path_buf),
             source: Some(source),
-            agent: self.agent_note.clone().filter(|_| !self.run_by_you),
             // Activity knows the tab it ran in (the tab's Activity).
             tab: Some(self.me.as_u64()),
-            ..RunRequest::default()
+            ..RunRequest::of(who)
         }
     }
 

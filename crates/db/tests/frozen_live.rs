@@ -147,7 +147,7 @@ async fn open(p: ConnectionProfile) -> Arc<Connection> {
 /// `BEGIN` on the connection's first session, and that session.
 async fn begun(conn: &Connection) -> Arc<jnana_db::UserSession> {
     let s1 = conn.sessions().remove(0);
-    let (handle, done) = s1.start_script("BEGIN", 0, RunRequest::default());
+    let (handle, done) = s1.start_script("BEGIN", 0, RunRequest::you());
     let ran = within(30, "BEGIN", done).await.expect("the run ran");
     drop(handle);
     assert!(matches!(ran, Gated::Ran(_)));
@@ -278,7 +278,7 @@ fn a_check_given_up_keeps_the_transaction_and_the_statements_result() {
         limits::SESSION_STEP.set(Duration::from_secs(2));
         // The statement is answered; Jnana's schema read after it is not.
         *ice.on.lock() = Some("current_setting('search_path')");
-        let (handle, done) = s1.start_script("SET search_path TO public", 0, RunRequest::default());
+        let (handle, done) = s1.start_script("SET search_path TO public", 0, RunRequest::you());
         let ran = within(20, "the run", done).await.expect("the run ran");
         drop(handle);
         limits::SESSION_STEP.set(Duration::from_secs(20));
@@ -336,7 +336,7 @@ async fn ran(session: &Arc<jnana_db::UserSession>, sql: &str) -> Vec<jnana_db::S
 
 /// [`ran`], with a limit of its own.
 async fn ran_within(secs: u64, session: &Arc<jnana_db::UserSession>, sql: &str) -> Vec<jnana_db::StatementResult> {
-    let (handle, done) = session.start_script(sql, 10, RunRequest::default());
+    let (handle, done) = session.start_script(sql, 10, RunRequest::you());
     let ran = within(secs, sql, done).await.expect("the run ran");
     drop(handle);
     match ran {
@@ -422,7 +422,7 @@ async fn a_session_with_nothing_open_is_given_up(engine: Engine) {
     ice.thaw();
     let ping = if engine == Engine::Oracle { "SELECT 1 FROM dual" } else { "SELECT 1" };
     // The first run finds it lost and reconnects; the next one runs.
-    let (handle, done) = s1.start_script(ping, 10, RunRequest::default());
+    let (handle, done) = s1.start_script(ping, 10, RunRequest::you());
     let _ = within(60, "reconnect", done).await;
     drop(handle);
     let r = ran(&s1, ping).await;
@@ -436,7 +436,7 @@ async fn stop_and_disconnect_end_the_wait(engine: Engine) {
     let (s1, table) = with_a_change(&conn).await;
     ice.freeze();
     tokio::time::sleep(Duration::from_secs(5)).await;
-    let (handle, done) = s1.start_script(&format!("INSERT INTO {table} VALUES (2)"), 0, RunRequest::default());
+    let (handle, done) = s1.start_script(&format!("INSERT INTO {table} VALUES (2)"), 0, RunRequest::you());
     tokio::time::sleep(Duration::from_secs(1)).await;
     let words = s1.server_silent().expect("said to whoever waits");
     assert_eq!(&*words, "The server isn’t answering. This will run when it does.");
@@ -496,7 +496,7 @@ async fn a_run_pressed_in_the_silence_reconnects(engine: Engine) {
     ice.freeze();
     tokio::time::sleep(Duration::from_secs(4)).await;
     let ping = if engine == Engine::Oracle { "SELECT 1 FROM dual" } else { "SELECT 1" };
-    let (handle, done) = s1.start_script(ping, 10, RunRequest::default());
+    let (handle, done) = s1.start_script(ping, 10, RunRequest::you());
     tokio::time::sleep(Duration::from_secs(12)).await;
     ice.thaw();
     let ran_it = within(60, "the run ends", done).await.expect("the run ran");
@@ -617,7 +617,7 @@ fn a_failed_statement_then_silence_keeps_the_change_on_mysql() {
         let txn = s1.snapshot().txn.expect("open").id;
         // Silent from right after the duplicate key's answer.
         *ice.after.lock() = Some("Duplicate entry");
-        let (handle, done) = s1.start_script("INSERT INTO jnana_tt_dup VALUES (1)", 0, RunRequest::default());
+        let (handle, done) = s1.start_script("INSERT INTO jnana_tt_dup VALUES (1)", 0, RunRequest::you());
         tokio::time::sleep(Duration::from_secs(22)).await;
         ice.thaw();
         let _ = within(30, "the run ends", done).await;
@@ -681,7 +681,7 @@ fn a_failed_alter_then_silence_is_settled_once_the_server_answers_on_mysql() {
         assert!(s1.snapshot().txn.is_some());
         *ice.after.lock() = Some("Duplicate column");
         let alter = "ALTER TABLE jnana_tt_dup ADD id int";
-        let (_asked, asks) = s1.start_script(alter, 0, RunRequest::default());
+        let (_asked, asks) = s1.start_script(alter, 0, RunRequest::you());
         let Gated::NeedsConfirmation(c) = asks.await.expect("the run ran") else { panic!("asks first") };
         let (handle, done) = s1.start_script(alter, 0, RunRequest::with_token(Some(c.token)));
         tokio::time::sleep(Duration::from_secs(12)).await;
@@ -714,7 +714,7 @@ fn the_first_stop_of_a_sent_statement_keeps_the_change() {
         let (s1, _) = with_a_change(&conn).await;
         // Silent from the moment the statement arrives.
         *ice.on.lock() = Some("pg_sleep");
-        let (handle, done) = s1.start_script("SELECT pg_sleep(3)", 0, RunRequest::default());
+        let (handle, done) = s1.start_script("SELECT pg_sleep(3)", 0, RunRequest::you());
         tokio::time::sleep(Duration::from_secs(1)).await;
         let first = within(10, "Stop", handle.cancel()).await;
         assert!(
@@ -741,7 +741,7 @@ async fn stuck_with_a_change() -> (Arc<Ice>, Arc<Connection>, Arc<jnana_db::User
     let conn = open(p).await;
     let (s1, _) = with_a_change(&conn).await;
     *ice.on.lock() = Some("pg_sleep");
-    let (handle, done) = s1.start_script("SELECT pg_sleep(3)", 0, RunRequest::default());
+    let (handle, done) = s1.start_script("SELECT pg_sleep(3)", 0, RunRequest::you());
     tokio::time::sleep(Duration::from_secs(1)).await;
     (ice, conn, s1, handle, done)
 }
@@ -781,7 +781,7 @@ fn further_stops_on_a_slow_server_close_nothing() {
             let conn = open(p).await;
             let s1 = if change { with_a_change(&conn).await.0 } else { held(&conn).await };
             ice.slow.store(true, Ordering::SeqCst);
-            let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+            let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::you());
             tokio::time::sleep(Duration::from_secs(1)).await;
             let mut presses = Vec::new();
             let pressing = async {
@@ -824,7 +824,7 @@ fn a_cancel_taken_long_ago_with_no_answer_has_a_way_out() {
         let (s1, _) = with_a_change(&conn).await;
         ice.mute.store(true, Ordering::SeqCst);
         limits::BREAK_ANSWER.set(Duration::from_secs(3));
-        let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+        let (handle, done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::you());
         tokio::time::sleep(Duration::from_secs(1)).await;
         let stop = || handle.cancel_by(jnana_db::CancelledBy::User);
         within(10, "Stop", stop()).await.expect("the server takes it");
@@ -875,7 +875,7 @@ fn a_late_stop_sends_the_cancel_with_its_words() {
         let block = "DO $$ BEGIN FOR i IN 1..7 LOOP \
                      BEGIN PERFORM pg_sleep(60); EXCEPTION WHEN query_canceled THEN NULL; END; \
                      END LOOP; END $$";
-        let (handle, done) = s1.start_script(block, 0, RunRequest::default());
+        let (handle, done) = s1.start_script(block, 0, RunRequest::you());
         tokio::time::sleep(Duration::from_secs(1)).await;
         let stop = || handle.cancel_by(jnana_db::CancelledBy::User);
         within(10, "Stop", stop()).await.expect("the server takes it");
@@ -901,7 +901,7 @@ fn a_held_escape_sends_one_cancel() {
         let conn = within(30, "connect", Connection::open(p, log.clone())).await.expect("connects");
         let (s1, _) = with_a_change(&conn).await;
         ice.mute.store(true, Ordering::SeqCst);
-        let (handle, _done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::default());
+        let (handle, _done) = s1.start_script("SELECT pg_sleep(60)", 0, RunRequest::you());
         tokio::time::sleep(Duration::from_secs(1)).await;
         for _ in 0..5 {
             jnana_db::stop_key_down("Esc");
@@ -977,7 +977,7 @@ fn a_reconnect_opens_the_control_session_again() {
             let (s1, table) = with_a_change(&conn).await;
             // Silent: told, then closed; the control session dies meanwhile.
             *ice.on.lock() = Some(word);
-            let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+            let (handle, done) = s1.start_script(sleep, 0, RunRequest::you());
             tokio::time::sleep(Duration::from_secs(1)).await;
             let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -992,7 +992,7 @@ fn a_reconnect_opens_the_control_session_again() {
             tokio::time::sleep(Duration::from_secs(1)).await;
             // Silent again.
             *ice.on.lock() = Some(word);
-            let (handle, _done) = s1.start_script(sleep, 0, RunRequest::default());
+            let (handle, _done) = s1.start_script(sleep, 0, RunRequest::you());
             tokio::time::sleep(Duration::from_secs(1)).await;
             let pressed = Instant::now();
             let told = within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
@@ -1022,7 +1022,7 @@ fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() 
                 a_change_in(&s1, &table).await;
                 limits::RECONNECT.set(Duration::from_secs(4));
                 *ice.on.lock() = Some(word);
-                let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+                let (handle, done) = s1.start_script(sleep, 0, RunRequest::you());
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let _ = within(10, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1043,7 +1043,7 @@ fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() 
                     lease
                 } else {
                     // Brings the session back and is not run.
-                    let (handle, done) = s1.start_script("SELECT 1", 0, RunRequest::default());
+                    let (handle, done) = s1.start_script("SELECT 1", 0, RunRequest::you());
                     let _ = within(30, "the statement that reconnects", done).await;
                     drop(handle);
                     lease
@@ -1053,7 +1053,7 @@ fn a_session_back_after_a_failed_reconnect_brings_the_control_session_with_it() 
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 // Silent again.
                 *ice.on.lock() = Some(word);
-                let (handle, _done) = s1.start_script(sleep, 0, RunRequest::default());
+                let (handle, _done) = s1.start_script(sleep, 0, RunRequest::you());
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let pressed = Instant::now();
                 let told = within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await;
@@ -1099,7 +1099,7 @@ fn a_disconnect_right_after_a_reconnect_leaves_no_control_session() {
 
                 let conn = open(p).await;
                 let s1 = held(&conn).await;
-                let (handle, done) = s1.start_script(sleep, 0, RunRequest::default());
+                let (handle, done) = s1.start_script(sleep, 0, RunRequest::you());
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("taken");
                 let _ = within(15, "the run ends", done).await;
@@ -1121,7 +1121,7 @@ fn a_dead_control_session_is_opened_again_by_the_one_press() {
             p.keep_alive = None;
             let conn = open(p).await;
             let s1 = if change { with_a_change(&conn).await.0 } else { held(&conn).await };
-            let (handle, done) = s1.start_script("SELECT pg_sleep(30)", 0, RunRequest::default());
+            let (handle, done) = s1.start_script("SELECT pg_sleep(30)", 0, RunRequest::you());
             tokio::time::sleep(Duration::from_secs(1)).await;
             ice.cut_lane.store(true, Ordering::SeqCst);
             within(15, "Stop", handle.cancel_by(jnana_db::CancelledBy::User)).await.expect("taken");
@@ -1301,13 +1301,13 @@ fn committed_writes_are_not_listed_with_the_next_transaction_on_mysql() {
         *ice.after.lock() = Some("Duplicate column");
         // It asks first, the insert being open.
         let alter = "ALTER TABLE jnana_tt_dup ADD id int";
-        let (_asked, asks) = s1.start_script(alter, 0, RunRequest::default());
+        let (_asked, asks) = s1.start_script(alter, 0, RunRequest::you());
         let Gated::NeedsConfirmation(c) = within(30, "asked", asks).await.expect("the run ran") else { panic!("asks first") };
         let (handle, done) = s1.start_script(alter, 0, RunRequest::with_token(Some(c.token)));
         let _ = within(30, "the run ends", done).await;
         drop(handle);
         // Waits behind the unanswered ping, and goes first once it answers.
-        let (handle, done) = s1.start_script("INSERT INTO jnana_tt_dup VALUES (2)", 0, RunRequest::default());
+        let (handle, done) = s1.start_script("INSERT INTO jnana_tt_dup VALUES (2)", 0, RunRequest::you());
         tokio::time::sleep(Duration::from_secs(1)).await;
         ice.thaw();
         let _ = within(30, "the insert", done).await;

@@ -2597,7 +2597,7 @@ fn a_session_is_lost_with_the_tunnel_it_goes_by_and_no_other() {
         let conn = saying_once(id, connecting).await.ok().expect("connected");
         // Held as a tab holds it.
         let first = conn.acquire(crate::Borrower(1)).await.expect("held");
-        let (_run, done) = first.start_script("BEGIN", 10, crate::RunRequest::default());
+        let (_run, done) = first.start_script("BEGIN", 10, crate::RunRequest::you());
         let _ = done.await.expect("ran");
         assert!(first.snapshot().txn.is_some());
 

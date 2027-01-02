@@ -25,7 +25,7 @@ const META_ROWS: usize = 100_000;
 /// Runs `sql` (generated, unrecorded: Activity, not History) and returns
 /// its rows.
 async fn rows(s: &Arc<UserSession>, sql: &str) -> Result<ResultSet> {
-    let (handle, done) = s.start_script_unrecorded(sql, META_ROWS, RunRequest::default());
+    let (handle, done) = s.start_script_unrecorded(sql, META_ROWS, RunRequest::of(crate::Who::Jnana(None)));
     let r = done.await;
     drop(handle);
     match r.map_err(|e| anyhow!(e.to_string()))? {

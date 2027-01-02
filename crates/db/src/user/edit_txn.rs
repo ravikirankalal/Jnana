@@ -443,7 +443,7 @@ impl UserSession {
 
     /// The gate's approval of `texts`, or its refusal.
     async fn approve_edits(&self, texts: &[String]) -> Result<Epoch, EditFailure> {
-        match self.gated_run(gate::Source::Generated, texts, RunRequest::default()).await {
+        match self.gated_run(gate::Source::Generated, texts, RunRequest::of(gate::Who::Jnana(None))).await {
             Ok(epoch) => Ok(epoch),
             Err(GateStop::Refused(r)) => Err(EditFailure::new(EditFailureKind::Refused, r.message)),
             Err(GateStop::Confirm(c)) => {

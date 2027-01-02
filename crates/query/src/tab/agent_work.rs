@@ -353,6 +353,11 @@ impl QueryTab {
         self.agent_note = note;
     }
 
+    /// Whether an agent's step here already said who it is.
+    pub fn has_agent_note(&self) -> bool {
+        self.agent_note.is_some()
+    }
+
     /// An agent's call may run the table query (opening the table, loading
     /// its rows, connecting): that run carries it into Activity.
     pub fn set_agent_table_run(&mut self, note: jnana_db::AgentNote) {
