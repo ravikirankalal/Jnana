@@ -61,13 +61,13 @@ pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) ->
     }
     let f = &plain;
     let out = match (meta, session.engine()) {
-        (Meta::Describe { name, verbose }, Engine::Postgres) => pg_describe(session, name, *verbose, f).await?,
+        (Meta::Describe { name, verbose }, Engine::Postgres) => session.shielded(pg_describe(session, name, *verbose, f)).await?,
         (Meta::Describe { name, .. }, Engine::Oracle) => ora_describe(session, name).await?,
         (Meta::Describe { name, .. }, Engine::MySql) => {
             let rs = rows(session, &format!("DESCRIBE {name}")).await?;
             f.my_table(&Table::of(&rs))
         }
-        (Meta::List { kind, pattern, verbose }, _) => pg_list(session, *kind, pattern.as_deref(), *verbose, f).await?,
+        (Meta::List { kind, pattern, verbose }, _) => session.shielded(pg_list(session, *kind, pattern.as_deref(), *verbose, f)).await?,
         (Meta::Status, _) => my_status(session).await?,
         // As the mysql client: SHOW WARNINGS only when the statement's
         // packets counted some. The server's list outlives statements that

@@ -48,6 +48,15 @@ pub enum EndedHow {
     Program,
 }
 
+/// The transaction as it was before a CALL or block
+/// ([`UserSession::mark_txn`]).
+pub(super) struct TxnMark {
+    txn: TxnId,
+    /// Oracle's id of it; `None` on MySQL, where a savepoint of Jnana's marks
+    /// it.
+    server: Option<String>,
+}
+
 /// A savepoint of Jnana's own, and the transaction it is in.
 pub(super) struct Shield {
     name: String,
@@ -121,7 +130,18 @@ impl UserSession {
         // agent's own SAVEPOINT, RELEASE or ROLLBACK TO: releasing ours would
         // take theirs along, and their ROLLBACK TO takes ours away.
         } else if open == shield.txn && open.is_some() && !is_savepoint_statement(stmt) {
-            let _ = self.own_step(&format!("RELEASE SAVEPOINT {name}")).await;
+            // A release that fails says that the transaction has failed under
+            // the statement, whatever its answer said.
+            if self.own_step(&format!("RELEASE SAVEPOINT {name}")).await.is_err() {
+                let said = match self.own_step(&format!("ROLLBACK TO SAVEPOINT {name}")).await {
+                    Ok(()) => {
+                        self.actor.apply(session::Input::Restored);
+                        ONLY_THIS_UNDONE
+                    }
+                    Err(_) => NOT_KNOWN_KEPT,
+                };
+                *outcome = StreamOutcome::Error(format!("The server says this statement left the transaction failed.\n{said}"));
+            }
         }
     }
 
@@ -137,6 +157,86 @@ impl UserSession {
         }
     }
 
+    /// MySQL, MariaDB, Oracle: before a CALL or block in a transaction, what
+    /// tells afterwards whether it is still the same one: one that commits and
+    /// then writes leaves one open too. `None`: nothing can tell.
+    pub(super) async fn mark_txn(&self) -> Option<TxnMark> {
+        let txn = self.snapshot().txn?.id;
+        let server = match self.engine() {
+            Engine::MySql => {
+                self.own_step("SAVEPOINT jnana_call").await.ok()?;
+                None
+            }
+            Engine::Oracle => Some(self.local_txn_id().await??),
+            Engine::Postgres => return None,
+        };
+        Some(TxnMark { txn, server })
+    }
+
+    /// Where the server's transaction is another one than at `mark` while the
+    /// session still shows the old: ends that one, whose changes may be saved
+    /// or lost, opens the one that is there, and says so with the outcome.
+    pub(super) async fn see_replaced(&self, mark: TxnMark, outcome: &mut StreamOutcome, sink: &mut stream::Sink<'_>) {
+        if !self.actor.usable() {
+            return;
+        }
+        // Whether the old one ended, and whether one is open now.
+        let (ended, open) = match &mark.server {
+            None => match self.own_step("RELEASE SAVEPOINT jnana_call").await {
+                Err((e, _)) if e.contains("1305") => (true, self.server_flag(false).await == Some(true)),
+                _ => (false, true),
+            },
+            Some(before) => match self.local_txn_id().await {
+                Some(now) => (now.as_ref() != Some(before), now.is_some()),
+                None => (false, true),
+            },
+        };
+        let Some(txn) = self.snapshot().txn.filter(|t| ended && t.id == mark.txn) else { return };
+        let words = (!txn.writes.is_empty() || session::persons_stake(&txn.writes)).then_some(
+            "This statement ended the open transaction with a COMMIT or ROLLBACK of its own, and began another. Whether the earlier changes were committed is unknown, so check what was saved.",
+        );
+        self.actor.apply(session::Input::EndedUnseen);
+        if open {
+            let by = self.run_party();
+            self.actor.apply(session::Input::RunBy { by, marks: false, wrote: true, unsure: true, setting: false });
+            self.actor.apply(session::Input::BeginImplicit);
+            self.actor.apply(session::Input::WritesUncounted);
+        }
+        let Some(words) = words else { return };
+        match outcome {
+            StreamOutcome::Error(e) => {
+                e.push('\n');
+                e.push_str(words);
+            }
+            _ => {
+                let note = match sink.take_note() {
+                    Some(other) => format!("{other}\n{words}"),
+                    None => words.to_string(),
+                };
+                sink.set_note(note);
+            }
+        }
+    }
+
+    /// A read of Jnana's for a terminal command (psql's `\d`, `\dt`): in a
+    /// PostgreSQL transaction behind a savepoint, so that one that fails (an
+    /// older server) breaks nobody's transaction.
+    pub(crate) async fn shielded<T>(&self, read: impl std::future::Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+        let shield = match self.in_transaction() {
+            true => self.set_shield().await,
+            false => None,
+        };
+        let out = read.await;
+        if let Some(Ok(point)) = shield {
+            let name = point.name;
+            if out.is_err() && self.own_step(&format!("ROLLBACK TO SAVEPOINT {name}")).await.is_ok() {
+                self.actor.apply(session::Input::Restored);
+            }
+            let _ = self.own_step(&format!("RELEASE SAVEPOINT {name}")).await;
+        }
+        out
+    }
+
     /// PostgreSQL, Oracle: whether every deferred rule is met, checked before
     /// a COMMIT that would take the person's changes with it if one weren't.
     /// `SET CONSTRAINTS ALL IMMEDIATE` runs behind a savepoint that is gone
@@ -145,6 +245,10 @@ impl UserSession {
     /// `Err`: what to say, and no COMMIT is sent.
     pub(super) async fn check_deferred(&self) -> Result<(), (String, Option<ErrorKind>)> {
         const POINT: &str = "jnana_rules";
+        if self.snapshot().txn.is_some_and(|t| t.writes.aborted()) {
+            let said = "Not committed: the transaction has failed, and the server would roll back everything in it. It stays as it is until it is rolled back, whole or to a savepoint.";
+            return Err((said.to_string(), Some(ErrorKind::Refused)));
+        }
         let unchecked = |(e, kind): (String, Option<ErrorKind>)| {
             (format!("Not committed: Jnana couldn’t check the rules that are checked at COMMIT.\n{e}"), kind)
         };

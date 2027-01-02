@@ -378,7 +378,15 @@ impl PgSession {
                 }
                 // Read up to ReadyForQuery now (discarding the remaining rows or
                 // the cancellation error), so the next statement starts clean.
-                sqlx::Connection::ping(&mut *conn).await.ok();
+                // An error among what is discarded is the statement's: it
+                // failed, and in a transaction block that has aborted it.
+                if let Err(e) = sqlx::Connection::ping(&mut *conn).await {
+                    let ours = early_stop.is_some() && e.as_database_error().and_then(|d| d.code()).as_deref() == Some("57014");
+                    if !ours {
+                        sink.set_late_error(describe_error(&e));
+                    }
+                    sqlx::Connection::ping(&mut *conn).await.ok();
+                }
             }
             Self::name_missing(conn, &missing, sink, types, tracer).await;
             return Ok(Exec::Rows);

@@ -343,8 +343,17 @@ impl MySession {
                 if let Some(cancel) = early_stop {
                     cancel.cancel().await;
                 }
-                // Drain the rest of the result (or the kill error) now.
-                sqlx::Connection::ping(&mut *conn).await.ok();
+                // Drain the rest of the result (or the kill error) now. Any
+                // other error among it is the statement's (a deadlock in a
+                // later row rolls the transaction back).
+                if let Err(e) = sqlx::Connection::ping(&mut *conn).await {
+                    let error = describe_error(&e);
+                    if e.as_database_error().is_some() && !error.starts_with("ERROR 1317 ") {
+                        sink.set_late_error(error);
+                    }
+                    // Its status flags, which the error's packet has none of.
+                    sqlx::Connection::ping(&mut *conn).await.ok();
+                }
             }
             return Ok(Exec::Rows);
         }

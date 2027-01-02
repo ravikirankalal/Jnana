@@ -213,6 +213,12 @@ pub struct Held {
     /// The same of the person's part alone: what a savepoint can tell its
     /// going back would take.
     pub(super) yours_changes: u64,
+    /// The server has said, or may now say, that this transaction wrote
+    /// (PostgreSQL and Oracle keep its id after a write that was undone): its
+    /// saying so again tells nothing of the statement just run.
+    pub(crate) server_wrote: bool,
+    /// The cards whose word has been used.
+    pub(super) spent: Vec<u64>,
 }
 
 impl Held {

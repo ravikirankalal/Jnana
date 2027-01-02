@@ -537,7 +537,7 @@ impl UserSession {
         let by = session::Party::Agent(agent);
         let engine = self.engine();
         let word = match who {
-            gate::Who::Agent(Some(note)) => note.word,
+            gate::Who::Agent(Some(note)) => note.word.clone(),
             _ => None,
         };
         session::judge(
@@ -549,6 +549,7 @@ impl UserSession {
                 by,
                 shared,
                 rolls_back_yours: self.actor.rolls_back_yours(stmt),
+                own_id: self.server_session_id(),
                 word,
             },
         )
@@ -900,6 +901,13 @@ impl UserSession {
                 match self.judge(stmt, &crate::current_run_who()) {
                     session::Verdict::Runs(through) => {
                         door = through;
+                        // A card's word is good once.
+                        if through.is_some()
+                            && let gate::Who::Agent(Some(note)) = crate::current_run_who()
+                            && let Some(session::Word::Once(seen)) = note.word
+                        {
+                            self.actor.apply(session::Input::Spend { card: seen.card() });
+                        }
                         None
                     }
                     session::Verdict::NeedsWord(_) => Some(NEEDS_WORD.to_string()),
@@ -1044,6 +1052,14 @@ impl UserSession {
                         }
                         _ => None,
                     };
+                    let replaceable = source != gate::Source::Internal
+                        && purpose == session::Purpose::Statement
+                        && engine != Engine::Postgres
+                        && session::cant_tell(stmt, engine);
+                    let call_mark = match replaceable {
+                        true => self.mark_txn().await,
+                        false => None,
+                    };
                     let mut not_sent = false;
                     let (mut outcome, kind) = match (&shield, unmet) {
                         // No way back could be set: not sent.
@@ -1061,6 +1077,9 @@ impl UserSession {
                         // Stopped before it went: nothing of it to speak of.
                         let went = !not_sent && kind != Some(ErrorKind::Refused) && !sink.not_sent();
                         self.leave_shield(point, stmt, went, &mut outcome).await;
+                    }
+                    if let Some(mark) = call_mark {
+                        self.see_replaced(mark, &mut outcome, sink).await;
                     }
                     if let Some(before) = &persons {
                         let agent = in_shared.as_ref().map(|a| a.name.as_ref());
@@ -1127,7 +1146,11 @@ impl UserSession {
                     // that of a CALL or compound statement that only read:
                     // one that may have written holds uncounted writes.
                     let failed = matches!(outcome, StreamOutcome::Error(_));
-                    let only_read = engine == Engine::MySql && kind.is_none() && safety::runs_a_program(stmt, engine);
+                    // Nor does one MariaDB commits nothing for, of MySQL's
+                    // committing list (CACHE INDEX).
+                    let only_read = engine == Engine::MySql
+                        && kind.is_none()
+                        && (safety::runs_a_program(stmt, engine) || crate::commits_nothing_on(stmt, &self.server_info().version));
                     if let Some(id) = guard_txn
                         && sent
                         && (failed || only_read)
@@ -1165,6 +1188,23 @@ impl UserSession {
                     }
                 }
             }
+        };
+        // The rows of a statement that failed past them, with what the error
+        // did.
+        let (outcome, kind) = match (sink.take_shown(), outcome) {
+            (Some(rows), StreamOutcome::Error(mut said)) => {
+                if self.snapshot().txn.is_some_and(|t| t.writes.aborted()) {
+                    said.push('\n');
+                    said.push_str(FAILED_SINCE);
+                }
+                let mut words = format!("The rows shown are not all: the server reported an error past them.\n{said}");
+                if let Some(other) = sink.take_note() {
+                    words = format!("{words}\n{other}");
+                }
+                sink.set_note(words);
+                (rows, None)
+            }
+            (_, outcome) => (outcome, kind),
         };
         let elapsed = started.elapsed();
         if origin == Origin::User {
@@ -1621,6 +1661,14 @@ impl UserSession {
         {
             *e = format!("No answer within {} seconds (is the row locked by another session?), so Jnana stopped the statement. {e}", limit.as_secs());
         }
+        // An error past the rows kept: the statement failed, whatever was
+        // shown. Judged as a failure from here on, by `exec` too, which then
+        // gives the rows back with it.
+        if matches!(outcome, StreamOutcome::Rows { .. })
+            && let Some(error) = sink.late_error().map(str::to_string)
+        {
+            sink.keep_shown(std::mem::replace(&mut outcome, StreamOutcome::Error(error)));
+        }
         let failed = matches!(outcome, StreamOutcome::Error(_));
         // A failure on a link that no longer answers is the link's loss. The
         // check is bounded: a dead link that is not yet closed never holds
@@ -1984,8 +2032,28 @@ impl UserSession {
         // EXPLAIN ANALYZE of a write ran it: its rows are the plan's lines,
         // not rows changed, and how many changed isn't told.
         let explained = class == StatementClass::Write && matches!(sql::first_keyword(&statement).as_str(), "EXPLAIN" | "ANALYZE");
+        // A read that calls nothing that could write.
+        let bare = class == StatementClass::Read && crate::bare_read::calls_nothing_that_writes(stmt, engine);
         // Only a read that calls something can have written unseen.
-        let unsure = unsure && class == StatementClass::Read && stmt.contains('(') && !failed;
+        let unsure = unsure && class == StatementClass::Read && stmt.contains('(') && !bare && !failed;
+        // "This transaction wrote" is said of the transaction, whoever's
+        // statement it follows. It is this one's only where it can have made
+        // it so: not a read that calls nothing, not a statement that failed
+        // and was undone, and, where the transaction had written already so
+        // that no change can be seen, only a read that calls something.
+        // (Savepoint statements: `StatementFinished` knows them.)
+        let told = matches!(server, Some(session::ServerTxn::Open { wrote: true }));
+        let wrote_before = self.snapshot().txn.is_some_and(|t| {
+            Some(t.id) == in_txn && (t.held().server_wrote || !t.writes.is_empty() || t.writes.uncounted())
+        });
+        let server = if told && class != StatementClass::Transaction {
+            let its_own = !bare
+                && (!failed || safety::runs_a_program(stmt, engine))
+                && (!wrote_before || class == StatementClass::Read);
+            Some(session::ServerTxn::Open { wrote: its_own })
+        } else {
+            server
+        };
         if failed_since {
             let note = match sink.take_note() {
                 Some(other) => format!("{other}\n{FAILED_SINCE}"),
@@ -2019,14 +2087,23 @@ impl UserSession {
             // MySQL doesn't say whether a transaction wrote, so a function
             // called in a SELECT may have; a listed built-in can't.
             || (engine == Engine::MySql && stmt.contains('(') && !crate::bare_read::calls_nothing_that_writes(stmt, engine));
+        // Oracle: rows locked are a transaction of the person's to end, also
+        // where the server gives it no id (#268).
+        let server = match server {
+            Some(session::ServerTxn::Open { .. }) => server,
+            _ if engine == Engine::Oracle && !failed && !lost && session::takes_locks(stmt) => {
+                Some(session::ServerTxn::Open { wrote: false })
+            }
+            server => server,
+        };
         // Settled by the outcome: what of theirs may now be in it.
         let marks = origin == Origin::User && purpose == session::Purpose::Statement;
         // A read that may have written, by how much nobody can say; a setting
         // of the session, which PostgreSQL takes back with a rollback.
+        // Also a setting worked out by a function (`SET @id = f()`).
         let doubt = !failed
-            && class == StatementClass::Read
             && may_have_written
-            && !crate::bare_read::calls_nothing_that_writes(stmt, engine);
+            && (class == StatementClass::Read && !bare || class == StatementClass::Session && stmt.contains('('));
         let setting = !failed && engine == Engine::Postgres && class == StatementClass::Session && {
             let words = sql::leading_keywords(stmt, 2);
             words.first().is_some_and(|w| w == "RESET" || w == "SET")
@@ -2054,6 +2131,10 @@ impl UserSession {
             server,
         });
         *end_gone = applied.gone;
+        // A write that failed may have left the transaction its id too.
+        if engine != Engine::MySql && (told || failed && in_txn.is_some()) {
+            self.actor.apply(session::Input::ServerWrote);
+        }
         match gone {
             Some(Gone::Committed) => {
                 self.actor.apply(session::Input::CommittedBefore);

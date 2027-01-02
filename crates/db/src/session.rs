@@ -30,7 +30,7 @@ mod model;
 mod policy;
 
 pub use door::{Asked, Door, Seen, Stake, Verdict, Word, persons_stake, stakes};
-pub(crate) use door::{Judged, judge};
+pub(crate) use door::{Judged, cant_tell, judge};
 pub use end::*;
 pub use handle::*;
 pub use model::*;
@@ -106,6 +106,11 @@ pub enum Input {
     RunBy { by: Option<Party>, marks: bool, wrote: bool, unsure: bool, setting: bool },
     /// The agents let go of their part of the open transaction (Release).
     Released,
+    /// The word of this card is used up: it allowed the statement now sent.
+    Spend { card: u64 },
+    /// The server may now say "wrote" of the open transaction whatever runs
+    /// ([`Held::server_wrote`]).
+    ServerWrote,
     /// PostgreSQL: Jnana went back to its own savepoint after an agent's
     /// failed statement, so the transaction is no longer aborted.
     Restored,
@@ -579,6 +584,17 @@ impl SessionCore {
             Input::Restored => {
                 if let Some(t) = &mut self.txn {
                     t.writes.aborted = false;
+                    t.writes.held.server_wrote = true;
+                }
+            }
+            Input::Spend { card } => {
+                if let Some(t) = &mut self.txn {
+                    t.writes.held.spent.push(card);
+                }
+            }
+            Input::ServerWrote => {
+                if let Some(t) = &mut self.txn {
+                    t.writes.held.server_wrote = true;
                 }
             }
             Input::BeginImplicit => {
@@ -793,6 +809,10 @@ impl SessionCore {
             Some(SavepointOp::Set(name)) => marks.iter().any(|m| m.0 == name && persons(m)),
             Some(SavepointOp::Release(name)) => {
                 marks.iter().rposition(|m| m.0 == name).is_some_and(|at| marks[at..].iter().any(persons))
+            }
+            // Going back destroys the ones set after it.
+            Some(SavepointOp::RollbackTo(name)) => {
+                marks.iter().rposition(|m| m.0 == name).is_some_and(|at| marks[at + 1..].iter().any(persons))
             }
             _ => false,
         }
@@ -1190,7 +1210,7 @@ impl SessionCore {
 
 /// Whether `statement` takes locks on rows or tables that it holds until its
 /// transaction ends, by its words.
-fn takes_locks(statement: &str) -> bool {
+pub(crate) fn takes_locks(statement: &str) -> bool {
     let words = crate::safety::words_by(statement, &crate::sql::LexRules::STANDARD);
     // FOR [NO KEY] UPDATE, FOR [KEY] SHARE, MySQL's LOCK IN SHARE MODE.
     words.first().is_some_and(|w| w == "LOCK")

@@ -129,6 +129,20 @@ impl UserSession {
         self.ending_safely("rolling back", self.stoppable(UNRECORDED.scope((), self.end_txn(txn, end, Origin::User)))).await
     }
 
+    /// [`UserSession::rollback`] asked for someone: an agent's is judged under
+    /// the run lock, once what ran before it is in, and is refused where
+    /// something of the person's is in the transaction (a change, a lock, a
+    /// setting, aborted or not): only their own press takes that back.
+    pub async fn rollback_for(&self, txn: TxnId, who: &gate::Who) -> Result<(), TxnError> {
+        let _lock = self.run_lock.lock().await;
+        let agents = matches!(who, gate::Who::Agent(_));
+        if agents && self.snapshot().txn.is_some_and(|t| t.id == txn && session::persons_stake(&t.writes)) {
+            return Err(TxnError::Failed(super::NEEDS_WORD.to_string()));
+        }
+        let end = session::TxnEnd::Rollback(RollbackCause::User);
+        self.ending_safely("rolling back", self.stoppable(UNRECORDED.scope((), self.end_txn(txn, end, Origin::User)))).await
+    }
+
     /// Starts `txn`'s automatic-rollback countdown again; nothing is sent to
     /// the server, and the new deadline is published. The user's control
     /// only: no agent tool calls it. False when there was nothing to keep

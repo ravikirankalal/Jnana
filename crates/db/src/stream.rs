@@ -96,6 +96,10 @@ pub(crate) struct Sink<'a> {
     /// MySQL: what a statement returned after its first result set (a
     /// CALL's further SELECTs, its final OK, an error part-way).
     more: Vec<MoreResult>,
+    /// An error the server sent past the rows kept ([`Sink::set_late_error`]).
+    late: Option<String>,
+    /// The rows' own outcome, kept while that error is judged as a failure.
+    shown: Option<crate::StreamOutcome>,
     /// PostgreSQL: the notices the statement raised, in order. After a
     /// user statement ran: everything the server said about it (see
     /// `UserSession::exec`).
@@ -166,6 +170,8 @@ impl<'a> Sink<'a> {
             warnings: 0,
             note: None,
             more: Vec::new(),
+            late: None,
+            shown: None,
             notices: Vec::new(),
             reads_output: false,
             insert_id: 0,
@@ -223,6 +229,25 @@ impl<'a> Sink<'a> {
     /// The later results, to correct what a driver's counts meant.
     pub(crate) fn more_mut(&mut self) -> &mut Vec<MoreResult> {
         &mut self.more
+    }
+
+    /// The server's error among the rows dropped past the row limit: the
+    /// statement failed, though the rows kept did arrive.
+    pub fn set_late_error(&mut self, error: String) {
+        self.late = Some(error.clone());
+        self.more.push(MoreResult::Error(error));
+    }
+
+    pub fn late_error(&self) -> Option<&str> {
+        self.late.as_deref()
+    }
+
+    pub(crate) fn keep_shown(&mut self, rows: crate::StreamOutcome) {
+        self.shown = Some(rows);
+    }
+
+    pub(crate) fn take_shown(&mut self) -> Option<crate::StreamOutcome> {
+        self.shown.take()
     }
 
     /// The error a statement ended with after its first result, if it did.

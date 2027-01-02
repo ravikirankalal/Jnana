@@ -215,7 +215,7 @@ impl TerminalTab {
                 agent_name: agent.display.clone().or_else(|| self.guest_name(&agent.name)).map(Into::into),
                 code: self.collab.code_step_ref.clone(),
                 session: session.map(|s| s.token.as_str().into()),
-                word: session.and_then(|s| s.word),
+                word: session.and_then(|s| s.word.clone()),
             })
         };
         match block.by() {
@@ -396,6 +396,16 @@ async fn run_sql(
                         }
                     }
                 }
+                // An error past the rows kept is a further part on every
+                // server (a CALL's parts were taken above).
+                let mut outcomes = Vec::new();
+                for part in session.take_more_results() {
+                    let (part_lines, part_mark, part_on_error) =
+                        this.update(cx, |t, cx| t.take_result(id, &part, expanded, in_txn, cx)).ok()?;
+                    lines.extend(part_lines);
+                    outcomes.push((part_mark, part_on_error));
+                }
+                (mark, on_error) = fold_parts(mark, on_error, outcomes);
             }
             let spent = server_time(timed.iter().map(|(sql, d)| (sql.as_str(), *d)));
             this.update(cx, |t, _| t.add_server_time(id, spent)).ok()?;
@@ -427,8 +437,12 @@ async fn run_sql(
                         match ended {
                             // An agent's, over something of yours: not sent,
                             // and never told as sent.
-                            Ok(Gated::Ran(r)) if matches!(&r.outcome, jnana_db::Outcome::Error(e) if e == jnana_db::NEEDS_WORD) => {
-                                let line = Line::muted(format!("{sql} not sent: it needs your word (WHENEVER SQLERROR EXIT)"));
+                            Ok(Gated::Ran(r)) if r.error_kind == Some(jnana_db::ErrorKind::Refused) => {
+                                let why = match &r.outcome {
+                                    jnana_db::Outcome::Error(e) if e != jnana_db::NEEDS_WORD => e.as_str(),
+                                    _ => "it needs your word",
+                                };
+                                let line = Line::muted(format!("{sql} not sent: {why} (WHENEVER SQLERROR EXIT)"));
                                 push(this, id, vec![line], Mark::Refused, cx)?;
                             }
                             Ok(Gated::Ran(r)) => {

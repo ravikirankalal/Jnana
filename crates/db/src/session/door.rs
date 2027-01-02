@@ -5,6 +5,9 @@
 //! Not here: whose each part is (`model.rs`, kept by `session.rs`), saying any
 //! of it (the terminal), or refusing and sending (`UserSession::exec`).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::{Counted, Party, TxnId, TxnInfo, TxnStep, Writes};
 use crate::Engine;
 use crate::sql::{self, TokenKind};
@@ -33,16 +36,42 @@ pub struct Stake {
     pub setting: bool,
 }
 
-/// What a permission was given at: good for exactly that, and for what the
-/// agent it was given to changes itself (the input it was asked for).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// What a permission was given at: one door, for one statement, once, with
+/// the transaction as it was; what the agent it was given to changes with the
+/// other statements of the same input ([`Seen::for_input`]) doesn't spend it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
     pub txn: TxnId,
     changes: u64,
+    door: Door,
+    stmt: Arc<str>,
+    /// The other statements on the card.
+    input: Arc<[String]>,
+    /// Writes counted when it was seen.
+    writes: usize,
+    /// Tells this card from every other: used up with the statement.
+    card: u64,
+}
+
+impl Seen {
+    /// The card shows these statements of one input too.
+    pub fn for_input(mut self, statements: &[String]) -> Self {
+        self.input = statements.into();
+        self
+    }
+
+    pub(crate) fn card(&self) -> u64 {
+        self.card
+    }
+}
+
+/// A statement as a card and a run are compared by.
+fn as_asked(stmt: &str) -> &str {
+    stmt.trim().trim_end_matches(';').trim_end()
 }
 
 /// The person's word for an agent's statement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Word {
     /// "Always allow writes and commits": what saves or can't be told, never
     /// what loses.
@@ -123,6 +152,8 @@ pub(crate) struct Judged<'a> {
     /// It goes back past something of the person's
     /// (`SessionCore::rolls_back_yours`).
     pub rolls_back_yours: bool,
+    /// The server's id of this connection.
+    pub own_id: Option<i64>,
     pub word: Option<Word>,
 }
 
@@ -134,44 +165,120 @@ pub(crate) fn judge(txn: &TxnInfo, ask: Judged<'_>) -> Verdict {
     if ask.shared && ask.engine != Engine::Oracle && changes_how_it_runs(ask.stmt) && !cant_tell(ask.stmt, ask.engine) {
         return Verdict::NotSent;
     }
+    // Deferred rules checked at once from here on: the person's next such row
+    // would be refused, and on PostgreSQL break their transaction.
+    if ask.shared && sql::leading_keywords(ask.stmt, 2) == ["SET", "CONSTRAINTS"] {
+        return Verdict::NotSent;
+    }
     let parts = stakes(&txn.writes);
     if parts.first().is_none_or(|s| s.by != Party::You) {
         return Verdict::Runs(None);
     }
-    let words = sql::leading_keywords(ask.stmt, 2);
-    let word = |i: usize| words.get(i).map(String::as_str).unwrap_or("");
-    let program = cant_tell(ask.stmt, ask.engine);
+    // The statement as the server reads it: without MariaDB's `SET STATEMENT …
+    // FOR`, and with what an executable comment holds.
+    let run = match ask.engine {
+        Engine::MySql => crate::engine::mysql::dialect::run_by(ask.stmt),
+        _ => Some(ask.stmt),
+    };
+    let read = Reading::of(run.unwrap_or(ask.stmt), ask.engine);
+    let word = |i: usize| read.words.get(i).map(String::as_str).unwrap_or("");
+    let program = run.is_none() || cant_tell(ask.stmt, ask.engine);
     let begins = word(0) == "BEGIN" || (word(0) == "START" && word(1) == "TRANSACTION");
     if begins && !program && ask.engine != Engine::Oracle {
         return Verdict::NotSent;
     }
-    let door = if ends_a_session(ask.stmt, ask.engine) ||sql::prepared_as(ask.stmt).is_some() && ask.engine == Engine::Postgres {
+    let mysql = ask.engine == Engine::MySql;
+    let door = if ends_a_session(run.unwrap_or(ask.stmt), &read, ask.engine, ask.own_id)
+        || sql::prepared_as(ask.stmt).is_some() && ask.engine == Engine::Postgres
+        // Whether the server runs it depends on its version.
+        || read.hidden.iter().any(|w| w == "ROLLBACK")
+    {
         Door::Loses
-    } else if program {
+    } else if program || read.another {
         Door::CantTell
+    } else if word(0) == "COMMIT" {
+        Door::Saves
+    } else if word(0) == "ROLLBACK" && !read.words.iter().any(|w| w == "TO") {
+        Door::Loses
     } else {
         match ask.step {
             TxnStep::Commits | TxnStep::CommitsAndOpens => Door::Saves,
             TxnStep::RollsBack | TxnStep::RollsBackAndOpens => Door::Loses,
             _ if ask.rolls_back_yours => Door::Loses,
+            // Turned on, it commits what is open.
+            _ if mysql && crate::gate::switches_autocommit_on(ask.stmt, ask.engine) => Door::Saves,
             // An executable comment that says nothing Jnana reads.
-            _ if ask.engine == Engine::MySql && only_comments(ask.stmt) => Door::CantTell,
+            _ if mysql && only_comments(ask.stmt) => Door::CantTell,
             _ => return Verdict::Runs(None),
         }
     };
-    let seen = Seen { txn: txn.id, changes: txn.writes.held.changes_but(&ask.by) };
-    let allowed = match ask.word {
+    let changes = txn.writes.held.changes_but(&ask.by);
+    let allowed = match &ask.word {
         Some(Word::Always) => door != Door::Loses,
-        Some(Word::Once(then)) => then == seen,
+        Some(Word::Once(then)) => {
+            then.txn == txn.id
+                && then.door == door
+                && &*then.stmt == as_asked(ask.stmt)
+                && then.changes == changes
+                && !txn.writes.held.spent.contains(&then.card)
+                && only_what_the_card_showed(&txn.writes, &ask.by, then)
+        }
         None => false,
     };
-    if allowed { Verdict::Runs(Some(door)) } else { Verdict::NeedsWord(Box::new(Asked { door, parts, seen })) }
+    if allowed {
+        return Verdict::Runs(Some(door));
+    }
+    static CARDS: AtomicU64 = AtomicU64::new(0);
+    let seen = Seen {
+        txn: txn.id,
+        changes,
+        door,
+        stmt: as_asked(ask.stmt).into(),
+        input: Arc::new([]),
+        writes: txn.writes.len(),
+        card: CARDS.fetch_add(1, Ordering::Relaxed),
+    };
+    Verdict::NeedsWord(Box::new(Asked { door, parts, seen }))
+}
+
+/// Whether every write of `agent`'s counted since the card was seen is one of
+/// the statements it showed, each once.
+fn only_what_the_card_showed(writes: &Writes, agent: &Party, seen: &Seen) -> bool {
+    let mut shown: Vec<&str> = seen.input.iter().map(|s| as_asked(s)).collect();
+    writes
+        .entries()
+        .iter()
+        .skip(seen.writes)
+        .filter(|w| !w.released && w.by.as_ref() == Some(agent))
+        .all(|w| shown.iter().position(|s| *s == as_asked(&w.sql)).map(|i| shown.swap_remove(i)).is_some())
+}
+
+/// A statement's words as the server may read them.
+struct Reading {
+    words: Vec<String>,
+    /// Those from inside an executable comment.
+    hidden: Vec<String>,
+    /// More than one statement, or an end behind another's words.
+    another: bool,
+}
+
+impl Reading {
+    fn of(stmt: &str, engine: Engine) -> Self {
+        let all = crate::safety::lexemes_by(stmt, engine.dialect().lex_rules());
+        let named = |k: TokenKind| matches!(k, TokenKind::Keyword | TokenKind::Ident | TokenKind::Function | TokenKind::Type);
+        let words: Vec<String> = all.iter().filter(|l| named(l.kind)).map(|l| l.text.clone()).collect();
+        let hidden: Vec<String> = all.iter().filter(|l| l.executable && named(l.kind)).map(|l| l.text.clone()).collect();
+        let after_first = all.iter().position(|l| l.text == ";").is_some_and(|i| all[i + 1..].iter().any(|l| named(l.kind)));
+        let end_behind = hidden.iter().any(|w| matches!(w.as_str(), "COMMIT" | "CALL" | "EXECUTE") && words.first() != Some(w));
+        let another = engine == Engine::MySql && (after_first || end_behind);
+        Self { words, hidden, another }
+    }
 }
 
 /// A statement that may commit or roll back where Jnana can't see it. Not on
 /// PostgreSQL, where a block or procedure can't end the transaction it is
 /// run in.
-fn cant_tell(stmt: &str, engine: Engine) -> bool {
+pub(crate) fn cant_tell(stmt: &str, engine: Engine) -> bool {
     let first = sql::leading_keywords(stmt, 1).into_iter().next().unwrap_or_default();
     match engine {
         Engine::Postgres => false,
@@ -186,11 +293,25 @@ fn only_comments(stmt: &str) -> bool {
         && sql::tokenize(stmt, Engine::MySql).iter().all(|t| matches!(t.kind, TokenKind::Comment | TokenKind::Whitespace))
 }
 
-/// `SHUTDOWN`, `RESTART`, or any `KILL`: whose connection an expression names
-/// isn't known, and it may be this one.
-fn ends_a_session(stmt: &str, engine: Engine) -> bool {
-    engine == Engine::MySql
-        && sql::leading_keywords(stmt, 1).first().is_some_and(|w| w == "SHUTDOWN" || w == "RESTART" || w == "KILL")
+/// `SHUTDOWN`, `RESTART`, or a `KILL` that may be of this connection: any but
+/// `KILL QUERY` and one of a plainly written other id.
+fn ends_a_session(stmt: &str, read: &Reading, engine: Engine, own_id: Option<i64>) -> bool {
+    if engine != Engine::MySql {
+        return false;
+    }
+    match read.words.first().map(String::as_str) {
+        Some("SHUTDOWN" | "RESTART") => true,
+        Some("KILL") if !read.words.iter().any(|w| w == "QUERY") => {
+            let named: Vec<&str> = as_asked(stmt)
+                .split_whitespace()
+                .skip(1)
+                .filter(|w| !["CONNECTION", "SOFT", "HARD"].iter().any(|k| w.eq_ignore_ascii_case(k)))
+                .collect();
+            let other = matches!(named[..], [id] if id.parse::<i64>().is_ok_and(|id| own_id.is_some_and(|own| own != id)));
+            !other
+        }
+        _ => false,
+    }
 }
 
 /// A statement that sets how the transaction it is in, or the session's next
