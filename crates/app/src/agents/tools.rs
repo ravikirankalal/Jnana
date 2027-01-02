@@ -10,7 +10,8 @@
 //! other responsibility has its own child; add to the child that owns it
 //! (or a new one), never here:
 //! - `block_json`: a terminal block as the agent is told it.
-//!   `rows_json`: a result's rows typed, for code.
+//!   `rows_json`: a result's rows typed, for code; `block_rows`: which
+//!   blocks get them, and their conversion off the UI thread.
 //! - `commit`: the agent's COMMIT, held or sent.
 //! - `open`: `open_terminal`. `terminals`: which terminal a call uses.
 //! - `run_stages`: the steps around a run. `run_answer`: what its answer says.
@@ -43,9 +44,10 @@ mod run_answer;
 mod run_stages;
 mod block_json;
 pub(super) use block_json::{add_error_parts, block_json, db_error_of, line_column, run_blocked, run_by_word, step_name};
-use block_json::block_json_within;
 mod rows_json;
 pub(super) use rows_json::{MAX_BYTES, add_rows, without_rows};
+mod block_rows;
+use block_rows::attach_rows;
 mod open;
 pub(super) use open::open_terminal;
 #[cfg(test)]
@@ -402,13 +404,14 @@ async fn dispatch(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
             if super::hold::deciding(t, cx).is_none() {
                 show_tab(&tab, t, cx)?;
             }
-            Ok(cx.update(|cx| {
+            let mut out = cx.update(|cx| {
                 let handle = Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()));
                 let mut out = read(&tab, since, cx);
                 out["handle"] = json!(handle);
-                leave_others_rows(&mut out, client, &tab, cx);
                 out
-            }))
+            });
+            attach_rows(&mut out, client, &tab, false, cx).await;
+            Ok(out)
         }
         "stop" => {
             // A table edit of its under way stops too: with no terminal
@@ -1259,7 +1262,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // first): one story, never done.
     let gone = cx.update(|cx| super::closing::gone_since(tab.read(cx).connection(), begun, cx));
     if let Some(gone) = gone {
-        let out = cx.update(|cx| connection_gone_answer(read_call(&tab, last, Some(step), cx), gone, step, txn_before.is_some()));
+        let mut read = cx.update(|cx| read_call(&tab, last, Some(step), cx));
+        attach_rows(&mut read, client, &tab, true, cx).await;
+        let out = connection_gone_answer(read, gone, step, txn_before.is_some());
         cx.update(|cx| {
             let connection = tab.read(cx).connection();
             let outcome = format!("{}: outcome unknown", gone.why());
@@ -1289,6 +1294,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if !timed_out && cx.update(|cx| tab.read(cx).confirming()) {
         out = super::prompts::wait_for_confirm(&tab, args, out, cx).await;
     }
+    attach_rows(&mut out, client, &tab, true, cx).await;
     out["step"] = json!(step);
     out["names"] = json!(names);
     split_names(&mut out);
@@ -1414,22 +1420,7 @@ fn remember_jnana_named(tab: gpui_kit::EntityId, blocks: Vec<u64>, cx: &mut App)
 /// [`block_json`] for a block of `tab`, with `named_by: jnana` where
 /// Jnana named it for an agent.
 pub(super) fn tab_block_json(tab: gpui_kit::EntityId, b: &Block, cx: &App) -> Value {
-    named_and_timed(tab, b, block_json(b), cx)
-}
-
-/// The rows' values one answer of several blocks holds.
-const ANSWER_BYTES: usize = 2 * MAX_BYTES;
-
-/// [`tab_block_json`] for the blocks of one answer: their rows share
-/// [`ANSWER_BYTES`], the newest block first.
-fn tab_blocks_json<'a>(tab: gpui_kit::EntityId, blocks: impl DoubleEndedIterator<Item = &'a Block>, cx: &App) -> Vec<Value> {
-    let mut budget = ANSWER_BYTES;
-    let mut out: Vec<Value> = blocks.rev().map(|b| named_and_timed(tab, b, block_json_within(b, &mut budget), cx)).collect();
-    out.reverse();
-    out
-}
-
-fn named_and_timed(tab: gpui_kit::EntityId, b: &Block, mut out: Value, cx: &App) -> Value {
+    let mut out = block_json(b);
     if b.name.is_some() && cx.try_global::<JnanaNamed>().is_some_and(|j| j.0.contains(&(tab, b.id))) {
         out["named_by"] = json!("jnana");
     }
@@ -1808,7 +1799,7 @@ pub(super) fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> V
         "running": t.is_running(),
         "prompt": prompt_shown(linked(t), t.native_prompt(cx)),
         // A block the run's end folded into (canvas P14) comes too.
-        "blocks": tab_blocks_json(tab.entity_id(), t.blocks().iter().filter(|b| since.is_none_or(|s| b.since(s))), cx),
+        "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.since(s))).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
     })
 }
 
@@ -1824,26 +1815,8 @@ pub(super) fn read_call(tab: &Entity<TerminalTab>, since: u64, step: Option<u32>
         "connected": linked(t),
         "running": t.is_running(),
         "prompt": prompt_shown(linked(t), t.native_prompt(cx)),
-        "blocks": tab_blocks_json(tab.entity_id(), t.call_blocks_since(since, step).into_iter(), cx),
+        "blocks": t.call_blocks_since(since, step).into_iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
     })
-}
-
-/// Typed rows are for the agent that ran the statement: another agent's
-/// blocks in what `client` reads keep their text alone.
-fn leave_others_rows(out: &mut Value, client: ClientId, tab: &Entity<TerminalTab>, cx: &App) {
-    let hub = Hub::global(cx).read(cx);
-    let (program, label) = (hub.client_name(client), hub.agent_label(client));
-    let t = tab.read(cx);
-    for block in out.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
-        let ran = block["block"].as_u64().and_then(|id| t.block_by_id(id)).and_then(|b| b.agent.as_ref());
-        let mine = ran.is_some_and(|a| Some(&a.name) == program.as_ref() && a.display.as_ref().is_none_or(|d| Some(d) == label.as_ref()));
-        if !mine {
-            *block = without_rows(block, false);
-            if let Some(fields) = block.as_object_mut() {
-                fields.retain(|k, _| !matches!(k.as_str(), "row_count" | "rows_truncated" | "rows_note" | "values_not_shown"));
-            }
-        }
-    }
 }
 
 /// The latest runs History recorded on connections the agent may see
@@ -2550,29 +2523,6 @@ mod tests {
         assert_eq!(e.message, "Not run: the terminal's connection hadn't opened");
         assert_eq!(e.retry_after_ms, Some(OPEN_RETRY_MS));
         assert!(not_open_yet(Some("ORA-12541: no listener")).message.contains("(ORA-12541: no listener)"));
-    }
-
-    /// What the user ran reaches an agent as text; typed rows are for the
-    /// agent's own runs.
-    #[test]
-    fn a_users_block_has_no_typed_rows() {
-        let mut b = Block::new(1, "shop=>".into(), "select id from t".into());
-        b.table = Some(jnana_terminal::Table { columns: vec!["id".into()], types: vec!["int4".into()], rows: vec![vec![Some("1".into())]].into(), ..Default::default() });
-        assert!(block_json(&b).get("rows").is_none(), "the user's");
-        b.agent = Some(jnana_terminal::BlockAgent {
-            name: "Claude Code".into(),
-            reason: "Look".into(),
-            step: None,
-            from_history: false,
-            approved: None,
-            added: Vec::new(),
-            always_allowed: None,
-            sent_by: None,
-            code_run: None,
-            display: None,
-            autocommit: None,
-        });
-        assert_eq!(block_json(&b)["rows"], json!([{ "id": 1 }]));
     }
 
     #[test]

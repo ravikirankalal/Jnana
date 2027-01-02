@@ -2,7 +2,7 @@
 //! keyed by column), each column one kind of JSON value, values whole up to a
 //! cap that the answer names. Pure.
 //!
-//! Not here: which result an answer carries (`block_json.rs`, `run_file`),
+//! Not here: which results get rows (`block_rows.rs`, `run_file`),
 //! the terminal's text of it (`jnana_terminal`), or what is hidden from an
 //! agent (`jnana_query::cut_for_agent`, applied here).
 
