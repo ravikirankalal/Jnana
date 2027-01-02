@@ -1,3 +1,5 @@
+The "Follow tabs" line described below was removed in 0.1.0-alpha.38.
+
 # Phase 38: Table details
 
 Board `table-details` (`crates/mocks/src/table_details.rs`). **Approved 27 Dec 2026** (the user: "mocks are approved") and built. Every state on the board can be used; nothing is read from a server.
