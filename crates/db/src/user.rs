@@ -700,6 +700,16 @@ impl UserSession {
         self.snapshot().txn.is_some()
     }
 
+    /// MySQL, MariaDB: the server's last packet said a transaction is open
+    /// and Jnana tracks none. It is tracked from here; whether it was.
+    async fn adopt_unseen_txn(&self) -> bool {
+        if self.engine() != Engine::MySql || self.in_transaction() || self.server_flag(false).await != Some(true) {
+            return false;
+        }
+        self.actor.apply(session::Input::BeginImplicit);
+        self.in_transaction()
+    }
+
     /// Time left before the open transaction rolls back by itself.
     pub fn auto_rollback_in(&self) -> Option<Duration> {
         self.snapshot().txn?.remaining(self.actor.now())
@@ -819,6 +829,10 @@ impl UserSession {
             } else {
                 gate::guard(self.mode(), engine, stmt, gate::guard_class(stmt, class), in_txn)
             };
+            // Nothing of Jnana's own is sent into a transaction it didn't
+            // know of: its START TRANSACTION would commit it, its ROLLBACK
+            // undo it.
+            let guard = if guard != gate::Guard::None && self.adopt_unseen_txn().await { gate::Guard::None } else { guard };
             let (before, after) = gate::guard_statements(guard, engine);
             // The COMMIT is safe only where READ ONLY is held to: elsewhere
             // it could save a write, so ROLLBACK ends it.
@@ -1733,10 +1747,15 @@ impl UserSession {
                 (true, None) if cancelled => self.server_txn().await,
                 (_, answered) => answered,
             }
-        } else if failed {
-            None
         } else {
-            self.server_flag(false).await.map(|open| if open { session::ServerTxn::Open { wrote: false } } else { session::ServerTxn::None })
+            // MySQL, MariaDB: the status flag of the server's last packet,
+            // after an error the ping's. A transaction that has gone after an
+            // error is judged above (`asked`).
+            match self.server_flag(false).await {
+                Some(true) => Some(session::ServerTxn::Open { wrote: false }),
+                Some(false) if !failed => Some(session::ServerTxn::None),
+                _ => None,
+            }
         };
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.

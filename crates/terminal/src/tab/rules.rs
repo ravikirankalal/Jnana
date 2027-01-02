@@ -170,7 +170,16 @@ pub(super) fn agent_began<'a>(blocks: impl Iterator<Item = &'a crate::Block> + C
 pub(super) fn agent_opened<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db::Engine) -> Option<String> {
     let begins = |b: &crate::Block| engine != jnana_db::Engine::Oracle && b.statements.iter().any(|s| begins_txn(s.trim()));
     let writes = |b: &crate::Block| b.run_by == block::RunBy::Agent && b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine));
-    let mut blocks = blocks;
+    let mut blocks = blocks.peekable();
+    // MySQL, MariaDB: `blocks` starts where the server first said one is open,
+    // whatever those words were (`SET @x = f()`): an agent's there is its.
+    if engine == jnana_db::Engine::MySql
+        && let Some(first) = blocks.peek()
+        && first.run_by == block::RunBy::Agent
+        && let Some(agent) = first.agent.as_ref()
+    {
+        return Some(agent.name.clone());
+    }
     let opener = blocks.find(|b| begins(b) || writes(b))?;
     let agent = opener.agent.as_ref()?;
     (opener.run_by == block::RunBy::Agent).then(|| agent.name.clone())

@@ -181,6 +181,8 @@ impl UserSession {
         let by = by.into();
         let agent = by.agent.is_some();
         let _lock = self.run_lock.lock().await;
+        // One Jnana didn't know of is no edit's: its BEGIN would commit it.
+        self.adopt_unseen_txn().await;
         if let Some(open) = self.snapshot().txn {
             return match self.edits.lock().open {
                 Some((id, users)) if id == open.id && !(agent && users) => Ok(id),

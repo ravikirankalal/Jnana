@@ -5427,6 +5427,48 @@ fn live_mysql_rows_put_in_a_temporary_table_stay() {
     });
 }
 
+/// `SET @x = f()` where `f` writes opens a transaction on the server that the
+/// statement's words don't show (autocommit is off): it is tracked from the
+/// server's flag, so what Jnana sends next neither commits nor undoes it, and
+/// whatever would end it asks.
+#[test]
+fn live_mysql_a_transaction_a_set_opens_is_seen_and_left_alone() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        let other = connected(Engine::MySql).await;
+        done(&conn, "DROP FUNCTION IF EXISTS jnana_unseen_f").await;
+        done(&conn, "DROP TABLE IF EXISTS jnana_unseen").await;
+        done(&conn, "CREATE TABLE jnana_unseen (id int) ENGINE=InnoDB").await;
+        done(&conn, "CREATE FUNCTION jnana_unseen_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_unseen VALUES (1); RETURN 1; END").await;
+        let count = async |conn: &Connection| {
+            let got = script(conn, "SELECT count(*) FROM jnana_unseen", 10).await;
+            rows(&got[0]).cell(0, 0).map(str::to_string)
+        };
+
+        // What follows it: a plain read, a read that calls a function, a
+        // write. None commits the function's row or undoes it.
+        for next in ["SELECT 1", "SELECT jnana_unseen_f()", "INSERT INTO jnana_unseen VALUES (2)"] {
+            script(&conn, "SET @x = jnana_unseen_f()", 10).await;
+            let t = conn.snapshot().txn.expect("the server's flag: one is open");
+            assert!(t.writes.is_empty() && !t.uncounted(), "nothing counted in it");
+            script(&conn, next, 10).await;
+            assert_eq!(conn.snapshot().txn.map(|now| now.id), Some(t.id), "{next}: the same one");
+            assert_ne!(count(&conn).await.as_deref(), Some("0"), "{next}: the row is still there");
+            assert_eq!(count(&other).await.as_deref(), Some("0"), "{next}: nobody committed it");
+            step("roll back", conn.rollback(t.id)).await.expect("rollback");
+            assert_eq!(count(&conn).await.as_deref(), Some("0"), "{next}");
+        }
+
+        done(&conn, "DROP FUNCTION jnana_unseen_f").await;
+        done(&conn, "DROP TABLE jnana_unseen").await;
+        step("close", conn.close()).await;
+        step("close", other.close()).await;
+    });
+}
+
 /// A compound statement and a `DELIMITER` script, as typed.
 #[test]
 fn live_mariadb_compound_statements_and_delimiter() {
