@@ -542,6 +542,58 @@ fn an_undo_that_was_sent_is_not_said_to_have_not_run(cx: &mut TestAppContext) {
     }
 }
 
+/// With no live connection to read the columns on, the edit check never
+/// starts: a change is answered at once, not waited out as a timeout.
+#[gpui_kit::test]
+fn an_edit_check_that_cannot_start_is_not_waited_for(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    let workspace = ui.workspace.clone();
+    ui.act(cx, move |window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: id, schema: "public".into(), name: "users".into() }, window, cx);
+        });
+        let tab = workspace.read(cx).front_query().expect("the table tab");
+        tab.update(cx, |t, _| t.simulate(Rc::new(|script: &str, _, _| Some(Gated::Ran(rows(0, script, COLUMNS, DATA, false))))));
+    });
+    let tab = ui.front(cx);
+    let loaded = tab.clone();
+    ui.act(cx, |window, cx| {
+        loaded.update(cx, |t, cx| t.replay_table_run(Engine::Postgres, rows(0, "SELECT * FROM public.users", COLUMNS, DATA, false), window, cx));
+    });
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(AGENT, id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    cx.run_until_parked();
+    let mut args = set_name("x");
+    args["wait_ms"] = json!(2000);
+    let out = call(&ui, cx, &tab, "table_edit", args);
+    assert_ne!(out["code"], "timeout", "{out}");
+}
+
+/// An ask a stopped code run takes back counts as not run, not as waiting.
+#[gpui_kit::test]
+fn a_stopped_runs_ask_counts_as_not_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate(Rc::new(|_| None))));
+    let code = "async () => await jnana.ask_to_run({ sql: 'delete from users where id = 2;', name: 'Drop a user', reason: 'They asked' })";
+    let paused = told(&ui, cx, "codemode", json!({ "code": code, "reason": "Ask them", "wait_ms": 500 }));
+    assert_eq!(paused["status"], "paused", "{paused}");
+    let stopped = told(&ui, cx, "stop", json!({ "run": paused["run"] }));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert!(stopped["steps"]["waiting"].as_u64().unwrap_or(0) == 0, "{stopped}");
+    terminal.read_with(cx, |t, _| {
+        assert!(t.ask().is_none());
+        assert!(matches!(t.ask_outcome(), None | Some(jnana_terminal::AskOutcome::NoAnswer)), "taken by the call, or no answer");
+    });
+}
+
 /// A statement handed over with `ask_to_run` and never run: the code's end
 /// takes it back, and the answer never says it runs.
 #[gpui_kit::test]

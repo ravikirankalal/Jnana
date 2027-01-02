@@ -761,7 +761,11 @@ async fn ask_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
             }));
         }
         // Only this ask's outcome: a later one in the tab is another step's.
-        if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome_of(step))) {
+        if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome_of(step)))
+            // A code run that ended took it back with no answer: said as
+            // that, below, not as a wait that ran out.
+            && !(matches!(o, AskOutcome::NoAnswer) && cx.update(|cx| super::halt::run_over(args, cx)).is_some())
+        {
             break Some(o);
         }
         // Its code run stopped or ended: the statement leaves the prompt.
