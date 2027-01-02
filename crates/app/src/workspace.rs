@@ -1606,6 +1606,11 @@ impl Workspace {
                 // The status bar says what can't be saved.
                 cx.notify();
             }
+            // Reload or Keep mine was chosen: the session lets go of the
+            // draft that kept the text.
+            if matches!(event, QueryTabEvent::SaveStateChanged) {
+                this.drop_held_draft(&tab, cx);
+            }
             // A first save, Save as or a rename: the next launch reopens the
             // file under its new name, even after a crash.
             if matches!(event, QueryTabEvent::FileChanged) {

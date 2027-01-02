@@ -587,10 +587,13 @@ impl Workspace {
     /// Quit (and window close): untitled query tabs with text are written
     /// to drafts, so they come back with their connection next launch
     /// (14l), and so is the text of a file tab whose file changed on disk.
-    /// Drafts written by an earlier quit that was cancelled are replaced.
-    /// Returns how many untitled ones couldn't be written.
+    /// Drafts written by an earlier quit that was cancelled are replaced,
+    /// and go only once the session file names the new ones: a crash between
+    /// leaves one or the other. Returns how many untitled ones couldn't be
+    /// written.
     pub fn keep_drafts_for_leaving(&mut self, cx: &App) -> usize {
         let mut failed = 0;
+        let mut replaced = Vec::new();
         let tabs: Vec<(Uuid, Entity<QueryTab>)> =
             self.conns.tabs().iter().flat_map(|c| c.all().map(move |q| (c.id, q.clone()))).collect();
         let mut old = std::mem::take(&mut self.leave_drafts);
@@ -601,12 +604,9 @@ impl Workspace {
             // Never written to its file: the draft is where it is kept.
             let held = scripts::tab_file(&q, cx).filter(|_| tab.changed_on_disk());
             if tab.table_target().is_some() || (held.is_none() && (scripts::tab_file(&q, cx).is_some() || text.trim().is_empty())) {
-                if let Some(path) = before {
-                    restore::drafts::remove(&path, cx);
-                }
+                replaced.extend(before);
                 continue;
             }
-            // The older draft goes only once the new one is written.
             let name = tab.custom_title().map(|n| n.to_string());
             let written = restore::drafts::write(connection, &text, name.as_deref(), cx).and_then(|path| match &held {
                 Some(file) => restore::drafts::set_file(&path, file).map(|()| path.clone()).inspect_err(|_| restore::drafts::remove(&path, cx)),
@@ -615,9 +615,7 @@ impl Workspace {
             match written {
                 Ok(path) => {
                     self.leave_drafts.insert(q.entity_id(), path);
-                    if let Some(path) = before {
-                        restore::drafts::remove(&path, cx);
-                    }
+                    replaced.extend(before);
                 }
                 Err(e) => {
                     log::warn!("couldn’t keep a tab’s text: {e}");
@@ -629,9 +627,12 @@ impl Workspace {
                 }
             }
         }
-        // Tabs closed since: their drafts go.
-        for path in old.into_values() {
-            restore::drafts::remove(&path, cx);
+        // Tabs closed since: their drafts too.
+        replaced.extend(old.into_values());
+        if !replaced.is_empty() && !self.restoring && !self.leaving && self.persist_session(cx) {
+            for path in &replaced {
+                restore::drafts::remove(path, cx);
+            }
         }
         failed
     }
@@ -641,6 +642,23 @@ impl Workspace {
     pub(super) fn held_draft(&self, q: &Entity<QueryTab>, cx: &App) -> Option<std::path::PathBuf> {
         let held = q.read(cx).changed_on_disk();
         self.leave_drafts.get(&q.entity_id()).filter(|p| held && p.is_file() && restore::drafts::file(p).is_some()).cloned()
+    }
+
+    /// Lets go of the draft that kept `q`'s text, once the file holds what
+    /// the tab does: the session file stops naming it, then it goes, so a
+    /// crash between can't bring the older text back.
+    pub(super) fn drop_held_draft(&mut self, q: &Entity<QueryTab>, cx: &App) {
+        let key = q.entity_id();
+        let t = q.read(cx);
+        if t.file_path().is_none() || t.changed_on_disk() || t.is_unsaved(cx) {
+            return;
+        }
+        let Some(draft) = self.leave_drafts.get(&key).cloned() else { return };
+        if self.restoring || self.leaving || !self.persist_session(cx) {
+            return;
+        }
+        self.leave_drafts.remove(&key);
+        restore::drafts::remove(&draft, cx);
     }
 
     /// Forgets `id`'s remembered tabs: their saved blocks and drafts go.
