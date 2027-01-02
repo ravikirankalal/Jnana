@@ -545,6 +545,7 @@ impl QueryTab {
     /// under way (the user already chose).
     pub fn cancel_delete_ask(&mut self, cx: &mut Context<Self>) {
         if self.delete_ask.as_ref().is_some_and(|a| !a.deleting) {
+            jnana_connections::acts::unanswered(cx.entity_id(), cx);
             self.finish_delete(DeleteAnswer::NoAnswer, cx);
         }
     }
@@ -553,6 +554,8 @@ impl QueryTab {
     /// Trash, then answers; Don't delete answers at once.
     pub fn answer_delete(&mut self, delete: bool, cx: &mut Context<Self>) {
         let Some(asked) = self.delete_ask.as_ref().filter(|a| !a.deleting).map(|a| a.path.clone()) else { return };
+        let answered = if delete { jnana_connections::acts::Did::Allowed } else { jnana_connections::acts::Did::Denied };
+        jnana_connections::acts::by_user(cx.entity_id(), answered, cx);
         if !delete {
             self.finish_delete(DeleteAnswer::Declined, cx);
             return;

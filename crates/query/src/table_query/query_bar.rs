@@ -125,6 +125,10 @@ impl ResultsControls {
         match &self.table {
             // Open changes are kept: they follow their rows (`edit_reread`).
             Some(_) => {
+                // Not the query an agent just set: the user's own change.
+                if self.agent_set.as_ref() != Some(&self.query) {
+                    jnana_connections::acts::by_user(self.tab.entity_id(), jnana_connections::acts::Did::Queried, cx);
+                }
                 self.count_query_use(cx);
                 self.run_table(window, cx);
             }

@@ -860,6 +860,10 @@ impl Transactions {
         }
         let open = self.book.open(connection).filter(|p| p.id() == txn);
         let tab = open.and_then(|p| p.tab());
+        // The Commit bar (and its guard) is the user's alone.
+        if let Some(tab) = tab {
+            jnana_connections::acts::by_user(tab, jnana_connections::acts::Did::Ended, cx);
+        }
         let writes = open.filter(|p| !p.uncounted()).map(|p| (p.statements(), p.rows()));
         // What it holds now, for the line that says what the end undid.
         let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false, prepared: false };

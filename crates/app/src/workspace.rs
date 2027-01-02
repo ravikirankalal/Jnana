@@ -88,6 +88,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, rems,
 };
+use jnana_connections::acts::{Did, Subject, Who};
 use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaMenu, SessionNotice, SessionKey};
 use jnana_ui::status::{ConnAction, ConnState, ConnWord, StatusMark};
 use jnana_db::fmt;
@@ -1713,6 +1714,9 @@ impl Workspace {
         }
         let next = self.next_front_after_close(tab.entity_id());
         if let Some(removed) = self.conns.remove_query(tab) {
+            if !self.panels_held {
+                record_users(Did::Closed, tab.entity_id(), cx);
+            }
             self.forget_in_bar(tab.entity_id());
             // Its bar neighbour comes forward, whatever its kind.
             self.bring_forward_after_close(next, window, cx);
@@ -2131,6 +2135,7 @@ impl Workspace {
         let apply = move |name: SharedString, cx: &mut App| {
             // Left as it was, it stays whoever's name it was.
             if name != shown {
+                record_users(Did::Renamed, tab.entity_id(), cx);
                 _ = tab.update(cx, |tab, cx| tab.set_given_name(&name, None, cx));
             }
         };
@@ -2152,6 +2157,7 @@ impl Workspace {
         let current = tab.read(cx).title();
         let tab = tab.downgrade();
         let apply = move |name: SharedString, cx: &mut App| {
+            record_users(Did::Renamed, tab.entity_id(), cx);
             _ = tab.update(cx, |tab, cx| tab.set_custom_title(Some(name), cx));
         };
         self.ask_tab_name(current, "Leave it empty to name the tab after its SQL again.", apply, window, cx);
@@ -2505,6 +2511,11 @@ fn stop_key(key: &gpui_kit::Keystroke) -> Option<&'static str> {
         "c" if key.modifiers.control => Some("⌃C"),
         _ => None,
     }
+}
+
+/// Writes down that the user did `did` to tab `tab`, where they did it.
+pub(crate) fn record_users(did: Did, tab: gpui_kit::EntityId, cx: &mut App) {
+    jnana_connections::acts::record(Subject::Tab(tab.as_u64()), did, Some(Who::User), cx);
 }
 
 /// A kit dialog or sheet is open in `window`: it holds the keyboard, and

@@ -908,6 +908,9 @@ impl ResultsControls {
     /// Takes `ticket`'s card back: nothing of it runs.
     pub fn agent_withdraw(&mut self, ticket: &AgentTicket, cx: &mut Context<Self>) {
         if self.edits.agent.card.as_ref().is_some_and(|a| a.id == ticket.id) {
+            if self.agent_asking() {
+                jnana_connections::acts::unanswered(self.tab.entity_id(), cx);
+            }
             self.edits.agent.card = None;
             cx.notify();
         }
@@ -921,6 +924,11 @@ impl ResultsControls {
             && (answer == WriteAnswer::Deny || !blocked)
         {
             asking.answer = Some(answer);
+            let did = match answer {
+                WriteAnswer::Deny => jnana_connections::acts::Did::Denied,
+                _ => jnana_connections::acts::Did::Allowed,
+            };
+            jnana_connections::acts::by_user(self.tab.entity_id(), did, cx);
             cx.notify();
         }
     }

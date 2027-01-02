@@ -397,6 +397,7 @@ impl Workspace {
         // already running never opens one in its place (`tab_return`).
         if !self.panels_held {
             crate::agents::tab_return::note_closed_terminal(tab.entity_id(), tab.read(cx).connection(), cx);
+            super::record_users(jnana_connections::acts::Did::Closed, tab.entity_id(), cx);
         }
         self.remember_agent_blocks(tab, cx);
         let next = self.next_front_after_close(tab.entity_id());

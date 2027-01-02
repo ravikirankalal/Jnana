@@ -645,6 +645,7 @@ impl TerminalTab {
         }
         let card = self.collab.approval.take();
         if let Some(a) = card.as_ref() {
+            jnana_connections::acts::unanswered(cx.entity_id(), cx);
             self.push_card_block(a, decided, cx);
             self.collab.refocus_prompt = true;
         } else if held {
@@ -711,6 +712,8 @@ impl TerminalTab {
             _ => None,
         };
         let Some(a) = self.collab.approval.take() else { return };
+        let answered = if run { jnana_connections::acts::Did::Allowed } else { jnana_connections::acts::Did::Denied };
+        jnana_connections::acts::by_user(cx.entity_id(), answered, cx);
         self.collab.approved_code_run = a.code_run.clone().filter(|_| run).map(|r| (a.step, r));
         self.collab.approval_answer = Some(match (run, always) {
             (false, _) => ApprovalAnswer::DontRun,

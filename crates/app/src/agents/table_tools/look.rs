@@ -103,6 +103,7 @@ pub(super) async fn table_query(client: ClientId, args: &Value, t: &Target, cx: 
         return Err(busy(not_queried(why)));
     }
     let before = cx.update(|cx| controls.read(cx).agent_grid());
+    cx.update(|cx| super::super::session_state::news::agent_did(client, jnana_connections::acts::Did::Queried, tab.entity_id(), cx));
     let set = cx
         .update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_query(filters, sorts, limit, window, cx)))
         .map_err(window_gone)?;

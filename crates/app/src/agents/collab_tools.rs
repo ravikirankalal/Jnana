@@ -505,6 +505,7 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let cancelled = cx.update(|cx| super::approval::cancel_approvals(&tab, "its terminal was closed", cx));
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(super::errors::still_opening)?;
     log::info!("tab close asked: an agent's close_terminal tool");
+    cx.update(|cx| super::session_state::news::agent_did(client, jnana_connections::acts::Did::Closed, tab.entity_id(), cx));
     cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.holding_panels(|w| w.close_terminal(&tab, window, cx)))).map_err(window_gone)?;
     Ok(close_answer(&title, writes.is_some(), cancelled))
 }
@@ -559,6 +560,7 @@ fn rename_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     }
     let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Renamed the terminal “{old}” to “{name}”"), &reason, AgentState::Idle, cx);
     let by = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "Agent".into());
+    cx.update(|cx| super::session_state::news::agent_did(client, jnana_connections::acts::Did::Renamed, tab.entity_id(), cx));
     cx.update(|cx| tab.update(cx, |tab, cx| tab.set_given_name(&name, Some(by), cx)));
     cx.update(|cx| {
         let connection = tab.read(cx).connection();

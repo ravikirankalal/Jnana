@@ -384,6 +384,9 @@ impl ResultsControls {
         };
         self.edits.agent.end_actor = self.edits.agent.ending_for();
         let by = EditBy { tab: Some(self.tab.entity_id().as_u64()), agent: self.edits.agent.ender.take(), ..Default::default() };
+        if by.agent.is_none() {
+            jnana_connections::acts::by_user(self.tab.entity_id(), jnana_connections::acts::Did::Ended, cx);
+        }
         self.tab_changed(cx);
         self.end_sent(db.clone(), cx);
         cx.spawn(async move |this, cx| {

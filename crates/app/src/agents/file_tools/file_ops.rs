@@ -257,6 +257,7 @@ pub(super) fn move_or_rename(client: ClientId, args: &Value, t: &Target, change:
     // Every Scripts view shows it there; its tabs follow; a session that
     // keeps it to resume keeps its new path.
     cx.update(|cx| {
+        crate::agents::session_state::news::agent_did(client, jnana_connections::acts::Did::Renamed, file.entity_id(), cx);
         jnana_scripts::note_renamed(&from, &to, cx);
         ws.update(cx, |w, cx| w.file_renamed(&from, &to, cx));
         Hub::global(cx).update(cx, |h, _| h.file_moved(&from, &to));

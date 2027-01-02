@@ -542,6 +542,7 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // The lines come into view, selected, before they change.
     cx.update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.reveal_lines(start, end.max(start), window, cx))).map_err(window_gone)?;
     sleep(cx, LOOK).await;
+    cx.update(|cx| super::session_state::news::agent_did(client, jnana_connections::acts::Did::Edited, file.entity_id(), cx));
     let edit = cx
         .update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.replace_lines(start, end, &text, window, cx)))
         .map_err(window_gone)?;
@@ -707,6 +708,7 @@ fn release_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     let shown = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_default();
     let at = chrono::Local::now().format("%H:%M").to_string();
     cx.update(|cx| {
+        super::session_state::news::gave_back(client, file.entity_id(), cx);
         Hub::global(cx).update(cx, |h, cx| h.release_file(client, &file, cx));
         file.update(cx, |f, cx| f.set_released(Some((&shown, &at)), cx));
     });

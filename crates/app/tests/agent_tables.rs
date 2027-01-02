@@ -210,9 +210,12 @@ fn the_users_commit_between_two_calls_is_told(cx: &mut TestAppContext) {
     session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn))]);
     let before = read_told(&ui, cx, &tab);
     assert_eq!(before["now"]["transactions"].as_array().map(Vec::len), Some(1), "{before}");
+    // What the Commit bar writes down when the user presses it.
+    let pressed = tab.entity_id();
+    cx.update(|cx| jnana_connections::acts::by_user(pressed, jnana_connections::acts::Did::Ended, cx));
     session(cx, vec![jnana_db::SessionEvent::TxnCommitted(txn), published(2, jnana_db::Link::Connected, None)]);
     let after = read_told(&ui, cx, &tab);
-    assert!(news(&after).iter().any(|n| n.starts_with("user: committed the open transaction")), "{after}");
+    assert!(news(&after).iter().any(|n| n.starts_with("user: the open transaction was committed")), "{after}");
     assert_eq!(after["now"]["transactions"], "none", "{after}");
     let again = read_told(&ui, cx, &tab);
     assert!(again.get("since_last_call").is_none(), "told once: {again}");
@@ -228,7 +231,22 @@ fn an_idle_rollback_is_told_as_jnanas(cx: &mut TestAppContext) {
     let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 1, rows_changed: 1 };
     session(cx, vec![ended, published(2, jnana_db::Link::Connected, None)]);
     let after = read_told(&ui, cx, &tab);
-    assert!(news(&after).iter().any(|n| n.starts_with("jnana: rolled back the open transaction (1 write)")), "{after}");
+    assert!(news(&after).iter().any(|n| n.starts_with("jnana: the open transaction was rolled back (1 write)")), "{after}");
+}
+
+/// Two ends alike are two things that happened.
+#[gpui_kit::test]
+fn two_transaction_ends_are_both_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    for (rev, n) in [(1, 11), (3, 12)] {
+        let txn = jnana_db::TxnId::for_test(n);
+        session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(rev, jnana_db::Link::Connected, Some(txn))]);
+        session(cx, vec![jnana_db::SessionEvent::TxnCommitted(txn), published(rev + 1, jnana_db::Link::Connected, None)]);
+    }
+    let after = read_told(&ui, cx, &tab);
+    assert_eq!(news(&after).iter().filter(|n| n.contains("was committed")).count(), 2, "{after}");
 }
 
 #[gpui_kit::test]
@@ -238,19 +256,132 @@ fn a_closed_tab_is_told(cx: &mut TestAppContext) {
     read_told(&ui, cx, &tab);
     ui.press(cx, "secondary-w");
     let after = told(&ui, cx, "list_connections", json!({}));
-    assert!(news(&after).iter().any(|n| n == "user: closed the tab"), "{after}");
+    assert!(news(&after).iter().any(|n| n == "user: the tab was closed"), "{after}");
     assert!(after["now"].get("tabs").is_none(), "{after}");
 }
 
+/// A refused call is no way into a tab: nothing of it is told afterwards.
 #[gpui_kit::test]
-fn a_lost_session_is_told_as_the_servers(cx: &mut TestAppContext) {
+fn a_refused_call_does_not_follow_the_tab(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    told(&ui, cx, "list_connections", json!({}));
+    let refused = told(&ui, cx, "table_read", json!({ "file": tab.entity_id().as_u64(), "where": "id = 1" }));
+    assert_eq!(refused["code"], "bad_args", "{refused}");
+    ui.press(cx, "secondary-w");
+    let after = told(&ui, cx, "list_connections", json!({}));
+    assert!(after.get("since_last_call").is_none(), "{after}");
+}
+
+/// Released tabs are the user's: said once, then no more of them.
+#[gpui_kit::test]
+fn a_released_tab_is_not_followed(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (tab, _db) = setup(&ui, cx);
     read_told(&ui, cx, &tab);
-    session(cx, vec![published(1, jnana_db::Link::Lost, None)]);
+    cx.update(|cx| jnana::agents::release(profile().id, cx));
+    cx.run_until_parked();
+    let told_release = told(&ui, cx, "list_connections", json!({}));
+    // `released` is the service's own field; no news repeats it.
+    assert!(told_release.get("since_last_call").is_none(), "{told_release}");
+    ui.press(cx, "secondary-w");
+    let after = told(&ui, cx, "list_connections", json!({}));
+    assert!(after.get("since_last_call").is_none(), "{after}");
+    assert!(after["now"].get("tabs").is_none(), "{after}");
+}
+
+/// The loss says who only where the session's end does.
+#[gpui_kit::test]
+fn a_lost_session_the_server_ended_is_told_as_the_servers(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let mut lost = published(1, jnana_db::Link::Lost, None);
+    if let jnana_db::SessionEvent::State(snapshot) = &mut lost {
+        snapshot.ended = Some(jnana_db::SessionEnd::Server(None));
+    }
+    session(cx, vec![lost]);
     let after = read_told(&ui, cx, &tab);
     assert!(news(&after).iter().any(|n| n == "server: the session was lost"), "{after}");
     assert_eq!(after["now"]["connections"][0]["state"], "lost", "{after}");
+}
+
+#[gpui_kit::test]
+fn an_automatic_reconnect_is_told_as_jnanas(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let lost = jnana_db::SessionEvent::SessionLost {
+        epoch: jnana_db::Epoch::FIRST,
+        txn: None,
+        in_flight: None,
+        settings: vec![],
+        temp_objects: vec![],
+        end: jnana_db::SessionEnd::Unknown,
+    };
+    session(cx, vec![lost, published(1, jnana_db::Link::Lost, None)]);
+    let first = read_told(&ui, cx, &tab);
+    assert!(news(&first).iter().any(|n| n == ": the session was lost"), "nobody is guessed: {first}");
+    let back = jnana_db::SessionEvent::Reconnected { epoch: jnana_db::Epoch::for_test(2), not_restored: vec![] };
+    session(cx, vec![back, published(2, jnana_db::Link::Connected, None)]);
+    let after = read_told(&ui, cx, &tab);
+    assert!(news(&after).iter().any(|n| n == "jnana: reconnected"), "{after}");
+}
+
+#[gpui_kit::test]
+fn another_agents_act_is_not_the_users(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let id = tab.entity_id().as_u64();
+    ui.act(cx, |_, cx| {
+        // What another agent's rename writes down.
+        let other = jnana_connections::acts::Who::Agent("another-session".into());
+        jnana_connections::acts::record(jnana_connections::acts::Subject::Tab(id), jnana_connections::acts::Did::Renamed, Some(other), cx);
+        tab.update(cx, |t, cx| t.set_custom_title(Some("theirs".into()), cx));
+    });
+    let after = read_told(&ui, cx, &tab);
+    assert!(news(&after).iter().any(|n| n == "agent: the tab was renamed to theirs"), "{after}");
+}
+
+#[gpui_kit::test]
+fn a_denied_card_is_told_as_denied(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let mut args = set_name("x");
+    args["file"] = json!(tab.entity_id().as_u64());
+    args["async"] = json!(true);
+    told(&ui, cx, "table_edit", args);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.click(cx, "table-agent-card-deny");
+    pump(&ui, cx, |cx| !controls.read_with(cx, |c, _| c.agent_asking()));
+    let after = read_told(&ui, cx, &tab);
+    assert!(news(&after).iter().any(|n| n == "user: a card or question was denied"), "{after}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// What happens to the tab during the agent's own call, and not by it, is
+/// still news on that call's answer.
+#[gpui_kit::test]
+fn what_others_do_during_a_call_is_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let mut args = set_name("x");
+    args["file"] = json!(tab.entity_id().as_u64());
+    let task = cx.update(|cx| jnana::agents::call_tool_told_for_test(window, workspace, "table_edit", args, cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    session(cx, vec![published(1, jnana_db::Link::Lost, None)]);
+    // The loss may already have taken the card back.
+    if controls.read_with(cx, |c, _| c.agent_asking()) {
+        ui.click(cx, "table-agent-card-deny");
+    }
+    let out = finish(&ui, cx, task);
+    assert!(news(&out).iter().any(|n| n.ends_with(": the session was lost")), "{out}");
 }
 
 /// A code run's own answer has them; its steps' answers stay small.

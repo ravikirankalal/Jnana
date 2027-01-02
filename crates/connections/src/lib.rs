@@ -5,6 +5,7 @@
 //! [`StatementLog`] (the statement ring, read by sequence number). Also owns the New / Edit / Duplicate connection dialog,
 //! the first-run start screen, the session list and the schema menu.
 
+pub mod acts;
 mod core_api;
 pub mod catalog;
 pub mod connect_box;

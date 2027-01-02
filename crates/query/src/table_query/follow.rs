@@ -234,6 +234,7 @@ impl ResultsControls {
                     return;
                 }
                 let from = tab.results_controls().entity_id();
+                jnana_connections::acts::by_user(cx.entity_id(), jnana_connections::acts::Did::Followed, cx);
                 tab.follow_to(target, filters, said, window, cx);
                 let landed = tab.results_controls().clone();
                 if landed.entity_id() != from {

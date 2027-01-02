@@ -148,6 +148,7 @@ impl QueryTab {
     /// Splits the text into statements again and recolours what the grammar
     /// misses: after an edit, a reload or a change of engine.
     pub(super) fn refresh_text_marks(&mut self, cx: &mut Context<Self>) {
+        self.text_revision += 1;
         let engine = self.engine(cx);
         let settings = self.server_settings(cx);
         self.statements = {
