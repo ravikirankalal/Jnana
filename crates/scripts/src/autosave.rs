@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
@@ -78,8 +78,33 @@ enum Wrote {
 /// One lock for each file, whatever its spelling: a check and its write are
 /// never split by another write of Jnana's.
 fn write_lock(path: &Path) -> Arc<Mutex<()>> {
+    // Looked up before the registry is locked: a folder that hangs holds up
+    // its own files alone.
+    let key = fsio::canonical(path);
+    locks().entry(key).or_default().clone()
+}
+
+fn locks() -> MutexGuard<'static, HashMap<PathBuf, Arc<Mutex<()>>>> {
     static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
-    LOCKS.lock().unwrap_or_else(PoisonError::into_inner).entry(fsio::canonical(path)).or_default().clone()
+    LOCKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What has been taken away, in order.
+static REMOVED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn removed() -> MutexGuard<'static, Vec<PathBuf>> {
+    REMOVED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `remove`, which takes `path` (a file or a folder) away, between
+/// writes: one that has started lands first, one asked for before never
+/// happens, so nothing comes back.
+pub fn removing<T>(path: &Path, remove: impl FnOnce() -> T) -> T {
+    let gone = fsio::canonical(path);
+    let under: Vec<_> = locks().iter().filter(|(file, _)| file.starts_with(&gone)).map(|(_, lock)| lock.clone()).collect();
+    let _held: Vec<_> = under.iter().map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner)).collect();
+    removed().push(gone);
+    remove()
 }
 
 impl Autosaver {
@@ -160,6 +185,9 @@ impl Autosaver {
     /// Drops pending text without writing it (the tab reloaded from disk).
     pub fn discard(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
+        // Nor is the write under way's text the newest any more: closing
+        // must not write it again.
+        self.in_flight = None;
         self.debounce = None;
         if !self.writing {
             self.set_state(SaveState::Saved, cx);
@@ -202,13 +230,16 @@ impl Autosaver {
         watch::note_contents(&path, text.as_bytes());
         let (own, generation) = (self.own, self.generation.clone());
         let mine = generation.load(Ordering::SeqCst);
+        let removals = removed().len();
         let write = cx.background_spawn({
             let path = path.clone();
             let text = text.clone();
             async move {
                 let lock = write_lock(&path);
                 let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                if generation.load(Ordering::SeqCst) != mine {
+                let file = fsio::canonical(&path);
+                let taken = removed().iter().skip(removals).any(|gone| file.starts_with(gone));
+                if taken || generation.load(Ordering::SeqCst) != mine {
                     return Wrote::Superseded;
                 }
                 // The file is read first: one changed elsewhere is left
@@ -243,7 +274,20 @@ impl Autosaver {
                 self.debounce = None;
                 cx.emit(AutosaveEvent::Changed(String::from_utf8_lossy(&found).into_owned()));
             }
-            Wrote::Done | Wrote::Refused(_) | Wrote::Superseded => {
+            Wrote::Failed(e) if !overtaken => {
+                let reason = describe_error(&e);
+                log::warn!("scripts: couldn't save {}: {e}", path.display());
+                // Keep the text for Retry unless newer text replaced it.
+                if self.pending.is_none() {
+                    self.pending = Some(text);
+                }
+                self.debounce = None;
+                self.set_state(SaveState::Failed(reason.clone()), cx);
+                cx.emit(AutosaveEvent::Failed(reason));
+            }
+            // Text still waiting (a ⌘S that failed too) is written now, and
+            // says for itself how it went: nothing reads as saved before.
+            wrote => {
                 if matches!(wrote, Wrote::Done) {
                     if !overtaken {
                         self.own = Some(fsio::fingerprint(text.as_bytes()));
@@ -264,18 +308,6 @@ impl Autosaver {
                     self.set_state(SaveState::Saved, cx);
                     cx.emit(AutosaveEvent::Saved);
                 }
-            }
-            Wrote::Failed(_) if overtaken => self.set_state(SaveState::Saved, cx),
-            Wrote::Failed(e) => {
-                let reason = describe_error(&e);
-                log::warn!("scripts: couldn't save {}: {e}", path.display());
-                // Keep the text for Retry unless newer text replaced it.
-                if self.pending.is_none() {
-                    self.pending = Some(text);
-                }
-                self.debounce = None;
-                self.set_state(SaveState::Failed(reason.clone()), cx);
-                cx.emit(AutosaveEvent::Failed(reason));
             }
         }
     }
@@ -455,6 +487,37 @@ mod tests {
         cx.update(|_| {});
         cx.run_until_parked();
         assert_eq!(read(&path), "the last words");
+    }
+
+    /// ⌘S during a write, then the tab closes before that write is reported:
+    /// the older text isn't written again.
+    #[gpui_kit::test]
+    fn closing_after_a_save_by_hand_keeps_its_text(cx: &mut TestAppContext) {
+        let path = dir().join("daily.sql");
+        std::fs::write(&path, "v1").unwrap();
+        read_script(&path).unwrap();
+        let saver = cx.new(|_| Autosaver::new(path.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        saver.update(cx, |s, cx| s.write_through("v3", cx)).unwrap();
+        drop(saver);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert_eq!(read(&path), "v3");
+    }
+
+    /// A write under way that fails, as the ⌘S behind it did, never reads as
+    /// saved.
+    #[gpui_kit::test]
+    fn two_failed_writes_never_read_as_saved(cx: &mut TestAppContext) {
+        // A file stands where the folder should be: nothing can be written.
+        let blocked = dir().join("not-a-folder");
+        std::fs::write(&blocked, "").unwrap();
+        let saver = cx.new(|_| Autosaver::new(blocked.join("daily.sql")));
+        saver.update(cx, |s, cx| s.save_now("v1".into(), cx));
+        assert!(saver.update(cx, |s, cx| s.write_through("v2", cx)).is_err());
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        cx.run_until_parked();
+        assert!(matches!(saver.read_with(cx, |s, _| s.state().clone()), SaveState::Failed(_)));
     }
 
     #[gpui_kit::test]

@@ -576,7 +576,7 @@ impl QueryTab {
         cx.notify();
         let job = cx.background_spawn({
             let path = path.clone();
-            async move { trash::delete(&path).map_err(|e| e.to_string()) }
+            async move { jnana_scripts::removing(&path, || trash::delete(&path)).map_err(|e| e.to_string()) }
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;

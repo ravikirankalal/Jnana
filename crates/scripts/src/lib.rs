@@ -27,7 +27,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subs
 use jnana_connections::{ProfileEvent, ProfileStore};
 use uuid::Uuid;
 
-pub use autosave::{AutosaveEvent, Autosaver, NOT_UTF8, SaveState, not_utf8, read_script, write_script};
+pub use autosave::{AutosaveEvent, Autosaver, NOT_UTF8, SaveState, not_utf8, read_script, removing, write_script};
 pub use fsio::canonical;
 pub use header::{ScriptHeader, parse_header, write_header};
 pub use settings::SaveNewMode;
