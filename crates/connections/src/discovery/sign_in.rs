@@ -87,6 +87,7 @@ impl Discovery {
     /// Tests: queue sign-in tries without running them (rows stay "Trying
     /// sign-in…" until [`Self::signed_in`] is called by hand).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn hold_sign_ins(&mut self, hold: bool) {
         self.tries.hold(hold);
     }

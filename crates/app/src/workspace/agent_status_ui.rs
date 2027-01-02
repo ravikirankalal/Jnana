@@ -403,10 +403,11 @@ impl Workspace {
         }
     }
 
-    /// For the headless tests: the Agent page header's status on
-    /// `connection` as drawn: its title, its tone, whether its dot is a
-    /// ring, and the strips' state chip.
+    /// For the headless tests and the automation driver: the Agent page
+    /// header's status on `connection` as drawn: its title, its tone, whether
+    /// its dot is a ring, and the strips' state chip.
     #[doc(hidden)]
+    #[cfg(any(debug_assertions, feature = "test-support"))]
     pub fn agent_status_for_test(&self, connection: Uuid, cx: &App) -> (String, Option<AgentTone>, bool, Option<String>) {
         let st = self.agent_view(connection, cx).status;
         let (_, ring) = status_tone(st.tone);

@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 
+#[cfg(any(test, feature = "test-support"))]
 use futures::channel::oneshot;
 use gpui_kit::{App, Context};
 use jnana_db::ConnectionProfile;
@@ -100,6 +101,7 @@ impl SignInQueue {
         self.trying.remove(&id);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn hold(&mut self, hold: bool) {
         self.hold = hold;
     }
@@ -154,6 +156,7 @@ impl SignInQueue {
     /// Tests: starts what waits as [`Self::pump`] would, each answered by
     /// hand and nothing contacted.
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_held<O: SignInOwner>(owner: &mut O, cx: &mut Context<O>) -> Vec<(Uuid, oneshot::Sender<Option<SignIn>>)> {
         let mut answers = Vec::new();
         while owner.sign_in_queue().trying.len() < AT_ONCE {

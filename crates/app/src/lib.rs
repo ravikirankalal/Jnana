@@ -37,6 +37,7 @@ pub mod quit_events;
 mod nav;
 mod palette;
 mod places;
+#[cfg(any(test, feature = "test-support"))]
 pub use places::keep_in_for_test as keep_places_in_for_test;
 mod preferences;
 pub mod scripts;

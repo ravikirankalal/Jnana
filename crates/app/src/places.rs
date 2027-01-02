@@ -49,19 +49,25 @@ impl Place {
 }
 
 /// A folder for the places other than the settings folder.
+#[cfg(any(test, feature = "test-support"))]
 struct Folder(PathBuf);
 
+#[cfg(any(test, feature = "test-support"))]
 impl Global for Folder {}
 
 /// Tests of one binary share the settings folder, and every window writes the
 /// places of its own tabs alone: a test that reads its places back keeps them
 /// in a folder of its own.
+#[cfg(any(test, feature = "test-support"))]
 pub fn keep_in_for_test(dir: PathBuf, cx: &mut App) {
     cx.set_global(Folder(dir));
 }
 
 fn file(cx: &App) -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
     let dir = cx.try_global::<Folder>().map(|f| f.0.clone());
+    #[cfg(not(any(test, feature = "test-support")))]
+    let dir: Option<PathBuf> = None;
     dir.or_else(|| AppPrefs::global(cx).store().map(|s| s.dir().to_path_buf())).map(|dir| dir.join(FILE))
 }
 

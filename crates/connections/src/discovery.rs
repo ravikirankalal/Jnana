@@ -610,6 +610,7 @@ impl Discovery {
     /// Tests: starts a run without the scanner, so [`Self::apply`] can play
     /// its events.
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn begin_simulated(&mut self, cx: &mut Context<Self>) {
         let opts = self.options();
         self.progress = Progress { running: true, places: places_now(&opts).into_iter().map(waiting).collect(), ..Progress::default() };

@@ -1,3 +1,8 @@
+//! [`StatusIndicator`]: a connection's status as a shape in a fixed-width slot.
+//!
+//! Not here: the words beside it (the caller), what a connection's status is
+//! (`crate::ConnStatus`, the registry).
+
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, prelude::FluentBuilder as _};
 use jnana_ui::AppIcon;

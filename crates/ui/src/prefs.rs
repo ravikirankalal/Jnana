@@ -1,3 +1,9 @@
+//! [`AppPrefs`]: the app's preferences as a global, loaded at start, and saved
+//! and handed to the session's gate on every change.
+//!
+//! Not here: the preference types and their file (`jnana_db`, its [`Store`]),
+//! the Preferences window (the app's `preferences`).
+
 use gpui_kit::{App, Global};
 use jnana_db::{Preferences, Store};
 

@@ -454,6 +454,7 @@ pub struct ConnectionsPage {
 
 impl EventEmitter<ConnectionsPageEvent> for ConnectionsPage {}
 
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static PANEL_DRAWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -461,6 +462,7 @@ std::thread_local! {
 /// How many times a Connections panel has been built on this thread: tests
 /// pin by count that typing elsewhere builds none.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn panel_draws() -> u64 {
     PANEL_DRAWS.with(std::cell::Cell::get)
 }
@@ -1230,6 +1232,7 @@ enum Place {
 
 impl Render for ConnectionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(test, feature = "test-support"))]
         PANEL_DRAWS.with(|n| n.set(n.get() + 1));
         // The selected row records its place again, if it is drawn.
         self.menu_anchor.clear();

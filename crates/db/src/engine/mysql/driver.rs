@@ -1,3 +1,10 @@
+//! One MySQL or MariaDB session on the wire: connect, run a statement and read
+//! its rows and errors, ping and close.
+//!
+//! Not here: the dialect's SQL and value forms (`super::dialect`), dictionary
+//! reads (`super::catalog`), when a statement may run and in whose transaction
+//! (`crate::session`).
+
 use std::time::Instant;
 
 use anyhow::Result;

@@ -568,6 +568,7 @@ impl AgentSteps {
     /// Headless tests: off for the suites that share a History, on for
     /// those of the kept rows.
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_keeping_for_test(&mut self, keeps: bool) {
         self.keeps = keeps;
     }
@@ -587,6 +588,7 @@ impl AgentSteps {
     /// Headless tests: what a quit (`clean`) or a crash, then a start, do to
     /// the record.
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn restart_for_test(&mut self, clean: bool, cx: &mut Context<Self>) {
         if clean {
             self.quit_kept(cx);

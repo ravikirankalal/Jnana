@@ -1,7 +1,9 @@
-//! The small prompts groups need (phase 11f, boards ConnGroups and
-//! ConnPageManage): Move to group…, New group, Rename group. Each is a
-//! dialog with one field; Move to group's field lists the groups (typed
-//! names make a new one).
+//! The dialogs groups need (phase 11f, boards ConnGroups and ConnPageManage):
+//! Move to group…, one field that lists the groups (a typed name makes a new
+//! one), and the delete-group confirmation.
+//!
+//! Not here: renaming a group (typed in place, `jnana_explorer`'s Connections
+//! page), what a group is and how it changes (`crate::profiles`).
 
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _,
@@ -22,18 +24,11 @@ use jnana_ui::system::{Answers, DialogWords, Question as _, YesOrNo};
 use crate::dialog::pickers::GroupsDelegate;
 use crate::profiles::{ProfileStore, group_label, normalize_group};
 
-#[derive(Clone)]
-enum Ask {
-    /// Move connection `id` to the group typed or chosen (empty: no group).
-    Move(Uuid),
-    /// Rename group `path`.
-    Rename(String),
-}
-
 struct GroupPrompt {
-    ask: Ask,
+    /// The connection to move to the group typed or chosen (empty: no group).
+    id: Uuid,
     input: Entity<InputState>,
-    list: Option<Entity<ListState<GroupsDelegate>>>,
+    list: Entity<ListState<GroupsDelegate>>,
     /// The field takes focus on the first frame (the dialog takes it as it opens).
     focused: bool,
     _subscription: Subscription,
@@ -43,19 +38,7 @@ impl GroupPrompt {
     fn done(&self, window: &mut Window, cx: &mut App) {
         let typed = self.input.read(cx).value().trim().to_string();
         let store = ProfileStore::global(cx);
-        match &self.ask {
-            Ask::Move(id) => store.update(cx, |s, cx| s.set_group(*id, normalize_group(&typed), cx)),
-            Ask::Rename(from) => {
-                if normalize_group(&typed).is_some() {
-                    // A name typed without its parents stays where it was.
-                    let to = match from.rsplit_once('/') {
-                        Some((parent, _)) if !typed.contains('/') => format!("{parent}/{typed}"),
-                        _ => typed,
-                    };
-                    store.update(cx, |s, cx| s.rename_group(from, &to, cx));
-                }
-            }
-        }
+        store.update(cx, |s, cx| s.set_group(self.id, normalize_group(&typed), cx));
         window.close_dialog(cx);
     }
 }
@@ -67,45 +50,32 @@ impl Render for GroupPrompt {
             cx.defer_in(window, move |_, window, cx| handle.focus(window, cx));
         }
         let theme = cx.theme();
-        let mut input = Input::new(&self.input).id("group-prompt-input").aria_label("Group");
-        if let Some(list) = &self.list {
-            input = input.list(list);
-        }
-        let hint = match &self.ask {
-            Ask::Move(_) => "Choose a group, type a new name, or No group. “/” nests one: prod / finance.",
-            Ask::Rename(_) => "Its connections and the groups inside it keep everything else.",
-        };
+        let input = Input::new(&self.input).id("group-prompt-input").aria_label("Group").list(&self.list);
+        let hint = "Choose a group, type a new name, or No group. “/” nests one: prod / finance.";
         v_flex().gap_2().child(input).child(div().text_xs().text_color(theme.muted_foreground).child(hint))
     }
 }
 
-fn open(ask: Ask, window: &mut Window, cx: &mut App) {
+/// Move to group…: connection `id` into a group chosen or typed.
+pub fn open_move_to_group(id: Uuid, window: &mut Window, cx: &mut App) {
     let store = ProfileStore::global(cx);
-    let (title, ok, value): (SharedString, &'static str, String) = match &ask {
-        Ask::Move(id) => {
-            let p = store.read(cx).profile(*id);
-            let name = p.map(|p| p.display_name()).unwrap_or_default();
-            let group = p.and_then(|p| p.group.clone()).map(|g| group_label(&g)).unwrap_or_default();
-            (format!("Move {name} to group").into(), "Move", group)
-        }
-        Ask::Rename(path) => {
-            let last = path.rsplit('/').next().unwrap_or(path).to_string();
-            (format!("Rename group {}", group_label(path)).into(), "Rename", last)
-        }
-    };
+    let p = store.read(cx).profile(id);
+    let name = p.map(|p| p.display_name()).unwrap_or_default();
+    let value = p.and_then(|p| p.group.clone()).map(|g| group_label(&g)).unwrap_or_default();
+    let title: SharedString = format!("Move {name} to group").into();
     let view = cx.new(|cx| {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Group name").default_value(value));
-        let list = matches!(ask, Ask::Move(_)).then(|| {
+        let list = {
             let groups = ProfileStore::global(cx).read(cx).groups();
             let input = input.clone();
             cx.new(|cx| ListState::new(GroupsDelegate::new(groups, input), window, cx))
-        });
+        };
         let subscription = cx.subscribe_in(&input, window, |this: &mut GroupPrompt, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.done(window, cx);
             }
         });
-        GroupPrompt { ask, input, list, focused: false, _subscription: subscription }
+        GroupPrompt { id, input, list, focused: false, _subscription: subscription }
     });
     let width = rems(28.).to_pixels(window.rem_size());
     window.open_dialog(cx, move |dialog, _, _| {
@@ -125,21 +95,11 @@ fn open(ask: Ask, window: &mut Window, cx: &mut App) {
                     .justify_end()
                     .gap_2()
                     .child(Button::new("group-prompt-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("group-prompt-ok").primary().label(ok).on_click(move |_, window, cx| {
+                    .child(Button::new("group-prompt-ok").primary().label("Move").on_click(move |_, window, cx| {
                         ok_view.update(cx, |this, cx| this.done(window, cx));
                     })),
             ))
     });
-}
-
-/// Move to group…: connection `id` into a group chosen or typed.
-pub fn open_move_to_group(id: Uuid, window: &mut Window, cx: &mut App) {
-    open(Ask::Move(id), window, cx);
-}
-
-/// Rename group `path`; nested groups follow.
-pub fn open_rename_group(path: String, window: &mut Window, cx: &mut App) {
-    open(Ask::Rename(path), window, cx);
 }
 
 /// Delete group `path`, asking whether its connections go too or stay

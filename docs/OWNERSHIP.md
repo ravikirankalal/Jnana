@@ -31,13 +31,24 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 
 ## Dependency direction
 
+Each crate's direct Jnana dependencies, from its `Cargo.toml` (tests' own dependencies left out):
+
 ```
-app ─┬─> explorer ─┐
-     ├─> terminal ─┤
-     ├─> history ──┤  (history ─> query, for the read-only grid)
-     ├─> query ────┼─> connections ─> ui ─> gpui-kit
-     ├─> activity ─┘        │
-     └──────────────────────┴─> db (no UI)
+app          ─> explorer, schema, scripts, query, terminal, activity, connections, ui, db,
+                update, report, codemode, mocks (feature `mocks`)
+query        ─> terminal, activity, scripts, connections, ui, db
+terminal     ─> connections, ui, db, report
+explorer     ─> connections, ui, db
+schema       ─> connections, ui, db
+scripts      ─> connections, ui, db
+mocks        ─> query, ui, db
+connections  ─> ui, db
+activity     ─> ui, db
+ui           ─> db                      (and gpui-kit)
+db           ─> report                  (no UI)
+e2e          ─> db                      (the end-to-end runner, not part of the app)
+report, update, codemode ─> no Jnana crate
+shots        ─> tests' dependencies only (screenshots)
 ```
 
 ## Contracts

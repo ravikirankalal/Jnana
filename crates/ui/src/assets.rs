@@ -1,3 +1,8 @@
+//! [`JnanaAssets`]: the embedded icon files, served over GPUI Kit's default set.
+//!
+//! Not here: which concept each glyph stands for (`crate::icons`), fonts and
+//! themes (`crate::theme`).
+
 use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};

@@ -1,3 +1,9 @@
+//! Sets up Jnana's look in GPUI Kit (themes, fonts, SQL highlighting,
+//! appearance mode), with the colour and word of a connection's environment.
+//!
+//! Not here: the token values (`themes/jnana.json`, `crate::tokens`), icons
+//! (`crate::icons`, `crate::assets`).
+
 use gpui_kit::component::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeMode as KitThemeMode, ThemeRegistry};
 use gpui_kit::{App, Window};

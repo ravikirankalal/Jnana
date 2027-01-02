@@ -334,10 +334,6 @@ impl QueryTab {
         cx.notify();
     }
 
-    pub fn is_word_wrap(&self) -> bool {
-        self.word_wrap
-    }
-
     /// Wraps long lines in the editor, or stops wrapping them.
     pub fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.word_wrap = !self.word_wrap;

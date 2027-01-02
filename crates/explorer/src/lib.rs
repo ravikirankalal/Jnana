@@ -19,7 +19,9 @@ mod inspector;
 mod model;
 pub mod twins;
 
-pub use connections::{ConnectionsPage, ConnectionsPageEvent, OpenConnection, PAGE_CONTEXT as CONNECTIONS_PAGE_CONTEXT, panel_draws};
+pub use connections::{ConnectionsPage, ConnectionsPageEvent, OpenConnection, PAGE_CONTEXT as CONNECTIONS_PAGE_CONTEXT};
+#[cfg(any(test, feature = "test-support"))]
+pub use connections::panel_draws;
 pub use favorites::favorites_first;
 
 use std::collections::{HashMap, HashSet};

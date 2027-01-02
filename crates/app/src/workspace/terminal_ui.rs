@@ -259,6 +259,7 @@ impl Workspace {
     /// For the headless tests: an agent's open_terminal (new) on
     /// `connection`, as `agent` with its access from Preferences.
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_agent_terminal_for_test(
         &mut self,
         connection: Uuid,

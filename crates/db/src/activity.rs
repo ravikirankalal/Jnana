@@ -847,11 +847,6 @@ impl Tracer {
         self.push(origin, sql.trim().to_string(), None, started.elapsed(), status, Vec::new(), Said::default());
     }
 
-    /// Logs a bound statement: its SQL with placeholders, and its values.
-    pub fn record_bound(&self, origin: Origin, stmt: &bind::BoundStatement, started: Instant, status: Result<String, String>) {
-        self.push(origin, stmt.sql.trim().to_string(), Some(Arc::new(stmt.clone())), started.elapsed(), status, Vec::new(), Said::default());
-    }
-
     /// Logs a statement (bound or not) that took `elapsed`, with what the
     /// server said about it (`notices`, kept as they are).
     pub(crate) fn record_with_notices(
