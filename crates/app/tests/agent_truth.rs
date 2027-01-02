@@ -492,6 +492,60 @@ fn a_file_run_whose_commit_waits_for_the_user_is_not_done(cx: &mut TestAppContex
     assert_eq!(by.as_deref(), Some("you"), "the user ended it, not the agent");
 }
 
+/// Another tab's lost session stops no `run_file` and no `open_table` (#258);
+/// with the whole connection lost both say so.
+#[gpui_kit::test]
+fn another_tabs_lost_session_stops_no_agent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    // Manual: nothing is reconnected behind the test, only told.
+    cx.update(|cx| {
+        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("saved");
+        p.reconnect = jnana_db::ReconnectMode::Manual;
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    // The other tab, whose session will be lost.
+    ui.open_table(cx, "public", "orders");
+    let other_tab = ui.front(cx).entity_id();
+    let fake = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    let table = |name: &str| jnana_db::DbObject { schema: "public".into(), name: name.into(), kind: jnana_db::ObjectKind::Table, row_estimate: None, size_bytes: None };
+    fake.set_objects(vec![table("orders"), table("users")]);
+    fake.ungate_objects();
+    hold(&ui, cx);
+    let (first, other) = cx.update(|cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| (c.open_session_for_test(id, 1, None, cx), c.open_session_for_test(id, 2, Some(other_tab), cx)))
+    });
+    let open = json!({ "path": "agent-other.sql", "text": "select 'z';", "connection": PROFILE_NAME, "reason": "Look" });
+    let opened = answer(&ui, cx, "open_file", open);
+    let holds = |cx: &mut TestAppContext| ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |t, cx| t.sql(cx).contains("select 'z'")));
+    pump(&ui, cx, |cx| holds(cx).is_some());
+    let file = holds(cx).expect("the file's tab");
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = sent.clone();
+    ui.act(cx, |_, cx| {
+        file.update(cx, |t, _| {
+            t.simulate(Rc::new(move |script: &str, _, _| {
+                seen.borrow_mut().push(script.to_string());
+                None
+            }))
+        })
+    });
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.lose_session_for_test(other, cx)));
+    cx.run_until_parked();
+    let run = json!({ "file": opened["handle"], "reason": "Look" });
+    let out = answer(&ui, cx, "run_file", run.clone());
+    assert_eq!(sent.borrow().len(), 1, "{out}");
+    let shown = answer(&ui, cx, "open_table", json!({ "table": "public.users", "reason": "Read", "wait_ms": 1500 }));
+    assert_ne!(shown["status"], "not_connected", "{shown}");
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.lose_session_for_test(first, cx)));
+    cx.run_until_parked();
+    let out = answer(&ui, cx, "run_file", run);
+    assert_eq!(out["status"], "not_connected", "{out}");
+    let shown = answer(&ui, cx, "open_table", json!({ "table": "public.orders", "reason": "Read", "wait_ms": 1500 }));
+    assert_eq!(shown["status"], "not_connected", "{shown}");
+    assert_eq!(sent.borrow().len(), 1, "nothing more was sent");
+}
+
 /// A transaction of the user's is open on the connection's first session.
 fn users_txn(cx: &mut TestAppContext, txn: jnana_db::TxnId) {
     let id = profile().id;

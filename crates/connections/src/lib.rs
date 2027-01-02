@@ -26,6 +26,8 @@ pub mod places;
 pub mod pool_ui;
 pub mod sessions;
 mod sign_in_queue;
+#[cfg(any(test, feature = "test-support"))]
+mod session_hooks;
 mod ssh_asks;
 mod start_view;
 mod status;

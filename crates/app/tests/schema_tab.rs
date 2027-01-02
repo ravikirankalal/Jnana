@@ -527,6 +527,29 @@ fn a_schema_tab_that_comes_back_with_its_connection_has_the_keyboard(cx: &mut Te
     the_keys_reach_the_map(&ui, cx, &fake);
 }
 
+/// Another tab's lost session says nothing to the schema tab or the tree,
+/// which read on their own; with the whole connection lost both say so.
+#[gpui_kit::test]
+fn only_a_whole_lost_connection_is_told_over_the_schema_and_the_tree(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let fake = shop(&ui, cx);
+    open_schema(&ui, cx, "orders");
+    answered(&ui, cx, &fake, ["schema-map-columns", "schema-map-columns"]);
+    let holder = ui.workspace.entity_id();
+    let registry = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx));
+    let (first, other) = cx.update(|cx| registry.update(cx, |c, cx| (c.open_session_for_test(id, 1, None, cx), c.open_session_for_test(id, 2, Some(holder), cx))));
+    cx.update(|cx| registry.update(cx, |c, cx| c.lose_session_for_test(other, cx)));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "schema-lost") && !shown(w, "explorer-reconnect"), "read on, nothing said lost");
+        assert!(shown(w, "schema-map-columns"));
+    });
+    cx.update(|cx| registry.update(cx, |c, cx| c.lose_session_for_test(first, cx)));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(shown(w, "schema-lost") && shown(w, "explorer-reconnect"), "the whole connection"));
+}
+
 /// The panel's other two ways into a tab, which the schema tab didn't change.
 #[gpui_kit::test]
 fn a_table_or_a_query_opened_from_the_panel_has_the_keyboard(cx: &mut TestAppContext) {

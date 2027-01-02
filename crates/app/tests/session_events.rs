@@ -89,6 +89,62 @@ fn one_lost_session_is_counted_not_the_connection_s_state(cx: &mut TestAppContex
     ui.look(cx, |window, _| assert_eq!(window.find("connection-header-state").label(), Some("Session lost")));
 }
 
+/// Another tab's lost session is not a table tab's Retry's to reconnect: the
+/// load runs, and the connection is left as it is.
+#[gpui_kit::test]
+fn a_retry_leaves_another_tabs_lost_session_alone(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let table = ui.front(cx);
+    ui.act(cx, |_, cx| table.update(cx, |t, _| t.simulate(std::rc::Rc::new(|_: &str, _: Option<usize>, _: bool| Some(jnana_db::Gated::Ran(Vec::new()))))));
+    ui.press(cx, "ctrl-t");
+    let other = ui.front(cx).entity_id();
+    let theirs = cx.update(|cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.open_session_for_test(id, 1, None, cx);
+            c.open_session_for_test(id, 2, Some(other), cx)
+        })
+    });
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.lose_session_for_test(theirs, cx)));
+    cx.run_until_parked();
+    let runs = table.read_with(cx, |t, _| t.run_requests().len());
+    ui.act(cx, |window, cx| table.update(cx, |t, cx| t.retry_table_load(window, cx)));
+    assert!(table.read_with(cx, |t, _| t.run_requests().len()) > runs, "the load ran");
+    let status = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    assert_eq!(status, jnana_connections::ConnStatus::Connected, "no reconnect of the connection");
+}
+
+/// A tab whose own lost session the pool closed takes a new one of its own:
+/// it doesn't reconnect the connection for another tab's lost one.
+#[gpui_kit::test]
+fn a_tabs_reconnect_does_not_wait_for_another_tabs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    let (mine, other) = (tab.entity_id(), ui.workspace.entity_id());
+    let (own, theirs) = cx.update(|cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.open_session_for_test(id, 1, None, cx);
+            (c.open_session_for_test(id, 2, Some(mine), cx), c.open_session_for_test(id, 3, Some(other), cx))
+        })
+    });
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.lose_session_for_test(own, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.release_session_for_test(own, cx);
+            c.close_session_for_test(own, cx);
+            c.lose_session_for_test(theirs, cx);
+        })
+    });
+    cx.run_until_parked();
+    ui.click(cx, "lost-strip-reconnect");
+    let status = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    assert_eq!(status, jnana_connections::ConnStatus::Connected, "no reconnect of the connection");
+}
+
 fn lost(txn: Option<jnana_db::LostTxn>, settings: Vec<String>, temp_objects: Vec<String>) -> SessionEvent {
     SessionEvent::SessionLost { epoch: jnana_db::Epoch::FIRST, txn, in_flight: None, settings, temp_objects, end: jnana_db::SessionEnd::Unknown }
 }

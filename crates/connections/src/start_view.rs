@@ -832,6 +832,41 @@ mod tests {
         shows(cx, "db.local/postgres, open now", "Go to tab");
     }
 
+    /// One tab's lost session among live ones leaves the row open; the row
+    /// says lost only when the whole connection is.
+    #[gpui_kit::test]
+    fn an_open_tabs_row_says_lost_only_for_the_whole_connection(cx: &mut TestAppContext) {
+        let (window, view) = open_with_view(cx);
+        let id = saved(cx, "Shop");
+        cx.update(|cx| view.update(cx, |v, cx| v.set_open(vec![id], cx)));
+        let part = |name: &str| SharedString::from(format!("start-row-{id}{name}"));
+        let summary = |cx: &mut TestAppContext, said: &str| {
+            cx.run_until_parked();
+            act(cx, window, |window, _| assert_eq!(window.find(part("-summary")).value(), Some(said)));
+        };
+        let holder = view.entity_id();
+        let registry = cx.update(|cx| ConnectionRegistry::global(cx));
+        let (first, other) = cx.update(|cx| {
+            registry.update(cx, |c, cx| {
+                c.simulate_session(id, cx);
+                (c.open_session_for_test(id, 1, None, cx), c.open_session_for_test(id, 2, Some(holder), cx))
+            })
+        });
+        cx.update(|cx| registry.update(cx, |c, cx| c.lose_session_for_test(other, cx)));
+        cx.update(|cx| {
+            let c = registry.read(cx);
+            assert_eq!(c.lost_sessions(id), vec![other]);
+            assert!(c.session_lost(other) && !c.session_lost(first) && !c.connection_lost(id));
+        });
+        summary(cx, "db.local/postgres, open now");
+        cx.update(|cx| registry.update(cx, |c, cx| c.lose_session_for_test(first, cx)));
+        cx.update(|cx| assert!(registry.read(cx).connection_lost(id)));
+        summary(cx, "db.local: the connection was lost");
+        cx.update(|cx| registry.update(cx, |c, cx| c.bring_back_session_for_test(first, cx)));
+        cx.update(|cx| assert!(!registry.read(cx).connection_lost(id)));
+        summary(cx, "db.local/postgres, open now");
+    }
+
     /// On an empty page the paste field has the keys; a connection found
     /// meanwhile puts the find field in its place, and no letter is lost.
     #[gpui_kit::test]
