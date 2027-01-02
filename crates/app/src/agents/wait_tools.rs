@@ -196,6 +196,7 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
             {
                 note_lost(*key, cause, &ended, t, cx);
             }
+            super::session_state::news::transaction_ended(*key, &ended, t, cx);
             cx.default_global::<Txns>().ended.insert(*key, ended);
         }
         _ => {}
@@ -254,7 +255,7 @@ pub(super) fn rollback_why_with(cause: RollbackCause, limit: Option<std::time::D
 
 /// Where the server did the rollback (the session ended, or it chose to),
 /// the words that say so: `why` is [`rollback_why`]'s.
-fn done_by_server(why: &str) -> Option<&'static str> {
+pub(super) fn done_by_server(why: &str) -> Option<&'static str> {
     if why == rollback_why(RollbackCause::SessionLost) {
         Some("The session ended, so the server rolled back the open transaction")
     } else {

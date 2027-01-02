@@ -138,6 +138,135 @@ fn rows_are_told_with_their_own_query_not_a_newer_one_that_did_not_run(cx: &mut 
     });
 }
 
+/// A call answered as the service sends it: with `now` and `since_last_call`.
+fn told(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Value {
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_told_for_test(window, workspace, tool, args, cx));
+    finish(ui, cx, task)
+}
+
+fn read_told(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>) -> Value {
+    told(ui, cx, "table_read", json!({ "file": tab.entity_id().as_u64() }))
+}
+
+fn session(cx: &mut TestAppContext, events: Vec<jnana_db::SessionEvent>) {
+    let id = profile().id;
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+}
+
+fn published(rev: u64, link: jnana_db::Link, txn: Option<jnana_db::TxnId>) -> jnana_db::SessionEvent {
+    let now = std::time::Instant::now();
+    let txn = txn.map(|id| jnana_db::TxnInfo {
+        id,
+        epoch: jnana_db::Epoch::FIRST,
+        opened_by: jnana_db::TxnOrigin::Confirming,
+        opened_at: now,
+        last_activity: now,
+        deadline: None,
+        writes: jnana_db::Writes::for_test(vec!["UPDATE users SET name = 'x'".into()]),
+        rows_changed: 1,
+    });
+    let snapshot = jnana_db::SessionSnapshot { rev, link, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+    jnana_db::SessionEvent::State(snapshot)
+}
+
+/// The words of `since_last_call`, each as "by: what".
+fn news(answer: &Value) -> Vec<String> {
+    answer["since_last_call"]
+        .as_array()
+        .map(|list| list.iter().map(|e| format!("{}: {}", e["by"].as_str().unwrap_or_default(), e["what"].as_str().unwrap_or_default())).collect())
+        .unwrap_or_default()
+}
+
+/// The first answer lists connections and tabs in `app_state` alone; the next
+/// has them in `now`, small, with nothing open said as such; and with nothing
+/// having happened, no `since_last_call`.
+#[gpui_kit::test]
+fn every_answer_says_where_things_stand(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let first = read_told(&ui, cx, &tab);
+    assert!(first["app_state"].is_object(), "{first}");
+    assert_eq!(first["now"]["connections_and_tabs"], "in app_state", "{first}");
+    assert_eq!(first["now"]["transactions"], "none", "{first}");
+    assert!(first.get("since_last_call").is_none(), "{first}");
+    let second = read_told(&ui, cx, &tab);
+    let now = &second["now"];
+    assert_eq!(now["transactions"], "none", "{second}");
+    assert_eq!(now["connections"][0]["state"], "connected", "{second}");
+    assert_eq!(now["connections"][0]["access"], "ask_writes", "{second}");
+    assert_eq!(now["tabs"][0]["kind"], "table", "{second}");
+    assert_eq!(now["worked_in"], now["tabs"][0]["handle"], "{second}");
+    assert!(now.to_string().len() < 600, "{now}");
+    assert!(second.get("since_last_call").is_none(), "its own reads are no news: {second}");
+}
+
+#[gpui_kit::test]
+fn the_users_commit_between_two_calls_is_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let txn = jnana_db::TxnId::for_test(9);
+    session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn))]);
+    let before = read_told(&ui, cx, &tab);
+    assert_eq!(before["now"]["transactions"].as_array().map(Vec::len), Some(1), "{before}");
+    session(cx, vec![jnana_db::SessionEvent::TxnCommitted(txn), published(2, jnana_db::Link::Connected, None)]);
+    let after = read_told(&ui, cx, &tab);
+    assert!(news(&after).iter().any(|n| n.starts_with("user: committed the open transaction")), "{after}");
+    assert_eq!(after["now"]["transactions"], "none", "{after}");
+    let again = read_told(&ui, cx, &tab);
+    assert!(again.get("since_last_call").is_none(), "told once: {again}");
+}
+
+#[gpui_kit::test]
+fn an_idle_rollback_is_told_as_jnanas(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    let txn = jnana_db::TxnId::for_test(9);
+    session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn))]);
+    read_told(&ui, cx, &tab);
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Timeout, statements: 1, rows_changed: 1 };
+    session(cx, vec![ended, published(2, jnana_db::Link::Connected, None)]);
+    let after = read_told(&ui, cx, &tab);
+    assert!(news(&after).iter().any(|n| n.starts_with("jnana: rolled back the open transaction (1 write)")), "{after}");
+}
+
+#[gpui_kit::test]
+fn a_closed_tab_is_told(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    ui.press(cx, "secondary-w");
+    let after = told(&ui, cx, "list_connections", json!({}));
+    assert!(news(&after).iter().any(|n| n == "user: closed the tab"), "{after}");
+    assert!(after["now"].get("tabs").is_none(), "{after}");
+}
+
+#[gpui_kit::test]
+fn a_lost_session_is_told_as_the_servers(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    session(cx, vec![published(1, jnana_db::Link::Lost, None)]);
+    let after = read_told(&ui, cx, &tab);
+    assert!(news(&after).iter().any(|n| n == "server: the session was lost"), "{after}");
+    assert_eq!(after["now"]["connections"][0]["state"], "lost", "{after}");
+}
+
+/// A code run's own answer has them; its steps' answers stay small.
+#[gpui_kit::test]
+fn a_code_run_says_where_things_stand_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, _db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let file = tab.entity_id().as_u64();
+    let code = format!("async () => await jnana.table_read({{ file: {file} }})");
+    let out = told(&ui, cx, "codemode", json!({ "code": code, "reason": "Look" }));
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["now"]["transactions"], "none", "{out}");
+    assert!(out["result"].get("now").is_none() && out["result"].get("since_last_call").is_none(), "{out}");
+}
+
 fn set_name(value: &str) -> Value {
     json!({ "cells": [{ "row": 0, "column": "name", "value": value }], "reason": "Fix the name" })
 }

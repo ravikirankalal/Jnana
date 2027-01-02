@@ -127,7 +127,9 @@ pub(super) type Res = Result<Value, AgentError>;
 /// hint to retry: the call ran on the kept connection.
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let mark = super::record::mark(cx);
+    let before = cx.update(|cx| super::session_state::news::before(t, cx));
     let result = run_marked(client, tool, args, t, cx).await;
+    cx.update(|cx| super::session_state::news::own(client, tool, args, &result, before, t, cx));
     // The log shows what the agent was told (canvas agent activity).
     super::record::after_call(client, tool, args, &result, mark, t, cx).await;
     result

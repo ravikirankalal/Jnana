@@ -199,6 +199,24 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
         }),
         _ => run_until_answered(client, id, n, tool, &args, t, cx).await,
     };
+    // A step stays small: it hears only what happened in its own tab while
+    // the run went on (the run's answer says it all).
+    let mut result = result;
+    cx.update(|cx| {
+        let Some(since) = CodeRuns::global(cx).read(cx).get(id).map(|r| r.started) else { return };
+        let Some(news) = super::super::session_state::news::for_step(client, &args, &result, since, t, cx) else { return };
+        match &mut result {
+            Ok(Value::Object(o)) => {
+                o.insert("since_last_call".into(), news);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let mut extra = e.extra.take().unwrap_or_else(|| json!({}));
+                extra["since_last_call"] = news;
+                e.extra = Some(extra);
+            }
+        }
+    });
     // The step ends.
     // A step of which nothing happened never counts as done (QA: a
     // delete_file whose card the stop took back, `no_answer`, was "done").
