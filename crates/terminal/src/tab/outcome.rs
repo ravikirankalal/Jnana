@@ -386,6 +386,11 @@ impl TerminalTab {
             self.collab.worded_cancel = Some(id);
         }
         let on_error = self.console.observe(r, in_txn);
+        // Where there is a session, it knows whether the transaction failed;
+        // the console's guess from the error is for simulated ones.
+        if let Some(failed) = self.session().map(|s| s.snapshot().txn.is_some_and(|t| t.writes.aborted())) {
+            self.console.transaction_failed(failed);
+        }
         let formatted = self.console.format_lines(r, expanded);
         // "Ran as: …" (Oracle's LIMIT rewrite) says what was sent, so it
         // comes first, muted italic; the other notes follow the result, one

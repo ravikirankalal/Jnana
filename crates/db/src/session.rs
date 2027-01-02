@@ -100,10 +100,9 @@ pub enum Input {
     Tick,
     /// Whose the statement now on the session is (`None`: Jnana's own), told
     /// as it goes out and again with its outcome. `marks`: it was run by them,
-    /// not sent by Jnana for them. `wrote`: a write of theirs may be in it.
-    /// `unsure`: a read of theirs may have written, by how much nobody can
-    /// say. `setting`: they changed a setting of the session.
-    RunBy { by: Option<Party>, marks: bool, wrote: bool, unsure: bool, setting: bool },
+    /// not sent by Jnana for them. `unsure`: a read of theirs may have
+    /// written, by how much nobody can say.
+    RunBy { by: Option<Party>, marks: bool, unsure: bool },
     /// The agents let go of their part of the open transaction (Release).
     Released,
     /// The server may now say "wrote" of the open transaction whatever runs
@@ -207,9 +206,7 @@ pub struct SessionCore {
     /// ran it, and whether it may have written.
     by: Option<Party>,
     marks: bool,
-    wrote: bool,
     unsure: bool,
-    setting: bool,
     /// Statements in flight, oldest first (normally at most one), with the
     /// epoch of the session each runs on, and the statement when it commits.
     in_flight: Vec<(RunId, Epoch, Option<String>)>,
@@ -281,9 +278,7 @@ impl SessionCore {
             txn: None,
             by: None,
             marks: false,
-            wrote: false,
             unsure: false,
-            setting: false,
             in_flight: Vec::new(),
             epoch: Epoch::FIRST,
             pending_ddl: Vec::new(),
@@ -568,8 +563,8 @@ impl SessionCore {
                     out.push(Output::Event(SessionEvent::ReconnectFailed { message, by }));
                 }
             }
-            Input::RunBy { by, marks, wrote, unsure, setting } => {
-                (self.by, self.marks, self.wrote, self.unsure, self.setting) = (by, marks, wrote, unsure, setting);
+            Input::RunBy { by, marks, unsure } => {
+                (self.by, self.marks, self.unsure) = (by, marks, unsure);
                 self.mark(false);
             }
             Input::Released => {
@@ -588,15 +583,14 @@ impl SessionCore {
                     t.writes.held.server_wrote = true;
                 }
             }
-            Input::BeginImplicit => {
+            Input::BeginImplicit { found } => {
                 if self.link == Link::Connected && self.txn.is_none() && !self.sealed {
                     self.open_txn(TxnOrigin::User, now, policy, &mut out);
                     // One found open on the server may hold a write.
-                    if self.wrote
+                    if found
                         && let (Some(by), Some(t)) = (&self.by, &mut self.txn)
                     {
-                        let share = t.writes.held.share(by);
-                        (share.wrote, share.uncounted) = (true, true);
+                        t.writes.held.share(by).uncounted = true;
                     }
                 }
             }
@@ -617,8 +611,7 @@ impl SessionCore {
                 if let Some(t) = &mut self.txn {
                     t.writes.uncounted = true;
                     if let Some(by) = &self.by {
-                        let share = t.writes.held.share(by);
-                        (share.uncounted, share.wrote) = (true, true);
+                        t.writes.held.share(by).uncounted = true;
                     }
                 }
             }
@@ -891,8 +884,7 @@ impl SessionCore {
                 {
                     t.writes.uncounted = true;
                     if let Some(by) = &self.by {
-                        let share = t.writes.held.share(by);
-                        (share.uncounted, share.wrote) = (true, true);
+                        t.writes.held.share(by).uncounted = true;
                     }
                 }
             }
@@ -955,11 +947,8 @@ impl SessionCore {
             && let (Some(by), Some(t)) = (&self.by, &mut self.txn)
         {
             let share = t.writes.held.share(by);
-            share.ran = true;
-            share.wrote |= self.wrote;
             share.locked |= locks;
             share.uncounted |= self.unsure;
-            share.setting |= self.setting;
         }
     }
 
@@ -1672,7 +1661,7 @@ mod tests {
         let mut h = Harness::new();
         for opened in [true, false] {
             if opened {
-                h.apply(Input::BeginImplicit);
+                h.apply(Input::BeginImplicit { found: false });
             }
             h.checked("SAVEPOINT a", engine, true, 0, wrote);
             h.checked("UPDATE t SET a = 1", engine, true, 1, wrote);
@@ -2013,11 +2002,11 @@ mod tests {
     #[test]
     fn an_implicit_begin_opens_a_transaction_the_first_write_joins() {
         let mut h = Harness::new();
-        h.apply(Input::BeginImplicit);
+        h.apply(Input::BeginImplicit { found: false });
         let id = h.txn().id;
         h.user("UPDATE t SET v = 1", Engine::Oracle, 1);
         assert_eq!((h.txn().id, h.txn().writes.len()), (id, 1));
-        h.apply(Input::BeginImplicit);
+        h.apply(Input::BeginImplicit { found: false });
         assert_eq!(h.txn().id, id, "one at a time");
     }
 

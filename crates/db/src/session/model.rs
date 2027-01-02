@@ -165,26 +165,18 @@ impl PartialEq for AgentParty {
 
 impl Eq for AgentParty {}
 
-/// What is in the open transaction of one party. What isn't set, with no
-/// write counted, means they only read in it.
+/// One party that ran something in the open transaction. With nothing set and
+/// no write counted, they only read in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Share {
     pub by: Party,
     /// An agent's, let go of (Release): still theirs by who wrote it, and the
     /// person's for what may be done with it.
     pub released: bool,
-    /// A statement of theirs was sent in it, also one that failed.
-    pub ran: bool,
-    /// A write of theirs may be in it, counted or not. Never taken back by a
-    /// rollback to a savepoint.
-    pub wrote: bool,
     /// The server holds writes a statement of theirs made that no one counted.
     pub uncounted: bool,
     /// A statement of theirs locks rows or tables until it ends.
     pub locked: bool,
-    /// They changed a setting of the session in it (PostgreSQL takes it back
-    /// with a rollback).
-    pub setting: bool,
 }
 
 /// One counted write: its statement, whose it was (`None`: Jnana's), whether
@@ -198,7 +190,7 @@ pub struct Counted {
 }
 
 /// Who the open transaction is of: facts only, with no rule in them. The
-/// writes counted of each are [`Writes::counted_by`].
+/// writes counted of each are in [`Writes::entries`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Held {
     /// Who opened it; `None`: Jnana, for itself.
@@ -212,11 +204,6 @@ pub struct Held {
 }
 
 impl Held {
-    /// The person's share, when they have one.
-    pub fn yours(&self) -> Option<&Share> {
-        self.shares.iter().find(|s| s.by == Party::You)
-    }
-
     /// Whether any of `by`'s part here was let go of.
     pub fn released(&self, by: &Party) -> bool {
         self.shares.iter().any(|s| &s.by == by && s.released)
@@ -227,7 +214,7 @@ impl Held {
         let at = match self.shares.iter().position(|s| &s.by == by && !s.released) {
             Some(at) => at,
             None => {
-                self.shares.push(Share { by: by.clone(), released: false, ran: false, wrote: false, uncounted: false, locked: false, setting: false });
+                self.shares.push(Share { by: by.clone(), released: false, uncounted: false, locked: false });
                 self.shares.len() - 1
             }
         };
@@ -294,11 +281,6 @@ impl Writes {
     /// All of them with whose each is and the rows it changed.
     pub fn entries(&self) -> Vec<Counted> {
         self.list.lock()[..self.len].to_vec()
-    }
-
-    /// How many of the counted ones are `by`'s, let go of or not.
-    pub fn counted_by(&self, by: &Party) -> usize {
-        self.list.lock()[..self.len].iter().filter(|w| w.by.as_ref() == Some(by)).count()
     }
 
     /// The counted ones that are the person's to answer for, in order: their

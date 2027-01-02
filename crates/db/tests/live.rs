@@ -5600,9 +5600,11 @@ fn begins(engine: Engine) -> Option<&'static str> {
 fn held_by(t: &jnana_db::console::TerminalSession) -> (Option<Party>, Option<Share>, usize, usize) {
     let txn = t.snapshot().txn.expect("open");
     let held = txn.held();
+    let entries = txn.writes.entries();
     let agent = held.shares.iter().find(|s| s.by != Party::You).map(|s| s.by.clone());
-    let agents = agent.map_or(0, |by| txn.writes.counted_by(&by));
-    (held.opened_by.clone(), held.yours().cloned(), txn.writes.counted_by(&Party::You), agents)
+    let agents = agent.map_or(0, |by| entries.iter().filter(|w| w.by.as_ref() == Some(&by)).count());
+    let mine = entries.iter().filter(|w| w.by == Some(Party::You)).count();
+    (held.opened_by.clone(), held.shares.iter().find(|s| s.by == Party::You).cloned(), mine, agents)
 }
 
 async fn roll_back_held(t: &jnana_db::console::TerminalSession) {
@@ -5630,7 +5632,7 @@ fn live_t01_t02_t11_who_opened_it() {
                     match who {
                         User => {
                             assert_eq!(opened_by, Some(Party::You), "{engine:?} {opens}");
-                            assert!(yours.is_some_and(|s| s.ran && s.wrote == (wrote == 1)), "{engine:?} {opens}");
+                            assert!(yours.is_some(), "{engine:?} {opens}");
                             assert_eq!((mine, agents), (wrote, 0), "{engine:?} {opens}");
                             assert!(!t.agent_opened_txn(), "{engine:?} {opens}");
                         }
@@ -5667,7 +5669,7 @@ fn live_t19_t20_t23_what_you_ran_in_the_agents() {
             ok_by(&t, User, "SELECT id FROM jnana_held").await;
             let (opened_by, yours, mine, agents) = held_by(&t);
             assert!(matches!(opened_by, Some(Party::Agent(_))), "{engine:?}");
-            assert!(yours.is_some_and(|s| s.ran && !s.wrote), "{engine:?}: only a read");
+            assert!(yours.is_some_and(|s| !s.uncounted && !s.locked), "{engine:?}: only a read");
             assert_eq!((mine, agents), (0, 1), "{engine:?}");
             assert!(!t.persons_change_open(), "{engine:?}");
             ok_by(&t, User, "INSERT INTO jnana_held VALUES (2)").await;
@@ -5679,7 +5681,7 @@ fn live_t19_t20_t23_what_you_ran_in_the_agents() {
             let failed = typed_by(&t, User, "SELECT nope FROM jnana_held").await;
             assert!(matches!(failed, Outcome::Error(_)), "{engine:?}: {failed:?}");
             let (_, yours, mine, _) = held_by(&t);
-            assert!(yours.is_some_and(|s| s.ran && !s.wrote), "{engine:?}: a failed statement ran all the same");
+            assert!(yours.is_some(), "{engine:?}: a failed statement ran all the same");
             assert_eq!(mine, 0, "{engine:?}");
             roll_back_held(&t).await;
             apply(&conn, "DROP TABLE jnana_held").await;
@@ -5760,9 +5762,8 @@ fn live_t06_rows_you_copy_in_are_yours() {
             let format = jnana_db::console::DataFormat::csv();
             let loaded = step("copy in", jnana_db::console::copy_in(&t, "jnana_held", &columns, &format, "7\n", RunRequest::you())).await.expect("copy");
             assert!(matches!(loaded, Gated::Ran(1)), "{engine:?}: {loaded:?}");
-            let (opened_by, yours, mine, _) = held_by(&t);
+            let (opened_by, _, mine, _) = held_by(&t);
             assert_eq!(opened_by, Some(Party::You), "{engine:?}");
-            assert!(yours.is_some_and(|s| s.wrote), "{engine:?}");
             assert_eq!(mine, 1, "{engine:?}");
             roll_back_held(&t).await;
             apply(&conn, "DROP TABLE jnana_held").await;
@@ -6081,10 +6082,10 @@ fn live_t05_what_your_set_may_have_written_is_yours() {
     });
 }
 
-/// T72: after a procedure that may have ended your transaction and begun
-/// another, what is in the open one is told as not known.
+/// T72, H5: after a CALL a change is said to be open; "writes not counted"
+/// only where no one can count what it did.
 #[test]
-fn live_t72_after_a_procedure_what_is_open_is_not_known() {
+fn live_t72_after_a_procedure_a_known_count_is_said_as_it_is() {
     use jnana_db::Runner::User;
     if !enabled() {
         return;
@@ -6105,7 +6106,13 @@ fn live_t72_after_a_procedure_what_is_open_is_not_known() {
             }
             let call = if engine == Engine::Oracle { "BEGIN jnana_held_on; END;" } else { "CALL jnana_held_on()" };
             ok_by(&t, User, call).await;
-            assert!(t.snapshot().txn.expect("one is open").uncounted(), "{engine:?}");
+            let txn = t.snapshot().txn.expect("one is open");
+            assert!(!txn.writes.is_empty() || txn.uncounted(), "{engine:?}: {txn:?}");
+            // MariaDB counts the rows itself; MySQL can't.
+            if engine == Engine::MySql {
+                let counted = conn.server_info().version.contains("MariaDB");
+                assert_eq!(txn.uncounted(), !counted, "{txn:?}");
+            }
             roll_back_held(&t).await;
             done(&conn, "DROP PROCEDURE jnana_held_on").await;
             apply(&conn, "DROP TABLE jnana_held").await;

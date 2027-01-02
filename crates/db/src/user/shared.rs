@@ -38,6 +38,9 @@ pub struct AgentEnded {
     pub how: EndedHow,
     /// The person's counted statements that were in it.
     pub yours: Vec<String>,
+    /// Something of theirs that no one counted was in it too: there may have
+    /// been more than `yours` lists.
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +79,8 @@ pub(super) struct PersonsPart {
     something: bool,
     /// A change of anyone's.
     any: bool,
+    /// Something of theirs that no one counted.
+    uncounted: bool,
 }
 
 impl UserSession {
@@ -238,7 +243,8 @@ impl UserSession {
         } else {
             return;
         };
-        *self.agent_ended.lock() = Some(AgentEnded { agent: agent.into(), statement: stmt.trim().into(), how, yours });
+        *self.agent_ended.lock() =
+            Some(AgentEnded { agent: agent.into(), statement: stmt.trim().into(), how, yours, more: before.uncounted });
     }
 
     /// What is in the open transaction now.
@@ -247,7 +253,10 @@ impl UserSession {
         let writes = txn.writes.counted_for_you();
         let something = session::persons_stake(&txn.writes);
         let any = !txn.writes.is_empty() || txn.writes.uncounted();
-        Some(PersonsPart { txn: txn.id, writes, something, any })
+        let shares = &txn.held().shares;
+        let uncounted = shares.iter().any(|s| (s.released || s.by == Party::You) && s.uncounted)
+            || txn.writes.uncounted() && !shares.iter().any(|s| s.uncounted);
+        Some(PersonsPart { txn: txn.id, writes, something, any, uncounted })
     }
 
     /// MySQL and MariaDB: the server rolled back the whole transaction with
@@ -284,6 +293,9 @@ impl UserSession {
             n => {
                 let changes = if n == 1 { "change is" } else { "changes are" };
                 said.push_str(&format!(" {theirs} {n} {changes} lost. To run again:\n{};", before.writes.join(";\n")));
+                if before.uncounted {
+                    said.push_str("\nThere may have been more: not all of it was counted.");
+                }
             }
         }
         e.push('\n');

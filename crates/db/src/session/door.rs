@@ -20,14 +20,14 @@ pub enum Verdict {
 }
 
 /// Whether something of the person's is in `writes` that ending the
-/// transaction would save or lose: a write (also one no one counted), a lock,
-/// a setting. What an agent let go of, and what can't be told whose it is, is
-/// the person's.
+/// transaction would save or lose: a write (also one no one counted) or a
+/// lock. What an agent let go of, and what can't be told whose it is, is the
+/// person's.
 pub fn persons_stake(writes: &Writes) -> bool {
     let agents = |by: &Option<Party>| matches!(by, Some(Party::Agent(_)));
     let shares = &writes.held.shares;
     writes.entries().iter().any(|w| w.released || !agents(&w.by))
-        || shares.iter().any(|s| (s.released || s.by == Party::You) && (s.uncounted || s.locked || s.setting))
+        || shares.iter().any(|s| (s.released || s.by == Party::You) && (s.uncounted || s.locked))
         || writes.uncounted() && !shares.iter().any(|s| s.uncounted)
 }
 
@@ -43,6 +43,10 @@ pub(crate) fn judge(stmt: &str, engine: Engine, class: StatementClass, may_write
             return Verdict::NotSent;
         }
     }
-    let plain_read = class == StatementClass::Read && crate::bare_read::calls_nothing_that_writes(stmt, engine);
+    // One that locks rows isn't plain: on MySQL its deadlock costs the
+    // person their work.
+    let plain_read = class == StatementClass::Read
+        && crate::bare_read::calls_nothing_that_writes(stmt, engine)
+        && !super::takes_locks(stmt, class);
     if may_write || plain_read { Verdict::Runs } else { Verdict::Write }
 }

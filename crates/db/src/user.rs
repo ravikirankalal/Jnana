@@ -508,6 +508,17 @@ impl UserSession {
         self.last_end.lock().as_ref().filter(|(e, _)| *e == epoch).map(|(_, end)| end.clone())
     }
 
+    /// The agent whose own the open transaction is: it opened it and nobody
+    /// else ran anything in it. `None`: none is open, it is the person's, or
+    /// it is shared.
+    pub fn own_txn_agent(&self) -> Option<session::AgentParty> {
+        let agent = match self.snapshot().txn?.held().opened_by.clone()? {
+            session::Party::Agent(agent) => agent,
+            session::Party::You => return None,
+        };
+        (!self.shared_with_others(&agent)).then_some(agent)
+    }
+
     /// Whether an agent's own statement on this session opened the open
     /// transaction. Any other (the person's, one found open, Jnana's) is not
     /// an agent's.
@@ -769,8 +780,8 @@ impl UserSession {
             return false;
         }
         // Found open: the person's, with what may be a write in it.
-        self.actor.apply(session::Input::RunBy { by: Some(session::Party::You), marks: false, wrote: true, unsure: false, setting: false });
-        self.actor.apply(session::Input::BeginImplicit);
+        self.actor.apply(session::Input::RunBy { by: Some(session::Party::You), marks: false, unsure: false });
+        self.actor.apply(session::Input::BeginImplicit { found: true });
         self.snapshot().txn.is_some()
     }
 
@@ -1492,7 +1503,7 @@ impl UserSession {
             self.last_sent.lock().2 = now;
             // Marked as it goes out: whatever comes of it, it ran in there.
             let marks = origin == Origin::User && purpose == session::Purpose::Statement;
-            self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, wrote: false, unsure: false, setting: false });
+            self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, unsure: false });
             Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await)
         };
         let exec = match &stop {
@@ -2076,18 +2087,12 @@ impl UserSession {
         };
         // Settled by the outcome: what of theirs may now be in it.
         let marks = origin == Origin::User && purpose == session::Purpose::Statement;
-        // A read that may have written, by how much nobody can say; a setting
-        // of the session, which PostgreSQL takes back with a rollback.
-        // Also a setting worked out by a function (`SET @id = f()`).
+        // A read that may have written, by how much nobody can say. Also a
+        // setting worked out by a function (`SET @id = f()`).
         let doubt = !failed
             && may_have_written
             && (class == StatementClass::Read && !bare || class == StatementClass::Session && stmt.contains('('));
-        let setting = !failed && engine == Engine::Postgres && class == StatementClass::Session && {
-            let words = sql::leading_keywords(stmt, 2);
-            words.first().is_some_and(|w| w == "RESET" || w == "SET")
-                && !words.get(1).is_some_and(|w| w == "TRANSACTION" || w == "CONSTRAINTS")
-        };
-        self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, wrote: may_have_written, unsure: doubt, setting });
+        self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, unsure: doubt });
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
@@ -2151,10 +2156,7 @@ impl UserSession {
             && engine == Engine::MySql
             && safety::runs_a_program(stmt, engine)
             && self.snapshot().txn.is_some_and(|t| t.opened_by != session::TxnOrigin::Confirming || !t.writes.is_empty());
-        // A CALL or block in a transaction may have done more than anyone
-        // counted, also ended it and begun another: what is in it isn't known.
-        let called = in_txn.is_some() && changed != Some(program::Changed::Nothing) && shared::calls_a_program(stmt, engine);
-        if changed == Some(program::Changed::Uncounted) || unsure || half || called || explained && !failed {
+        if changed == Some(program::Changed::Uncounted) || unsure || half || explained && !failed {
             self.actor.apply(session::Input::WritesUncounted);
         }
         // The transaction it ran in (Activity marks its rows with that

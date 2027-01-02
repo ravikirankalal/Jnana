@@ -418,6 +418,15 @@ async fn run_sql(
                 };
             }
             push(this, id, lines, mark, cx)?;
+            // What Jnana didn't send ends an agent's input: the rest was
+            // written for a run that had it (a COMMIT after a BEGIN that
+            // wasn't sent would save your work).
+            if r.error_kind == Some(jnana_db::ErrorKind::Refused)
+                && matches!(on_error, OnError::Continue)
+                && this.read_with(cx, |t, _| matches!(t.run_who(id), Who::Agent(_))).ok()?
+            {
+                on_error = OnError::Stop { then: None };
+            }
             // A program that wasn't created: nothing pasted with it is sent.
             let no_program = matches!(r.outcome, jnana_db::Outcome::Error(_) | jnana_db::Outcome::Unknown(_)) && console::creates_program(&r.sql);
             match on_error {

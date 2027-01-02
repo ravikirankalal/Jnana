@@ -2839,6 +2839,34 @@ fn a_mistyped_statement_leaves_no_transaction_behind(cx: &mut TestAppContext) {
     assert!(done, "ROLLBACK answered: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
 }
 
+/// An agent with the write permission in your transaction: what Jnana doesn't
+/// send ends its input, so its COMMIT doesn't save your work; and its typo
+/// leaves the transaction going, as the savepoint left it. Needs the local
+/// test Postgres; skipped without it.
+#[gpui_kit::test]
+fn an_agents_unsent_begin_and_typo_leave_your_transaction_going(cx: &mut TestAppContext) {
+    let Some((window, tab)) = live_postgres_tab(cx, None, false) else { return };
+    answered(cx, window, &tab, "CREATE TEMP TABLE jnana_told (x int);");
+    answered(cx, window, &tab, "BEGIN;");
+    answered(cx, window, &tab, "INSERT INTO jnana_told VALUES (1);");
+    for sql in ["BEGIN; UPDATE jnana_told SET x = 2; COMMIT;", "SELEC 1;"] {
+        let ran = cx
+            .update_window(window, |_, window, cx| {
+                tab.update(cx, |t, cx| {
+                    t.mark_next_run(crate::RunMark { session: Some("live".into()), may_write: true, ..Default::default() });
+                    t.run_as_agent(sql, "a test", None, Some("Claude Code"), window, cx)
+                })
+            })
+            .expect("the test window is open");
+        assert!(ran, "{sql}: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+        let done = pump_until(cx, 30, |cx| tab.read_with(cx, |t, _| !t.is_running()));
+        assert!(done, "{sql} answered: {}", tab.read_with(cx, |t, cx| seen_now(t, cx)));
+        tab.read_with(cx, |t, cx| {
+            assert!(matches!(t.txn_shown(cx), crate::prompt::TxnShown::Open { .. }), "{sql}: {}", seen_now(t, cx));
+        });
+    }
+}
+
 /// A session lost with a write open sent no ROLLBACK: none is shown, and
 /// Jnana's own words say what became of the transaction. Needs the local
 /// test Postgres; skipped without it.

@@ -636,6 +636,15 @@ impl Console {
         (self.settings.serveroutput && !shown.is_empty()).then(|| shown.join("\n"))
     }
 
+    /// PostgreSQL: whether the open transaction has failed, as the session
+    /// says after the statement last observed. Its word outranks the guess
+    /// from an error: Jnana may have gone back to a savepoint of its own.
+    pub fn transaction_failed(&mut self, failed: bool) {
+        if self.engine == Engine::Postgres {
+            self.failed = failed;
+        }
+    }
+
     /// Takes a statement's result: the PostgreSQL failed-transaction state
     /// (`in_txn`: a transaction is open after it), and what to do next
     /// when it failed.
