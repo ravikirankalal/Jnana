@@ -584,6 +584,65 @@ fn a_change_on_disk_under_pending_edits_asks_and_keep_mine_writes(cx: &mut TestA
     assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
 }
 
+/// A draft put back over a longer file: the statements are the draft's, and
+/// the gutter settles (it looped for ever, at every start). The count is
+/// what fails it, not a hang.
+#[gpui_kit::test]
+fn a_draft_shorter_than_its_file_does_not_loop(cx: &mut TestAppContext) {
+    let path = temp_dir("draft").join("orders.sql");
+    std::fs::write(&path, "SELECT id, total FROM orders o;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    let editor = tab.read_with(cx, |t, _| t.editor.clone());
+    let mut told = 0;
+    cx.update(|_, cx| {
+        cx.observe(&editor, move |_, _| {
+            told += 1;
+            assert!(told < 100, "the editor is told of itself for ever");
+        })
+        .detach();
+    });
+    // Shorter, as long, longer.
+    for draft in ["SELECT id, total FROM orders", "SELECT id, total FROM others o;", "SELECT id, total FROM orders o LIMIT 5;"] {
+        tab.update_in(cx, |t, window, cx| t.restore_unwritten(draft.into(), true, window, cx));
+        cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), draft);
+        assert_eq!(tab.read_with(cx, |t, _| t.cursor_statement_number()), Some(1));
+    }
+}
+
+/// Neither the autosave nor ⌘S writes over a version the watcher never
+/// reported (no watcher runs here): the bar comes, nothing is written.
+#[gpui_kit::test]
+fn a_write_never_replaces_a_version_nobody_reported(cx: &mut TestAppContext) {
+    for plain_save in [false, true] {
+        let path = temp_dir("unseen").join("unseen.sql");
+        std::fs::write(&path, "select 1;").unwrap();
+        let conn = Uuid::new_v4();
+        let file = path.clone();
+        let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+        focus_editor(&tab, cx);
+        cx.simulate_input("-- mine\n");
+        cx.run_until_parked();
+        std::fs::write(&path, "select 99;").unwrap();
+        if plain_save {
+            assert!(matches!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::Failed(_)));
+        }
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 99;", "plain ⌘S: {plain_save}");
+        tab.read_with(cx, |t, cx| {
+            assert_eq!(t.disk_version(), Some("select 99;"), "the bar asks");
+            assert!(t.is_unsaved(cx));
+        });
+        // The answer writes.
+        tab.update(cx, |t, cx| t.keep_mine(cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), tab.read_with(cx, |t, cx| t.sql(cx)));
+    }
+}
+
 /// QA round 3: an edit, then a run straight away (its name written above
 /// the statement before the first autosave lands). The watcher can read the
 /// file between Jnana's own writes: the text the tab opened with, or one it

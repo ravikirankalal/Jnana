@@ -248,6 +248,12 @@ impl Workspace {
         }
         if !as_new && !scripts::needs_close_prompt(&tab, cx) {
             if let Err(e) = scripts::save_now(&tab, cx) {
+                // The save found the file changed, before any watcher said so.
+                if let Some(version) = tab.read(cx).disk_version().map(str::to_string) {
+                    tab.update(cx, |t, cx| t.bring_file_bar_into_sight(cx));
+                    self.ask_replace(tab, version, window, cx);
+                    return;
+                }
                 self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), e.to_string()), window, cx);
                 return;
             }
@@ -752,6 +758,12 @@ fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
         match scripts::save_now(tab, cx) {
             Ok(true) => status.saved += 1,
             Ok(false) => {}
+            // Found changed by this save: said as the others are.
+            Err(_) if tab.read(cx).changed_on_disk() => {
+                status.failed += 1;
+                status.changed.push(tab.read(cx).file_path().map(file_name).unwrap_or_default());
+                status.failed_tab.get_or_insert(tab.entity_id());
+            }
             Err(e) => {
                 status.failed += 1;
                 status.failed_tab.get_or_insert(tab.entity_id());

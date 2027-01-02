@@ -543,6 +543,8 @@ pub struct QueryTab {
     statements: Statements,
     /// The statement ⌘↵ runs: the one at the cursor.
     cursor_statement: Option<usize>,
+    /// The stretch the gutter band was last set to.
+    band_set: Option<std::ops::Range<usize>>,
     /// The tint down the gutter beside the cursor's statement.
     gutter_band: GutterDecorationCollection,
     /// The statement whose gutter badge is under the pointer.
@@ -1007,6 +1009,7 @@ impl QueryTab {
             came_back: false,
             statements: Statements::default(),
             cursor_statement: None,
+            band_set: None,
             gutter_band,
             gutter_hover: None,
             run_kind: None,

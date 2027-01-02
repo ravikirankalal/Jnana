@@ -31,7 +31,7 @@ pub use autosave::{AutosaveEvent, Autosaver, SaveState, read_script, write_scrip
 pub use header::{ScriptHeader, parse_header, write_header};
 pub use settings::SaveNewMode;
 pub use view::{SCRIPTS_TREE_CONTEXT, ScriptsView, ScriptsViewEvent};
-pub use watch::{DiskChange, FileWatch, forget_contents, move_contents, note_contents, watch};
+pub use watch::{DiskChange, FileWatch, forget_contents, is_own_contents, move_contents, note_contents, watch};
 
 struct GlobalScripts(Entity<Scripts>);
 impl Global for GlobalScripts {}
