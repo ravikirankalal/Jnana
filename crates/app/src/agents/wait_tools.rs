@@ -563,17 +563,33 @@ fn holds_nothing(key: SessionKey, cx: &App) -> Option<&'static str> {
     if t.aborted() {
         Some("it is aborted by an error, so nothing in it can be saved any more")
     } else if t.writes.is_empty() && !t.uncounted() {
-        let mysql = registry.profile(key.connection).is_some_and(|p| p.engine == jnana_db::Engine::MySql);
-        Some(if mysql { WRITES_UNKNOWN } else { "it holds no changes (0 writes)" })
+        let unknown = registry.profile(key.connection).is_some_and(|p| zero_is_unknown(p.engine));
+        Some(if unknown { WRITES_UNKNOWN } else { "it holds no changes (0 writes)" })
     } else {
         None
     }
 }
 
-/// What "0 writes" means on MySQL and MariaDB, whose server never says
-/// whether a transaction wrote: such a one is the agent's to end all the
-/// same, and is never said to have lost nothing.
-pub(super) const WRITES_UNKNOWN: &str = "no write was counted in it, but on MySQL and MariaDB a write a function makes inside a SELECT isn't counted, so whether anything was written isn't known";
+/// Whether "0 writes" on `engine` is no proof of none: the server of MySQL
+/// and MariaDB never says whether a transaction wrote. Such a one is the
+/// agent's to end all the same, and nothing says it holds or lost nothing:
+/// every place that would asks here, and says [`WRITES_UNKNOWN`].
+pub(crate) fn zero_is_unknown(engine: jnana_db::Engine) -> bool {
+    engine == jnana_db::Engine::MySql
+}
+
+/// What "0 writes" means there.
+pub(crate) const WRITES_UNKNOWN: &str = "no write was counted in it, but on MySQL and MariaDB a write a function makes inside a SELECT isn't counted, so whether anything was written isn't known";
+
+/// The step's line in Activity for a wait that ends a transaction with
+/// nothing counted, or only looks at it.
+fn rollback_step(rollback: bool, why: &str) -> &'static str {
+    match (rollback, why == WRITES_UNKNOWN) {
+        (false, _) => "Checked the open transaction",
+        (true, false) => "Rolled back a transaction that held nothing to save",
+        (true, true) => "Rolled back a transaction with no write counted",
+    }
+}
 
 /// A transaction that holds nothing (explore-pg trace: the agent waited
 /// for the user's Commit on an aborted, 0-write transaction): never a wait
@@ -585,14 +601,17 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
     let known = why != WRITES_UNKNOWN;
     if !rollback {
         let mut v = still_open(Some(0), 0);
-        v["holds_nothing"] = json!(true);
+        // Never claimed where it isn't known.
+        if known {
+            v["holds_nothing"] = json!(true);
+        }
         v["why"] = json!(why);
         v["waits_for_user"] = json!(false);
         let lost = if known { "Nothing is lost by ending it; " } else { "" };
         v["message"] = json!(format!("Not waiting for the user: {why}. {lost}ROLLBACK it yourself."));
         v["hint"] = json!("Call wait_transaction again with rollback: true and Jnana rolls it back now (no card; Activity shows it), or send ROLLBACK in that session.");
         v["next_args"] = json!({ "rollback": true });
-        return (v, "holds nothing to save");
+        return (v, if known { "holds nothing to save" } else { "no write counted" });
     }
     cx.update(|cx| {
         let txns = jnana_query::txn::Transactions::ensure(cx);
@@ -617,7 +636,12 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
     } else {
         out["message"] = json!("Jnana sent the ROLLBACK, but hasn't seen the transaction end within 5 s. Call wait_transaction again to learn how it ended.");
     }
-    (out, if done { "rolled back (held nothing to save)" } else { "rollback sent, end not seen yet" })
+    let step = match (done, known) {
+        (true, true) => "rolled back (held nothing to save)",
+        (true, false) => "rolled back (no write counted)",
+        (false, _) => "rollback sent, end not seen yet",
+    };
+    (out, step)
 }
 
 async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -663,7 +687,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         return Err(bad_args("rollback", USERS_ROLLBACK));
     }
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
-        let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
+        let what = rollback_step(rollback, why);
         let (step, ix) = super::file_tools::begin_step(client, &file, what, reason, "is working in this file with you.", AgentState::Idle, cx)?;
         super::record::claim_file(args, &file, ix, cx);
         let (mut out, outcome) = end_empty(file.entity_id(), key, txn, why, rollback, client, cx).await;
@@ -747,7 +771,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
         return Err(bad_args("rollback", USERS_ROLLBACK));
     }
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)).filter(|_| !theirs) {
-        let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
+        let what = rollback_step(rollback, why);
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, what, &reason, AgentState::Idle, cx);
         super::record::claim_tab(args, &tab, ix, cx);
         let (mut out, outcome) = end_empty(tab.entity_id(), key, txn, why, rollback, client, cx).await;
@@ -975,7 +999,7 @@ pub fn tool_list() -> Vec<Value> {
                 "terminal": terminal,
                 "file": { "description": "A file tab (its id, path or title, or handle like f7) whose transaction to wait for, instead of your terminal's." },
                 "wait_ms": { "type": "integer", "description": "How long to wait (default 600000, 10 minutes)." },
-                "rollback": { "type": "boolean", "description": "Only for a transaction that holds nothing to save (0 writes, or aborted by an error; the answer says holds_nothing): Jnana rolls it back now, without a card, and Activity shows it. Such a transaction is never waited on. Refused for one with writes: those are the user's to commit or roll back." },
+                "rollback": { "type": "boolean", "description": "Only for a transaction that holds nothing to save (0 writes, or aborted by an error; the answer says holds_nothing, except on MySQL and MariaDB, where a function's write inside a SELECT isn't counted): Jnana rolls it back now, without a card, and Activity shows it. Such a transaction is never waited on. Refused for one with writes: those are the user's to commit or roll back." },
                 "reason": { "type": "string", "description": "Why you wait, in one sentence; shown in Activity." },
                 "async": super::requests::async_schema(),
             }, "required": ["reason"] },

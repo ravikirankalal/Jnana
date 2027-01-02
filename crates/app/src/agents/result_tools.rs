@@ -167,10 +167,15 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     // The file's transaction (no writes) is still open: said, with how to
     // end it.
     if let Some(mut txn) = file_txn {
-        txn["message"] = json!(format!(
-            "The file's session still has a transaction open, with no writes{}: the export ran in your terminal's session, which sees the same rows. To end it: wait_transaction {{ file, rollback: true }}.",
-            if txn["aborted"] == json!(true) { " (aborted by an error)" } else { "" }
-        ));
+        let unknown = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).is_some_and(|p| super::wait_tools::zero_is_unknown(p.engine)));
+        let holds = if txn["aborted"] == json!(true) {
+            ", with no writes (aborted by an error): the export ran in your terminal's session, which sees the same rows.".to_string()
+        } else if unknown {
+            format!(": {}. The export ran in your terminal's session, which doesn't see what that one hasn't committed.", super::wait_tools::WRITES_UNKNOWN)
+        } else {
+            ", with no writes: the export ran in your terminal's session, which sees the same rows.".to_string()
+        };
+        txn["message"] = json!(format!("The file's session still has a transaction open{holds} To end it: wait_transaction {{ file, rollback: true }}."));
         out["file_transaction"] = txn;
     }
     Ok(out)

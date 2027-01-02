@@ -443,6 +443,50 @@ fn a_select_of_the_users_takes_a_file_tabs_transaction(cx: &mut TestAppContext) 
     assert_eq!(sent.borrow().len(), 3, "only the user's was sent since: {:?}", sent.borrow());
 }
 
+/// On MySQL "0 writes" is no proof of none: closing a terminal over such a
+/// transaction is never said to lose nothing.
+#[gpui_kit::test]
+fn a_mysql_transaction_with_nothing_counted_is_never_said_to_hold_nothing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::MySql);
+    p.name = "users MySQL".into();
+    let id = p.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.simulate_session(id, cx)));
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(AGENT, id, cx);
+        jnana::agents::register_name_for_test("RaviBot", cx);
+    });
+    let workspace = ui.workspace.clone();
+    let mut opened = None;
+    ui.act(cx, |window, cx| opened = workspace.update(cx, |w, cx| w.open_agent_terminal_for_test(id, AGENT, true, window, cx)));
+    cx.run_until_parked();
+    let terminal = opened.expect("the agent's terminal");
+    cx.update(|cx| {
+        jnana::agents::give_terminal_for_test(&terminal, cx);
+        terminal.update(cx, |t, _| t.force_session_key_for_test(jnana_connections::SessionKey::first(id)));
+    });
+    let txn = jnana_db::TxnId::for_test(9);
+    let now = std::time::Instant::now();
+    let info = jnana_db::TxnInfo {
+        id: txn,
+        epoch: jnana_db::Epoch::FIRST,
+        opened_by: jnana_db::TxnOrigin::User,
+        opened_at: now,
+        last_activity: now,
+        deadline: None,
+        writes: jnana_db::Writes::for_test(Vec::new()),
+        rows_changed: 0,
+    };
+    let snapshot = jnana_db::SessionSnapshot { rev: 1, link: jnana_db::Link::Connected, txn: Some(info), running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![], ended: None };
+    let events = vec![jnana_db::SessionEvent::TxnOpened(txn), jnana_db::SessionEvent::State(snapshot)];
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+    let out = answer(&ui, cx, "close_terminal", json!({ "terminal": terminal.entity_id().as_u64() }));
+    let said = out.to_string();
+    assert!(said.contains("isn't known") && !said.contains("loses nothing"), "{out}");
+}
+
 /// The user edits the file while its write card waits, then Allows (or
 /// chooses Always allow): nothing is sent, and both are told why.
 fn allowed_after_an_edit(cx: &mut TestAppContext, path: &str, always: bool) {

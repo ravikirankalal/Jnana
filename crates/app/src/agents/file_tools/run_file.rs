@@ -672,7 +672,7 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             for s in ss.iter_mut().filter(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| q.trim_start().to_ascii_uppercase().starts_with("ROLLBACK") && !q.to_ascii_uppercase().contains(" TO "))) {
                 s["rolled_back"] = json!({ "writes": writes, "rows_changed": rows });
                 s["note"] = json!(match writes {
-                    Some(0) if engine == jnana_db::Engine::MySql => format!("Rolled back the open transaction: {}.", crate::agents::wait_tools::WRITES_UNKNOWN),
+                    Some(0) if crate::agents::wait_tools::zero_is_unknown(engine) => format!("Rolled back the open transaction: {}.", crate::agents::wait_tools::WRITES_UNKNOWN),
                     Some(0) => "Rolled back the open transaction: it held no writes, so nothing was undone.".to_string(),
                     Some(n) => format!("Rolled back {n} write{} ({} changed): none of it is saved.", if n == 1 { "" } else { "s" }, jnana_terminal::write_report::rows_word(rows)),
                     None => "Rolled back the open transaction and the writes Jnana couldn't count in it: none of it is saved.".to_string(),
