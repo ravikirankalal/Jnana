@@ -31,7 +31,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use jnana_ui::AppIcon;
-use jnana_ui::system::{BottomLine, DockedPanel, EmptyState, IconButton, Tone, WholeValue, docked_split};
+use jnana_ui::system::{BottomLine, DockedPanel, EmptyState, IconButton, WholeValue, docked_split};
 
 use crate::connection_form::part;
 use crate::{Board, EntryPoint};

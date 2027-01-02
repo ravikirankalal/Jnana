@@ -107,6 +107,16 @@ fn a_quit_from_outside_is_held_for_an_edit_not_applied(cx: &mut TestAppContext) 
     assert!(quitting(cx), "answered, Jnana quits by itself");
 }
 
+#[gpui_kit::test]
+fn a_quit_during_an_install_goes_on_only_once_it_has_stood_thirty_seconds(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    cx.update(|cx| jnana::update::updater(cx).update(cx, |u, cx| u.installing(cx)));
+    assert!(from_outside(&ui, cx));
+    assert!(from_outside(&ui, cx), "two quick presses don't end a swap under way");
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    assert!(!from_outside(&ui, cx), "an install that hangs needs no Force Quit");
+}
+
 /// A quit from outside while the app is in the middle of something.
 fn from_outside_while_busy(ui: &Ui, cx: &mut TestAppContext) -> (bool, bool) {
     let window = ui.window;

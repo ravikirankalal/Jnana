@@ -16,7 +16,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    Anchor, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Anchor, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
     WeakEntity, Window, div, rems,
 };
 use jnana_connections::ConnectionRegistry;

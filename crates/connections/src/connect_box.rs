@@ -57,7 +57,7 @@ pub struct ConnectBox {
 impl ConnectBox {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let registry = ConnectionRegistry::global(cx);
-        let mut subscriptions = vec![cx.observe(&registry, |this: &mut Self, registry, cx| {
+        let mut subscriptions = vec![cx.observe(&registry, |_: &mut Self, registry, cx| {
             // A new connect is shown again.
             let again: Vec<Uuid> = cx
                 .try_global::<PutAway>()

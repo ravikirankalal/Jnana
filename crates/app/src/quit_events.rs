@@ -17,8 +17,9 @@ use gpui_kit::{AnyWindowHandle, App, AppContext as _, AsyncApp};
 
 use crate::workspace::leaving::{hold_outside_quit, quit_now};
 
-/// How gpui's error begins when the app is in the middle of something; it
-/// has no type the app can name.
+/// How gpui's error begins when the app is in the middle of something. Its
+/// type (`AppBorrowError`) is private, and it drops the `BorrowMutError` it
+/// came from, so the words are all there is to tell it by.
 const BUSY: &str = "RefCell already borrowed";
 /// How long before a busy app is looked at again.
 const AGAIN: Duration = Duration::from_millis(100);

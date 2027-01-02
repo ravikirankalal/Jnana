@@ -171,7 +171,7 @@ impl TerminalTab {
                 // An endless line behind the fold is cut well past what shows,
                 // so it is never shaped whole.
                 let text = match text.char_indices().nth(self.statement_room * SHOWN_CHARS_ROWS) {
-                    Some((cut, _)) if !open && fold.is_some_and(|fold| li < fold_lines) => {
+                    Some((cut, _)) if !open && fold.is_some() && li < fold_lines => {
                         range.end = range.start + cut;
                         &text[..cut]
                     }

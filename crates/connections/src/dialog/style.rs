@@ -12,7 +12,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, Hsla, ParentElement as _, Rems, SharedString, Styled as _,
+    App, Div, ElementId, Hsla,ParentElement as _, Rems, SharedString, Styled as _,
     Window, div, rems,
 };
 

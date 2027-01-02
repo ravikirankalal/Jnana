@@ -13,6 +13,7 @@
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
@@ -77,16 +78,18 @@ pub(crate) fn ours() -> bool {
     OURS.load(Ordering::SeqCst)
 }
 
-/// A quit from outside was held while an update installed.
-struct HeldForInstall;
+/// A quit from outside was held while the install that began then was under
+/// way.
+struct HeldForInstall(Instant);
 
 impl Global for HeldForInstall {}
 
 /// A quit that comes from outside (log out, restart, shut down, the Dock,
 /// another program). `true`: it is held, and the question ⌘Q shows is up.
 /// `false`, it goes on: nothing is at stake, there is no window to ask in, or
-/// it was held already for the question or the install still there (asked
-/// twice, Jnana goes).
+/// it was held already for the question still there (asked twice, Jnana
+/// goes). During an install a second one goes on only once the install has
+/// stood [`jnana_db::limits::INSTALL_HOLDS_QUIT`].
 pub(crate) fn hold_outside_quit(cx: &mut App) -> bool {
     let Some((window, workspace)) = cx.try_global::<MainWindow>().map(|m| (m.window, m.workspace.clone())) else { return false };
     if cx.try_global::<Asking>().is_some_and(|a| a.0.upgrade().is_some()) {
@@ -100,15 +103,15 @@ pub(crate) fn hold_outside_quit(cx: &mut App) -> bool {
             if unsaved.is_empty() && !this.would_ask(cx) {
                 return false;
             }
-            // An install that hangs must not need Force Quit.
-            if !Workspace::installing(cx) {
-                if cx.has_global::<HeldForInstall>() {
-                    cx.remove_global::<HeldForInstall>();
+            // An install that hangs must not need Force Quit, and two quick
+            // presses must not end one that is swapping the app.
+            if let Some(since) = crate::update::updater(cx).read(cx).installing_since() {
+                let again = cx.try_global::<HeldForInstall>().is_some_and(|held| held.0 == since);
+                let stood = cx.background_executor().now().duration_since(since);
+                if again && stood >= jnana_db::limits::INSTALL_HOLDS_QUIT.get() {
+                    return false;
                 }
-            } else if cx.has_global::<HeldForInstall>() {
-                return false;
-            } else {
-                cx.set_global(HeldForInstall);
+                cx.set_global(HeldForInstall(since));
             }
             this.request_quit(window, cx);
             window.activate_window();

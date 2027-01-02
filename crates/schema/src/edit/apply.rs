@@ -4,8 +4,6 @@
 //! Not here: sending it (`server`, `jnana_db::alter`), drawing the bar and
 //! the plan (`runs`).
 
-use std::rc::Rc;
-
 use gpui_kit::{App, Context, SharedString, Task};
 use jnana_connections::{ConnStatus, ConnectionRegistry};
 use jnana_db::{Environment, PRESS_NOT_COUNTED};
