@@ -35,6 +35,14 @@ evaluation found no gain in correctness and 19 to 25% more tokens.
 
 ## From a shell
 
+```sh
+dev/code-tools/ask.py find door_stands read 'UserSession::exec' callers 'UserSession::exec'
+```
+
+`ask.py` keeps Atlas running for the worktree it is called in, so an answer takes some 0.02 to 0.1 s; `run.sh … query`
+starts it anew for every question, 4 to 5 s (measured 2 Jan 2027). The start takes about 9 s, reading in an edit about 5 s,
+each running Atlas 0.5 to 1.3 GB of memory; it ends after an hour unused. Use `run.sh` for what `ask.py` doesn't offer.
+
 For a brand-new session, for agents that started before the MCP entry existed, and for any
 worktree other than the session's own (an MCP server answers only about the tree it started in).
 

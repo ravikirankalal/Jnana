@@ -3,7 +3,7 @@
 code before it greps for it, and doesn't read Rust files with sed, cat or head
 (the user's word, 2 Jan 2027).
 
-Not here: how Code Atlas runs (`dev/code-tools/run.sh`), the rule in words
+Not here: how Code Atlas is asked (`dev/code-tools/ask.py`), the rule in words
 (CLAUDE.md, "Code exploration").
 
 Allowed without asking: constants, texts, `use` lines, files that aren't Rust,
@@ -20,6 +20,7 @@ import sys
 import time
 
 STATE = os.environ.get("JNANA_ATLAS_STATE", "/tmp/jnana-atlas-first")
+ASK = "code-tools/ask.py"
 RUN = "code-tools/run.sh"
 SEARCH = {"grep", "egrep", "fgrep", "rg"}
 READERS = {"sed", "cat", "head", "tail", "awk", "less", "bat", "nl"}
@@ -140,7 +141,7 @@ def judge(event, asked):
     except ValueError:
         return set(), None
     new = set()
-    if RUN in script and "query" in script:
+    if ASK in script or (RUN in script and "query" in script):
         for words, _ in parts:
             if words and os.path.basename(words[0]) not in SEARCH | READERS:
                 new |= set(NAME.findall(" ".join(words)))
@@ -163,8 +164,8 @@ def judge(event, asked):
     if read:
         return new, (
             f"Not run: {os.path.basename(words_of(read))} is Rust code. One function or type: "
-            "`dev/code-tools/run.sh atlas query -C <your worktree> read '<Type::function>'`; what is in a file: "
-            "`… outline <file>`; lines by number: the Read tool with offset and limit. (The user's rule: Code Atlas "
+            "`dev/code-tools/ask.py read '<Type::function>'` in your worktree; what is in a file: "
+            "`dev/code-tools/ask.py outline <file>`; lines by number: the Read tool with offset and limit. (The user's rule: Code Atlas "
             "first, not sed or cat.)"
         )
     return new, None
@@ -179,9 +180,9 @@ def ask_first(missing):
     shown = " ".join(names)
     return (
         f"Not run: ask Code Atlas about {', '.join(names)} first; then this grep is free, as the cross-check. "
-        f"`for n in {shown}; do dev/code-tools/run.sh atlas query -C <your worktree> find \"$n\" & done; wait` "
+        f"`dev/code-tools/ask.py find {shown}` in your worktree "
         "gives the definitions; `callers '<Type::function>'` who calls it, `impact` what a change touches, "
-        "`read` its code. Not found there (a field, a macro, a local name): grep is right. (The user's rule.)"
+        "`read` its code; several in one call, no `&`, `wait` or `timeout` needed. Not found there (a field, a macro, a local name): grep is right. (The user's rule.)"
     )
 
 
