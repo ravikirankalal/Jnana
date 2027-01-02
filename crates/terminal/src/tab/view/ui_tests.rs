@@ -2401,7 +2401,7 @@ fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: g
             assert_eq!(ended.ask.as_deref(), Some("SELECT 2;"));
             assert_eq!((ended.cancelled, ended.card.as_ref(), ended.question.as_ref()), (None, None, None));
             assert!(t.ask().is_none(), "withdrawn");
-            assert_eq!(t.ask_outcome(), None, "withdrawn, not declined: the user never answered it");
+            assert_eq!(t.take_ask_outcome(), Some(AskOutcome::NoAnswer), "withdrawn, not declined: the user never answered it");
             assert_eq!(t.input(cx), "", "the prompt held only what was handed over");
             assert_eq!(t.code_run_step(), None, "the run's tag goes with it");
             let line = t.collab.answers.last().map(|(_, l)| l.text.clone()).unwrap_or_default();
