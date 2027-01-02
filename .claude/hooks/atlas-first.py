@@ -6,7 +6,8 @@ code before it greps for it, and doesn't read Rust files with sed, cat or head
 Not here: how Code Atlas is asked (`dev/code-tools/ask.py`), the rule in words
 (CLAUDE.md, "Code exploration").
 
-Allowed without asking: constants, texts, `use` lines, files that aren't Rust,
+Never blocked (the user's word): Claude's own search tools, Grep and Glob, and
+any command with `git diff` in it. Allowed without asking, too: constants, texts, `use` lines, files that aren't Rust,
 code outside the repository's crates, a pipe's input, and every name this agent has asked Atlas about.
 It acts in cloud sessions only, on subagents only, and never blocks when it
 can't tell: any error of its own lets the command through.
@@ -125,16 +126,11 @@ def judge(event, asked):
     tool, given = event.get("tool_name", ""), event.get("tool_input") or {}
     if "atlas" in tool:
         return set(NAME.findall(json.dumps(given))), None
-    if tool == "Grep":
-        place = given.get("path") or event.get("cwd") or ""
-        kind = [v for v in (given.get("glob"), given.get("type")) if v]
-        if not rust_search([place] if place else [], kind, ""):
-            return set(), None
-        missing = code_names(given.get("pattern", "")) - asked
-        return set(), ask_first(missing) if missing else None
     if tool != "Bash":
         return set(), None
     script = given.get("command", "")
+    if re.search(r"\bgit\b[^;&|\n]*\bdiff\b", script):
+        return set(), None
     if re.search(r"run\.sh\s+atlas\s+query", script):
         return set(), (
             "Not run: `run.sh atlas query` starts a new Atlas of 1 GB for each question; a dozen side by side filled "
