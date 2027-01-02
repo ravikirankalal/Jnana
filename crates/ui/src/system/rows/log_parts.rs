@@ -8,7 +8,8 @@
 //!
 //! The screen says every id, so its accessibility tree is its own.
 //!
-//! Not here: what a block says (the screen's), the transaction line down the
+//! Not here: what a block says (the screen's), when a long statement folds
+//! and what stays in sight (`statement_fold`), the transaction line down the
 //! left edge and the client's line formatting (`crates/terminal`), and the
 //! grid itself (the query crate's, given as content).
 
@@ -24,7 +25,7 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
-use crate::system::{Caption, MarkKind, SegmentedChoice, StateMark, Tone, tabular_figures};
+use crate::system::{Caption, MarkKind, SegmentedChoice, StateMark, StatementFold, Tone, tabular_figures};
 use crate::{Accent, AppIcon, AppPrefs};
 
 /// The faces of a block's head and result (both bundled): Inter for the name
@@ -52,6 +53,8 @@ pub const UNIT_EDGE: f32 = 0.4;
 pub const NO_RESULTS: &str = "No results found";
 /// The mark before a statement's first line.
 const PROMPT: &str = "❯";
+/// The rows the line that failed takes at most in a folded statement.
+const FAILED_ROWS: usize = 3;
 
 /// The result's size and line height (they scale with each other).
 pub fn result_type(theme: &Theme) -> (Pixels, Pixels) {
@@ -458,11 +461,31 @@ pub enum StatementRow {
 pub struct StatementLines {
     label: Option<(ElementId, SharedString)>,
     rows: Vec<StatementRow>,
+    /// How a long one folds, whether it is open, and the line that changes it.
+    fold: Option<(StatementFold, bool, ShowAllLine)>,
 }
 
 impl StatementLines {
     pub fn new(rows: Vec<StatementRow>) -> Self {
-        Self { label: None, rows }
+        Self { label: None, rows, fold: None }
+    }
+
+    /// A long statement behind its first lines. `line` opens it
+    /// ([`StatementFold::show_all_words`]) and stands right under them, on the
+    /// text line: it is the statement's, where a result's own stands at the
+    /// block's left edge. Rows past the statement's own lines (a joined
+    /// COMMIT, a comment of Jnana's) stay in sight after it, and so does the
+    /// line that failed, with its number.
+    pub fn folded(mut self, fold: StatementFold, line: ShowAllLine) -> Self {
+        self.fold = Some((fold, false, line));
+        self
+    }
+
+    /// The same statement opened: every line, then `line`, which folds it
+    /// back ([`StatementFold::show_less_words`]).
+    pub fn opened(mut self, fold: StatementFold, line: ShowAllLine) -> Self {
+        self.fold = Some((fold, true, line));
+        self
     }
 
     /// The statement read as one label.
@@ -481,12 +504,13 @@ impl RenderOnce for StatementLines {
         // further lines keep an empty box, so every line's text starts on
         // the text line.
         let lead = move |li: usize| div().flex_none().w(rems(1.)).flex().justify_center().whitespace_nowrap().text_color(rule).child(if li == 0 { PROMPT } else { "" });
-        let rows = self.rows.into_iter().enumerate().map(|(li, row)| {
+        // `most`: the drawn rows a wrapped line may take, cut with "…" past it.
+        let draw = |li: usize, row: StatementRow, most: Option<usize>| {
             // Each line wraps at the body's edge, hanging under its own text
             // after its lead.
             let line = |ink: Hsla| h_flex().w_full().items_start().gap_1().text_color(ink);
             let short = || h_flex().h(height).gap_1().whitespace_nowrap().text_color(rule);
-            let body = || div().flex_1().min_w_0().whitespace_normal();
+            let body = || div().flex_1().min_w_0().whitespace_normal().when_some(most, |d, most| d.line_clamp(most).text_ellipsis());
             match row {
                 StatementRow::Typed { text, highlights } => {
                     line(theme.foreground).child(lead(li)).child(body().child(StyledText::new(text).with_highlights(highlights))).into_any_element()
@@ -501,7 +525,43 @@ impl RenderOnce for StatementLines {
                     }
                 }
             }
-        });
+        };
+        let (fold, toggle) = match self.fold {
+            Some((fold, open, line)) => (Some((fold, open)), Some(line)),
+            None => (None, None),
+        };
+        // The fold's line, in the interface's face on the text line.
+        let mut toggle = toggle.map(|line| h_flex().pl(rems(1.25)).font_family(theme.font_family.clone()).child(line).into_any_element());
+        let mut rows = Vec::new();
+        for (li, row) in self.rows.into_iter().enumerate() {
+            let Some((fold, open)) = fold else {
+                rows.push(draw(li, row, None));
+                continue;
+            };
+            if li == fold.lines() {
+                rows.extend(toggle.take());
+            }
+            if open || li >= fold.lines() {
+                rows.push(draw(li, row, None));
+            } else if li < fold.shown() {
+                rows.push(draw(li, row, fold.last_shown_rows().filter(|_| li + 1 == fold.shown())));
+            } else if fold.failed() == Some(li) {
+                // Where it is, then the line itself.
+                let number = format!("line {}", li + 1);
+                rows.push(
+                    h_flex()
+                        .h(height)
+                        .gap_1()
+                        .whitespace_nowrap()
+                        .child(div().flex_none().w(rems(1.)).flex().justify_center().text_color(rule).child("⋯"))
+                        .child(div().id("failed-line").test_support().role(Role::Label).aria_label(number.clone()).text_color(theme.danger).child(number))
+                        .into_any_element(),
+                );
+                rows.push(draw(li, row, Some(FAILED_ROWS)));
+            }
+        }
+        // With nothing after the statement's own lines.
+        rows.extend(toggle.take());
         let lines = v_flex().flex_none().text_size(size).line_height(height).children(rows).w_full();
         let outer = div().w_full().font_family(theme.mono_font_family.clone()).child(lines);
         match self.label {

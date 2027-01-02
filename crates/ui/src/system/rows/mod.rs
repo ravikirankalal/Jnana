@@ -20,6 +20,7 @@
 //! is a column in Table details' list, `ColumnsHeading` the line over a group.
 //! `ServerAsk` is what a server asks while signing in, in its own words.
 //! `SetLine` is what else shapes a table's rows, in its filter popover.
+//! `StatementFold` is when a long statement folds in a block, and to what.
 //!
 //! Not here: anything that is about an agent (`agent/`), commands and bars
 //! (`chrome/`), or a small mark (`marks/`).
@@ -50,6 +51,7 @@ mod meta_line;
 mod number_setting;
 mod open_cell;
 mod schema_map;
+mod statement_fold;
 mod section_header;
 mod server_ask;
 mod set_line;
@@ -83,6 +85,7 @@ pub use log_parts::{
     OutputSurface, PROSE_LEADING, PROSE_SIZE, RESULT_SCALE, ResultBar, RowReveal, ShowAllLine, StatementLines, StatementRow, StatusWord, UI_FACE, WhoMark, meta_type, prose_type,
     result_type, rule_color, sql_type,
 };
+pub use statement_fold::StatementFold;
 pub use long_log::{WhenSeen, fold_in_place, follows, offscreen_spacers, spacer};
 pub use menu_row::MenuRow;
 pub use meta_line::MetaLine;

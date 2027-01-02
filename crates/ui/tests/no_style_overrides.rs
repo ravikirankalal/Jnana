@@ -204,7 +204,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("WhoMark::new", &[]),
     ("StatusWord::new", &[]),
     ("BlockLine::new", &["indented", "labelled"]),
-    ("StatementLines::new", &["labelled"]),
+    ("StatementLines::new", &["labelled", "folded", "opened"]),
     ("ResultBar::new", &["count_id", "left", "quiet"]),
     ("GridBox::new", &[]),
     ("WhenSeen::new", &["keep"]),
