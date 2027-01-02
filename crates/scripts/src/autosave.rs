@@ -322,11 +322,13 @@ impl Autosaver {
         });
         self.write = Some(cx.spawn(async move |this, cx| {
             let wrote = write.await;
-            _ = this.update(cx, |this, cx| this.finish_write(path, text, before, mine, wrote, cx));
+            _ = this.update(cx, |this, cx| this.finish_write(path, text, before, own, mine, wrote, cx));
         }));
     }
 
-    fn finish_write(&mut self, path: PathBuf, text: String, before: Option<u64>, mine: u64, wrote: Wrote, cx: &mut Context<Self>) {
+    /// `own_then`: what the file held as far as the saver knew when this
+    /// write started.
+    fn finish_write(&mut self, path: PathBuf, text: String, before: Option<u64>, own_then: Option<u64>, mine: u64, wrote: Wrote, cx: &mut Context<Self>) {
         self.writing = false;
         self.being_written = None;
         self.write = None;
@@ -335,6 +337,12 @@ impl Autosaver {
         // Newer text was written around this one: what it came to no longer
         // says what the file holds.
         let overtaken = self.generation.load(Ordering::SeqCst) != mine;
+        // A write to a path renamed meanwhile counts only once its text
+        // stands at the new one.
+        let wrote = match wrote {
+            Wrote::Done if path != self.path => self.settle_moved_write(&path, &text).map_or_else(Wrote::Failed, |()| Wrote::Done),
+            other => other,
+        };
         if !overtaken && !discarded && !matches!(wrote, Wrote::Done) {
             // `text` is not in the file.
             watch::set_known(&path, before);
@@ -365,11 +373,10 @@ impl Autosaver {
             // says for itself how it went: nothing reads as saved before.
             wrote => {
                 if matches!(wrote, Wrote::Done) {
-                    if !overtaken {
+                    // Where the tab has taken another text since (Reload),
+                    // that one stays its own.
+                    if !overtaken && self.own == own_then {
                         self.own = Some(fsio::fingerprint(text.as_bytes()));
-                    }
-                    if path != self.path {
-                        self.settle_moved_write(&path, &text);
                     }
                     let written = self.path.clone();
                     crate::note_written(&written, cx);
@@ -400,20 +407,20 @@ impl Autosaver {
     /// back. That copy must not linger as a second script: it moves to the
     /// new path when its text is the one Jnana means the new path to hold
     /// (or nothing is there yet), else it goes (the new path holds newer
-    /// text, written since).
-    fn settle_moved_write(&self, old: &Path, text: &str) {
+    /// text, written since). `Err`: the text meant for the new path couldn't
+    /// be moved there.
+    fn settle_moved_write(&self, old: &Path, text: &str) -> std::io::Result<()> {
         if !std::fs::read(old).is_ok_and(|bytes| bytes == text.as_bytes()) {
-            return;
+            return Ok(());
         }
-        let result = if watch::is_own_contents(&self.path, text.as_bytes()) || !self.path.exists() {
+        if watch::is_own_contents(&self.path, text.as_bytes()) || !self.path.exists() {
             watch::note_write(&self.path, text.as_bytes());
-            std::fs::rename(old, &self.path)
-        } else {
-            std::fs::remove_file(old)
-        };
-        if let Err(e) = result {
+            return std::fs::rename(old, &self.path);
+        }
+        if let Err(e) = std::fs::remove_file(old) {
             log::warn!("scripts: couldn't tidy {} after a rename: {e}", old.display());
         }
+        Ok(())
     }
 }
 
@@ -656,6 +663,53 @@ mod tests {
         assert_eq!(read(&path), "v", "3.9 s: still composing");
         type_for(6, cx);
         assert!(read(&path).len() > 1, "5.7 s: written all the same");
+    }
+
+    /// F59: the text written to the old name can't be moved to the new one:
+    /// the save failed, and trying again writes it.
+    #[gpui_kit::test]
+    fn f59_a_write_that_cannot_follow_a_rename_has_failed(cx: &mut TestAppContext) {
+        let dir = dir();
+        let (old, new) = (dir.join("Query 1.sql"), dir.join("daily.sql"));
+        std::fs::write(&old, "v1").unwrap();
+        read_script(&old).unwrap();
+        let saver = cx.new(|_| Autosaver::new(old.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        crate::rename_entry(&old, "daily.sql").unwrap();
+        saver.update(cx, |s, cx| s.set_path(new.clone(), cx));
+        // Something stands where the text is to go.
+        std::fs::remove_file(&new).unwrap();
+        std::fs::create_dir(&new).unwrap();
+        cx.run_until_parked();
+        assert!(matches!(saver.read_with(cx, |s, _| s.state().clone()), SaveState::Failed(_)));
+        std::fs::remove_dir(&new).unwrap();
+        saver.update(cx, |s, cx| s.retry(cx));
+        cx.run_until_parked();
+        assert_eq!(read(&new), "v2");
+        assert_eq!(saver.read_with(cx, |s, _| s.state().clone()), SaveState::Saved);
+    }
+
+    /// A text taken while a write that has landed is not yet recorded stays
+    /// the tab's own: the next save asks nothing.
+    #[gpui_kit::test]
+    fn a_text_taken_during_a_write_stays_the_savers_own(cx: &mut TestAppContext) {
+        let path = dir().join("daily.sql");
+        std::fs::write(&path, "v1").unwrap();
+        read_script(&path).unwrap();
+        let saver = cx.new(|_| Autosaver::new(path.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        while read(&path) != "v2" {
+            assert!(cx.executor().tick(), "the write lands");
+        }
+        std::fs::write(&path, "v3").unwrap();
+        saver.update(cx, |s, cx| {
+            s.holds(b"v3");
+            s.discard(cx);
+        });
+        cx.run_until_parked();
+        saver.update(cx, |s, cx| s.save_now("v4".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(read(&path), "v4");
     }
 
     /// F38: a file moved to the trash while a write to it is on its way

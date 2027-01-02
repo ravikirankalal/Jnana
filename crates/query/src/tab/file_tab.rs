@@ -123,12 +123,12 @@ impl QueryTab {
             cx.notify();
         }), cx.subscribe(&saver, |this: &mut Self, _, event: &AutosaveEvent, cx| match event {
             AutosaveEvent::Changed(found) => this.on_write_refused(found.clone(), cx),
-            // Typing may go on: what the file holds is known now, and another
-            // tab of the file hears of it.
+            // Typing may go on: what the file holds is known now. Another
+            // tab of the file hears at the pause (Saved), not at each write:
+            // each would be an Undo step there.
             AutosaveEvent::Wrote(text) => {
                 if let Some(file) = &mut this.file {
                     file.note_landed(text);
-                    cx.emit(QueryTabEvent::SaveStateChanged);
                     cx.notify();
                 }
             }

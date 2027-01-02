@@ -270,18 +270,42 @@ fn f52_a_tab_with_unsaved_text_asks_while_its_twin_takes_the_write(cx: &mut Test
     delete_connection(second, cx);
 }
 
-#[gpui_kit::test]
-fn f57_a_second_tab_takes_a_write_made_while_typing_goes_on(cx: &mut TestAppContext) {
-    let case = Case::open(cx, b"SELECT 1;");
-    let (typing, second) = twin(&case, cx);
-    for _ in 0..14 {
+/// Keys 300 ms apart in the tab in front: no pause the autosave sees.
+fn type_without_a_pause(case: &Case, cx: &mut TestAppContext, keys: usize) {
+    for _ in 0..keys {
         case.ui.type_text(cx, "x");
         cx.executor().advance_clock(Duration::from_millis(300));
         cx.run_until_parked();
     }
-    assert!(case.sql(cx).contains("xxxxxxxx"), "the other tab: {:?}", case.sql(cx));
+}
+
+#[gpui_kit::test]
+fn f57_a_second_tab_takes_the_text_at_the_pause(cx: &mut TestAppContext) {
+    let case = Case::open(cx, b"SELECT 1;");
+    let (typing, second) = twin(&case, cx);
+    type_without_a_pause(&case, cx, 14);
+    assert!(case.file().contains("xxxxxxxx"), "the file has it on the way");
+    assert_eq!(case.sql(cx), "SELECT 1;", "the other tab waits for the pause");
+    let typed = typing.read_with(cx, |t, cx| t.sql(cx));
+    case.until(cx, "taken at the pause", |c, cx| c.sql(cx) == typed);
     assert_eq!(case.asks(cx), None);
     assert!(typing.read_with(cx, |t, _| t.disk_version().is_none()), "the typing tab is never asked");
+    delete_connection(second, cx);
+}
+
+#[gpui_kit::test]
+fn f58_one_undo_in_the_second_tab_takes_all_of_the_typing_back(cx: &mut TestAppContext) {
+    let case = Case::open(cx, b"SELECT 1;");
+    let (typing, second) = twin(&case, cx);
+    type_without_a_pause(&case, cx, 34);
+    let typed = typing.read_with(cx, |t, cx| t.sql(cx));
+    case.until(cx, "taken at the pause", |c, cx| c.sql(cx) == typed);
+    // Opening it again brings its tab to the front.
+    let id = profile().id;
+    case.ui.act(cx, |window, cx| case.ui.workspace.update(cx, |ws, cx| ws.open_script(id, &case.path, window, cx)));
+    assert_eq!(case.ui.front(cx), case.tab);
+    case.ui.press(cx, "secondary-z");
+    assert_eq!(case.sql(cx), "SELECT 1;", "one Undo");
     delete_connection(second, cx);
 }
 

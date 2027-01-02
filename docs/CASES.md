@@ -245,7 +245,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F14 | The file is gone; quit | a draft is kept, the file is not brought back | F | **real**: as F04 |
 | F15 | The write fails: no rights, disk full, folder gone | "Couldn't save" with the reason; text kept, never Saved, also after a second failure; closing asks | F | **real**: `two_failed_writes_never_read_as_saved`, `closing_a_tab_whose_save_fails_asks_and_loses_nothing` |
 | F16 | Jnana crashes while you type without a pause | the text comes back, but for the last moments | F | **real**, not yet run: written at the latest 3 s after the first key not yet written: `f16_unbroken_typing_reaches_the_file`, `f16_unbroken_typing_reaches_the_draft`, `f16_the_longest_wait_lets_a_composition_end_but_not_for_ever` |
-| F57 | You type for over 3 s, so the file gets that text, then undo it all without a pause | unsaved at once; ⌘S, closing and quitting write the file; a second tab hears of each write | F | **real**, not yet run: `f57_text_undone_while_typing_is_unsaved_and_saved_by_cmd_s`, `f57_text_undone_while_typing_is_written_by_closing_and_quitting`, `f57_a_second_tab_takes_a_write_made_while_typing_goes_on` |
+| F57 | You type for over 3 s, so the file gets that text, then undo it all without a pause | unsaved at once; ⌘S, closing and quitting write the file; a second tab hears at the pause, not at each write | F | **real**, not yet run: `f57_text_undone_while_typing_is_unsaved_and_saved_by_cmd_s`, `f57_text_undone_while_typing_is_written_by_closing_and_quitting`, `f57_a_second_tab_takes_the_text_at_the_pause` |
 
 ### B3. Typed and saved
 
@@ -289,6 +289,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | Id | Event | Right outcome | Level | Today |
 |---|---|---|---|---|
 | F37 | You rename the file, or its folder, in Jnana during a write | the newest text at the new place; the old one doesn't come back | F | **real** for a file: `a_write_racing_a_rename_ends_up_at_the_new_path`, `an_older_write_never_replaces_newer_text_after_a_rename` |
+| F59 | The same, and the text written to the old name can't be moved to the new one | "Couldn't save", never Saved; ⌘S or Retry writes it at the new name | F | **real**, not yet run: `f59_a_write_that_cannot_follow_a_rename_has_failed` |
 | F38 | You move it to the trash in Jnana during a write | it doesn't come back; the text stays in the tab | F | **real**, not yet run: `f38_a_write_under_way_never_brings_a_removed_file_back`; afterwards `a_tab_follows_its_file_when_renamed_and_keeps_its_text_when_trashed` |
 | F39 | ⌘S or close during a write | the newest text lands last | F | **real**: `a_save_by_hand_during_a_write_lands_last`, `closing_mid_write_keeps_the_newest_and_twins_do_not_overwrite` |
 | F40 | A write takes longer than 5 s | no false bar, and Saved only when it landed | F | **none**: the test's clock runs every waiting task, so no write can be held while 5 s pass |
@@ -304,6 +305,7 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 | F45 | One tab saves, the other has nothing typed | the other takes it, also a text it once held, also when opened through a link | F | **real**: `one_file_in_two_tabs_never_loses_either_text`, `a_text_held_once_and_written_back_by_another_tab_is_taken`, `two_spellings_of_a_file_are_one` |
 | F46 | Both have typed | the first saved has the file; the other keeps its text and asks | F | **real**: `one_file_in_two_tabs_never_loses_either_text` |
 | F52 | Another program writes the file, also back to a text a tab here wrote | both tabs see it: the saved one takes it, one with unsaved text asks; neither writes it back | W | **real**, not yet run: `f52_another_programs_write_reaches_both_tabs_of_a_file`, `f52_a_tab_with_unsaved_text_asks_while_its_twin_takes_the_write` |
+| F58 | Ten seconds of typing in one tab, a pause, then the other tab | one Undo there brings back the text from before all of it | F | **real**, not yet run: `f58_one_undo_in_the_second_tab_takes_all_of_the_typing_back` |
 
 ### B8. An agent at the file
 
