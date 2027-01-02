@@ -118,7 +118,7 @@ pub(in crate::agents) fn transaction_of(key: Option<jnana_connections::SessionKe
     let mut open = open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms);
     // On MySQL a 0 counted is not a 0 written: never said to be safe.
     if txn.writes.is_empty() && !txn.uncounted() && registry.profile(connection).is_some_and(|p| crate::agents::wait_tools::zero_is_unknown(p.engine)) {
-        open["message"] = json!(format!("A transaction is open: {}. It is yours to end (COMMIT or ROLLBACK); there's nothing for the user to commit.", crate::agents::wait_tools::WRITES_UNKNOWN));
+        open["message"] = json!(format!("A transaction is open: {}. It is yours to end (COMMIT or ROLLBACK); the user isn't asked to commit it.", crate::agents::wait_tools::WRITES_UNKNOWN));
     }
     // A query tab's runs record who wrote: only agents' writes make it the
     // agent's own to end.
@@ -188,6 +188,18 @@ pub(in crate::agents) fn transaction_of_file(f: &jnana_query::QueryTab, cx: &App
     })
 }
 
+/// What the open transaction `open` holds, in words: a 0 that is no proof of
+/// none (its message says so, from [`transaction_of`]) is "no write counted".
+fn held_words(open: &Value) -> String {
+    let unknown = || open["message"].as_str().is_some_and(|m| m.contains(crate::agents::wait_tools::WRITES_UNKNOWN));
+    match open["writes"].as_u64() {
+        Some(0) if unknown() => "no write counted".to_string(),
+        Some(1) => "1 write".to_string(),
+        Some(n) => format!("{n} writes"),
+        None => "writes".to_string(),
+    }
+}
+
 /// A transaction the agent began itself (its BEGIN; none of the user's
 /// writes), as the agent hears it: the user's decision (13 Dec) is that it
 /// is the agent's own to end, Confirm commits or not. No Commit bar for
@@ -204,11 +216,7 @@ pub(in crate::agents) fn agents_own_transaction(mut open: Value, limit: Option<s
         open["next"] = json!("ROLLBACK");
         return open;
     }
-    let writes = match open["writes"].as_u64() {
-        Some(1) => "1 write".to_string(),
-        Some(n) => format!("{n} writes"),
-        None => "writes".to_string(),
-    };
+    let writes = held_words(&open);
     let idle = limit.map_or_else(String::new, |limit| format!(" Left idle for {}, it is rolled back: that is the connection's automatic rollback limit.", crate::agents::wait_tools::span_words(limit)));
     open["message"] = json!(format!(
         "This transaction is yours (you began it, or your write left it open), so it is yours to end ({writes}, not committed yet): send COMMIT to save it or ROLLBACK to undo it. The user isn't asked to commit it, and nothing is saved until you do.{idle}"
@@ -231,11 +239,7 @@ pub(in crate::agents) fn users_transaction(mut open: Value) -> Value {
         open["message"] = json!("The user's own transaction in this terminal is aborted by an error: only ROLLBACK works. It is theirs to roll back: don't send ROLLBACK yourself. A write you run here waits until it ends; anything else isn't sent here meanwhile, so read in a terminal of your own. Call wait_transaction to learn how it ended.");
         return open;
     }
-    let writes = match open["writes"].as_u64() {
-        Some(1) => "1 write".to_string(),
-        Some(n) => format!("{n} writes"),
-        None => "writes".to_string(),
-    };
+    let writes = held_words(&open);
     open["message"] = json!(format!(
         "The user has a transaction of their own open in this terminal ({writes}, not committed yet). It is theirs to commit or roll back: don't send COMMIT or ROLLBACK. A write you run here waits for their Commit or Roll back before they can allow it; anything else isn't sent here meanwhile, so read in a terminal of your own. Call wait_transaction to learn how it ended."
     ));

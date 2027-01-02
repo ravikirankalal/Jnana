@@ -105,7 +105,6 @@ pub use labels::{rename_agent, shown_name};
 pub(crate) use labels::{name_guest, name_of_agent, owner_name, register_call, terminal_owner};
 pub use service::start;
 pub(crate) use socket::GOODBYE;
-pub(crate) use wait_tools::zero_is_unknown;
 pub use status_pill::{any_connected, connected_elsewhere, disconnect, ever_connected, is_connected, status_pill};
 pub(crate) use table_tools::user_stop;
 #[cfg(test)]

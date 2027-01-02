@@ -209,10 +209,6 @@ impl Workspace {
                     };
                     ends.push(match book.uncommitted(key) {
                         Some(_) => (what, "You’ll be asked to commit or roll back."),
-                        // A 0 that is no proof of none is not said as none.
-                        None if connections.profile(key.connection).is_some_and(|p| crate::agents::zero_is_unknown(p.engine)) => {
-                            (what, "No write was counted (a function’s, inside a SELECT, isn’t); it ends.")
-                        }
                         None => (what, "It has no writes; it ends."),
                     });
                 }

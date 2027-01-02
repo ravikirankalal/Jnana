@@ -24,10 +24,11 @@ pub(crate) fn has_open_transaction(id: Uuid, cx: &App) -> bool {
     !sessions_with_transaction(id, cx).is_empty()
 }
 
-/// The sessions of `id` whose open transaction holds writes, Confirm
-/// commits on or off (`Transactions::uncommitted`): Oracle commits on a
-/// clean disconnect, so these are never closed without asking (the
-/// orchestrator's decision; `pending` covered Confirm commits only).
+/// The sessions of `id` whose open transaction holds writes, or may (MySQL
+/// and MariaDB), Confirm commits on or off (`Transactions::uncommitted`):
+/// Oracle commits on a clean disconnect, so these are never closed without
+/// asking (the orchestrator's decision; `pending` covered Confirm commits
+/// only).
 pub(crate) fn uncommitted_sessions(id: Uuid, cx: &App) -> Vec<SessionKey> {
     txn::Transactions::try_global(cx)
         .map(|t| {

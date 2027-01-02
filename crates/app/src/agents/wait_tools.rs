@@ -570,13 +570,10 @@ fn holds_nothing(key: SessionKey, cx: &App) -> Option<&'static str> {
     }
 }
 
-/// Whether "0 writes" on `engine` is no proof of none: the server of MySQL
-/// and MariaDB never says whether a transaction wrote. Such a one is the
+/// Whether "0 writes" is no proof of none there. Such a transaction is the
 /// agent's to end all the same, and nothing says it holds or lost nothing:
-/// every place that would asks here, and says [`WRITES_UNKNOWN`].
-pub(crate) fn zero_is_unknown(engine: jnana_db::Engine) -> bool {
-    engine == jnana_db::Engine::MySql
-}
+/// every place that would asks this, and says [`WRITES_UNKNOWN`].
+pub(crate) use jnana_db::zero_is_unknown;
 
 /// What "0 writes" means there.
 pub(crate) const WRITES_UNKNOWN: &str = "no write was counted in it, but on MySQL and MariaDB a write a function makes inside a SELECT isn't counted, so whether anything was written isn't known";

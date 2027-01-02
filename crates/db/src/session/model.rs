@@ -131,6 +131,15 @@ pub enum TxnOrigin {
     Implicit,
 }
 
+/// Whether a transaction on `engine` with no write counted may hold one all
+/// the same: the server of MySQL and MariaDB never says whether it wrote, and
+/// a write a function makes inside a SELECT isn't counted. Nothing says such
+/// a one holds or lost nothing, and whatever would end it with the user's
+/// work in it asks first. Only here is it decided.
+pub fn zero_is_unknown(engine: crate::Engine) -> bool {
+    engine == crate::Engine::MySql
+}
+
 /// The statements that changed data in a transaction, in order.
 ///
 /// Append-only while the transaction lasts, so a snapshot shares the list
