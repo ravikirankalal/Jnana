@@ -450,6 +450,44 @@ fn a_denied_card_is_told_as_denied(cx: &mut TestAppContext) {
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
+/// As an agent's code goes: the request is not collected, the user denies
+/// while the script reads on, and the script's answer says so.
+#[gpui_kit::test]
+fn a_deny_of_an_uncollected_request_is_news_to_the_code_that_reads_on(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let file = tab.entity_id().as_u64();
+    let code = format!(
+        "async () => {{ await jnana.table_edit({{ file: {file}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name', async: true }}); for (let i = 0; i < 150; i++) await jnana.table_read({{ file: {file} }}); }}"
+    );
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_told_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix it" }), cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    ui.click(cx, "table-agent-card-deny");
+    let out = finish(&ui, cx, task);
+    assert!(news(&out).iter().any(|n| n == "user: a card or question was denied"), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
+/// A request still on its card when the code ends closes with it, and the
+/// code's answer never says it is pending.
+#[gpui_kit::test]
+fn a_request_left_on_its_card_is_said_to_have_ended_with_the_code(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let file = tab.entity_id().as_u64();
+    let code = format!(
+        "async () => {{ const r = await jnana.table_edit({{ file: {file}, cells: [{{ row: 0, column: 'name', value: 'x' }}], reason: 'Fix the name', async: true }}); for (let i = 0; i < 20; i++) await jnana.table_read({{ file: {file} }}); return r; }}"
+    );
+    let out = told(&ui, cx, "codemode", json!({ "code": code, "reason": "Fix it" }));
+    assert_eq!(out["result"]["status"], "not_run", "{out}");
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("won't run")), "{out}");
+    assert!(db.calls().is_empty(), "{:?}", db.calls());
+}
+
 /// What happens to the tab during the agent's own call, and not by it, is
 /// still news on that call's answer.
 #[gpui_kit::test]

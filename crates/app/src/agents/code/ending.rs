@@ -225,6 +225,59 @@ pub(super) fn cut_off_steps(run: &mut Run) {
     }
 }
 
+/// The requests of run `id`'s steps that still wait for the user: each
+/// step's number and its request.
+fn unanswered_requests(id: CodeRunId, cx: &App) -> Vec<(u32, String)> {
+    let Some(runs) = CodeRuns::try_global(cx) else { return Vec::new() };
+    let Some(run) = runs.read(cx).get(id) else { return Vec::new() };
+    // A table tab's card knows no request: one that waits there counts.
+    let table_card = run.files.iter().filter_map(|w| w.upgrade()).any(|f| f.read(cx).results_controls().read(cx).agent_asking());
+    run.steps
+        .iter()
+        .filter(|s| s.end == Some(StepEnd::Waiting) && matches!(s.tool.as_str(), "run" | "ask_to_run" | "table_edit"))
+        .filter_map(|s| Some((s.n, s.error.as_ref()?.get("request")?.as_str()?.to_string(), s.tool == "table_edit")))
+        // One already allowed and under way goes on; only a card closes.
+        .filter(|(_, request, table)| super::super::approval::request_awaits_user(request, cx) || (*table && table_card))
+        .map(|(n, request, _)| (n, request))
+        .collect()
+}
+
+/// The words for a request that ended with its code.
+const ENDED_WITH_CODE: &str = "It ended with the script and won't run. In code, call the tool without async: true and await it, so the code waits for the user before it returns.";
+
+/// Wherever the code's answer still holds one of `requests` as pending, it
+/// says how it ended instead; the answer's message says so too.
+fn say_ended_with_the_code(answer: &mut Value, requests: &[String]) {
+    fn rewrite(v: &mut Value, requests: &[String]) {
+        let ended = v.get("status").and_then(Value::as_str) == Some("pending")
+            && v.get("request").and_then(Value::as_str).is_some_and(|r| requests.iter().any(|x| x == r));
+        if ended {
+            let request = v["request"].clone();
+            *v = json!({ "request": request, "status": "not_run", "message": ENDED_WITH_CODE });
+            return;
+        }
+        match v {
+            Value::Array(a) => a.iter_mut().for_each(|v| rewrite(v, requests)),
+            Value::Object(o) => o.values_mut().for_each(|v| rewrite(v, requests)),
+            _ => {}
+        }
+    }
+    if requests.is_empty() {
+        return;
+    }
+    if let Some(result) = answer.get_mut("result") {
+        rewrite(result, requests);
+    }
+    let said = format!(
+        "{} still waited for the user when the code ended. {ENDED_WITH_CODE}",
+        if requests.len() == 1 { format!("Request {}", requests[0]) } else { format!("Requests {}", requests.join(", ")) }
+    );
+    answer["message"] = match answer.get("message").and_then(Value::as_str) {
+        Some(before) => json!(format!("{before} {said}")),
+        None => json!(said),
+    };
+}
+
 /// The sandbox ended run `id`: its answer, its record, its tabs.
 pub(super) fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
     let connected = |client: ClientId, cx: &App| Hub::try_global(cx).is_some_and(|h| h.read(cx).client_name(client).is_some());
@@ -236,7 +289,19 @@ pub(super) fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
             cut_off_steps(run);
         }
     });
+    // Requests the code left on a card close with it: counted not_run, and
+    // never said to be pending.
+    let left = unanswered_requests(id, cx);
+    CodeRuns::global(cx).update(cx, |r, _| {
+        if let Some(run) = r.get_mut(id) {
+            for s in run.steps.iter_mut().filter(|s| left.iter().any(|(n, _)| *n == s.n)) {
+                s.end = Some(StepEnd::Cancelled);
+                s.error = None;
+            }
+        }
+    });
     let Some((mut answer, by, outcome, record, cancel)) = CodeRuns::global(cx).read(cx).get(id).map(|run| ended(run, &f, connected(run.client, cx))) else { return };
+    say_ended_with_the_code(&mut answer, &left.into_iter().map(|(_, request)| request).collect::<Vec<_>>());
     // A transaction the run left open is said, as on `run` (ending the run
     // never commits or rolls back by itself).
     with_transactions(&mut answer, open_transactions(id, cx));

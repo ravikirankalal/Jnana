@@ -640,7 +640,9 @@ fn note(token: &str, mut event: Event, cx: &mut App) {
     let denied = event.what.ends_with("was denied");
     let allowed = event.kind == What::Card
         && (event.what.ends_with("was allowed") || denied)
-        && session.running.iter().any(|c| !(denied && c.request) && matches!(c.tool.as_str(), "run" | "run_file" | "ask_to_run" | "table_edit" | "delete_file" | "codemode" | "wait"));
+        // A code run is not a call that answers a Deny: its own calls are,
+        // each counted while it is under way.
+        && session.running.iter().any(|c| !(denied && (c.request || c.tool == "codemode")) && matches!(c.tool.as_str(), "run" | "run_file" | "ask_to_run" | "table_edit" | "delete_file" | "codemode" | "wait"));
     let own = !session.running.is_empty()
         && (allowed || event.by == By::Own || (event.kind == What::Connected && event.by == By::Unknown && session.running.iter().any(|c| connects(&c.tool))));
     if own {
