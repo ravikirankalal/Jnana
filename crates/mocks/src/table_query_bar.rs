@@ -45,7 +45,7 @@ pub const TABLE_QUERY_BAR: Board = Board {
         EntryPoint { place: "Filter, its number the conditions set", opens: "the popover: what is sorted, grouped and hidden, each with its ×, Clear all, and the conditions, each with its ×", new: true },
         EntryPoint { place: "\"2 columns hidden\" on the line under the rows", opens: "nothing: it says so; Show hidden columns is in a header's menu and in Filter's popover", new: true },
         EntryPoint { place: "Copy query (the button)", opens: "goes: select the text, or Copy SQL in the tab's menus", new: false },
-        EntryPoint { place: "\"Copy SQL\" in the tab's right-click menu and the title bar's ⋯ menu; \"Open as query\" there and in the palette", opens: "unchanged", new: false },
+        EntryPoint { place: "\"Copy SQL\" in the front tab's menu (its ▾, or a right click); \"Open as query\" there and in the palette", opens: "unchanged", new: false },
         EntryPoint { place: "Limit; Views; ⌥⌘[ and ⌥⌘] (Alt+[ and Alt+] off macOS)", opens: "unchanged", new: false },
         EntryPoint { place: "Run; ⌘↵ and ⌘0; palette \"Run table\"", opens: "runs the query shown. Its dot: not yet run, or how the last run ended", new: false },
         EntryPoint { place: "\"Show table\" before the query, after running a statement from the list", opens: "runs the query shown", new: false },

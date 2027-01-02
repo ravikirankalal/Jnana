@@ -10,7 +10,7 @@
 //! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
 //! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
 //! | [`IconButton::in_bar`] | a bar (a table tab's, a schema tab's, a panel's head) | ghost or primary, a 24 px square that never changes size, wider only for a `count` beside its icon; the label is its tooltip and name |
-//! | [`IconButton::in_title_bar`] | the title bar's row (sidebar, back and forward, "+", tab list, ⋯, Table details, Preferences) | as `in_bar`, at the row's optical size |
+//! | [`IconButton::in_title_bar`] | the title bar's row (sidebar, back and forward, tab list, "+", Table details, Preferences) | as `in_bar`, at the row's optical size |
 //! | [`IconButton::labelled`] | a toolbar or panel command that shows its words (Copy all, Add row, Explain) | ghost or primary, 24 px tall, icon and label always shown (phase 24, toolbar board) |
 //! | [`IconButton::in_rail`] | the activity rail | ghost, 36 px square, 20 px icon |
 //!

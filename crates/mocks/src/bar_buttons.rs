@@ -50,8 +50,8 @@ use crate::{Board, EntryPoint};
 /// Where each button is used. All exist today: the board changes what they
 /// look like, never how they are reached.
 const OPENS: &[EntryPoint] = &[
-    EntryPoint { place: "the tab bar's left: sidebar (⌘B), back and forward (⌘[ ⌘])", opens: "shows or hides the sidebar; goes back or forward", new: false },
-    EntryPoint { place: "the tab bar's right: new tab (⌘T), tab list, More, Preferences (⌘,), details", opens: "a new tab; the tab list; the More menu; Preferences; the details panel", new: false },
+    EntryPoint { place: "before the tabs: sidebar (⌘B), back and forward (⌘[ ⌘]), tab list", opens: "shows or hides the sidebar; goes back or forward; the tab list", new: false },
+    EntryPoint { place: "after the tabs: new tab (⌘T); at the bar's end: details, Preferences (⌘,)", opens: "a new tab; the details panel; Preferences", new: false },
     EntryPoint { place: "the sidebar's heads: group sort, refresh (databases, scripts)", opens: "the sort menu; reads the list again", new: false },
     EntryPoint { place: "the connection list's head: its commands", opens: "the same actions as today", new: false },
 ];
@@ -88,26 +88,25 @@ fn tab_bar(cx: &App) -> Vec<AnyElement> {
     vec![
         cell(
             "bb-left",
-            16.,
-            "The bar's left: sidebar (on), back, forward (nothing to go forward to)",
+            20.,
+            "The bar's left: sidebar (on), back, forward (nothing to go forward to), tab list",
             h_flex()
                 .gap_1()
                 .child(IconButton::in_bar("bb-sidebar", AppIcon::Sidebar, "Sidebar").pressed(true))
                 .child(IconButton::in_bar("bb-back", AppIcon::Back, "Back"))
-                .child(IconButton::in_bar("bb-forward", AppIcon::Forward, "Forward").disabled_because("nothing to go forward to")),
+                .child(IconButton::in_bar("bb-forward", AppIcon::Forward, "Forward").disabled_because("nothing to go forward to"))
+                .child(IconButton::in_bar("bb-list", AppIcon::TabList, "Tab list").dropdown_menu(|menu, _, _| menu.label("Orders"))),
             cx,
         ),
         cell(
             "bb-right",
             24.,
-            "The bar's right: new tab, tab list, More, Preferences, details (open)",
+            "After the tabs: new tab; at the bar's end: details (open), Preferences",
             h_flex()
                 .gap_1()
                 .child(IconButton::in_bar("bb-new", AppIcon::Add, "New tab"))
-                .child(IconButton::in_bar("bb-list", AppIcon::TabList, "Tab list").dropdown_menu(|menu, _, _| menu.label("Orders")))
-                .child(IconButton::in_bar("bb-more", AppIcon::More, "More").dropdown_menu(|menu, _, _| menu.label("Close other tabs")))
-                .child(IconButton::in_bar("bb-prefs", AppIcon::Preferences, "Preferences"))
-                .child(IconButton::in_bar("bb-details", AppIcon::Inspector, "Details").pressed(true)),
+                .child(IconButton::in_bar("bb-details", AppIcon::Inspector, "Details").pressed(true))
+                .child(IconButton::in_bar("bb-prefs", AppIcon::Preferences, "Preferences")),
             cx,
         ),
     ]

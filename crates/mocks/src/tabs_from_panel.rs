@@ -1,8 +1,9 @@
 //! Board `tabs-from-panel`: the window's top with the tabs starting on the
 //! left panel's border line (the user: "I want the tabs on the tab bar to
 //! start from the rightmost line of the left panel when the left panel is
-//! open"). Today they follow Back and Forward, so they start over the middle
-//! of the panel, above something they have nothing to do with.
+//! open"), and the tab list beside them (the user: "the tab list button can be
+//! moved to the left side of the tab bar and right align it"; of ⋯: "we can
+//! get rid of the more button right beside it").
 //!
 //! Design plan (the frontend-design process, inside Jnana's tokens):
 //! - Colour: none new. Bar and panel already have one ground, so only the
@@ -12,7 +13,14 @@
 //!   of it is what belongs to the window and the panel, right of it what
 //!   belongs to the documents. The sidebar toggle, Back and Forward stay
 //!   where they are; the room after them is empty bar, to drag the window by.
-//! - One idea: that line. Nothing is put in the room it opens.
+//!   The tab list stands at the line, in the panel's last column: over its
+//!   Refresh and its header's ▾.
+//! - One idea: that line, with the tabs on one side and their list on the
+//!   other. The bar's far end keeps the window's own two, Table details and
+//!   Preferences, and needs no hairline.
+//! - The count is no longer a figure on the bar: beside a hidden-tabs chip it
+//!   would be a second number for another thing. The list says it, in its
+//!   tooltip and name ("Tab list · 9 tabs").
 //!
 //! Reviewed against the defaults it could fall into: Back and Forward set
 //! against the line would move under the pointer whenever the panel does; a
@@ -27,12 +35,12 @@
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use jnana_db::{EngineMark, ObjectKind};
 use jnana_ui::system::{BarStart, EmptyState, HiddenTabsChip, IconButton, ListRow, MarkColumn, ObjectMark, StripSide, Tone};
-use jnana_ui::{AppIcon, TAB_HEIGHT, TITLE_BAR_HEIGHT, bar_chevron_button, engine_icon};
+use jnana_ui::{AppIcon, TAB_HEIGHT, TITLE_BAR_HEIGHT, TabKind, bar_chevron_button, engine_icon, tab_icon_box, tab_kind_icon};
 
 use crate::connection_form::part;
 use crate::tabs_overflow::{TAB_REMS, tab};
@@ -41,16 +49,21 @@ use crate::{Board, EntryPoint};
 pub const TABS_FROM_PANEL: Board = Board {
     id: "tabs-from-panel",
     phase: "41",
-    title: "The tabs start at the left panel's line",
-    note: "The panel's border line runs up through the bar, and the tabs start there at any width of the panel. The window's controls keep their place. With the panel closed the tabs follow them, as today.",
+    title: "The tabs start at the left panel's line, their list beside them",
+    note: "The panel's border line runs up through the bar; the tabs start there and their list stands before it, over the panel's last column. With the panel closed it follows Forward. Its tooltip says how many tabs there are. ⋯ is gone: the front tab's own menu holds its commands.",
     entry_points: &[
+        EntryPoint { place: "the Tab list button before the first tab (it was at the bar's right end); none with no connection", opens: "the same list, under the button from its left edge: find a tab, every tab, Recently closed", new: false },
+        EntryPoint { place: "⌘K, then a tab's name; ⌘⇧[ and ⌘⇧]", opens: "a tab, unchanged", new: false },
+        EntryPoint { place: "⋯ (More) at the bar's right end", opens: "goes: its commands are in the front tab's menu", new: false },
+        EntryPoint { place: "the front tab's menu (its ▾, or a right click)", opens: "Rename (F2), Duplicate or Open as query, Copy SQL, Close other tabs, Close tab (⌘W), as today", new: false },
+        EntryPoint { place: "\"Close tabs to the right\" in that menu, under Close other tabs", opens: "moved there from ⋯; for query, table, terminal and schema tabs alike", new: false },
         EntryPoint { place: "⌘B and the sidebar button in the bar", opens: "shows or hides the panel; the tabs start at its line, or after Forward (the keys are unchanged)", new: false },
         EntryPoint { place: "the rail's icons", opens: "the panel on that view, or hides it", new: false },
         EntryPoint { place: "dragging the panel's border line", opens: "a wider or narrower panel; the tabs' start goes with the line", new: false },
         EntryPoint { place: "⌘T, the +, \"New query tab\" where no tab is open", opens: "a query tab", new: false },
         EntryPoint { place: "⌃`, the + menu, \"New terminal\" where no tab is open", opens: "a terminal", new: false },
     ],
-    size: (1280., 2120.),
+    size: (1280., 2960.),
     root: "tabs-from-panel",
     render,
 };
@@ -73,6 +86,18 @@ enum Tabs {
     Few,
     Many,
     None,
+    /// No connection either: no tabs, and no list of them.
+    NotConnected,
+}
+
+impl Tabs {
+    fn count(self) -> usize {
+        match self {
+            Tabs::Few => FEW.len(),
+            Tabs::Many => MANY.len(),
+            Tabs::None | Tabs::NotConnected => 0,
+        }
+    }
 }
 
 /// One state of the window's top.
@@ -85,17 +110,25 @@ struct Top {
     panel: Option<f32>,
     tabs: Tabs,
     full_screen: bool,
+    /// The tab list is open.
+    listing: bool,
 }
 
-const STATES: [Top; 8] = [
-    Top { id: "tp-open", heading: "tp-h-open", title: "The panel open, at its default width", panel: Some(DEFAULT), tabs: Tabs::Few, full_screen: false },
-    Top { id: "tp-wide", heading: "tp-h-wide", title: "Dragged to its widest", panel: Some(WIDE), tabs: Tabs::Few, full_screen: false },
-    Top { id: "tp-narrow", heading: "tp-h-narrow", title: "Dragged to its narrowest", panel: Some(NARROW), tabs: Tabs::Few, full_screen: false },
-    Top { id: "tp-closed", heading: "tp-h-closed", title: "The panel closed", panel: None, tabs: Tabs::Few, full_screen: false },
-    Top { id: "tp-many", heading: "tp-h-many", title: "More tabs than fit, scrolled", panel: Some(DEFAULT), tabs: Tabs::Many, full_screen: false },
-    Top { id: "tp-none", heading: "tp-h-none", title: "Connected, no tab open", panel: Some(DEFAULT), tabs: Tabs::None, full_screen: false },
-    Top { id: "tp-full", heading: "tp-h-full", title: "Full screen", panel: Some(DEFAULT), tabs: Tabs::Few, full_screen: true },
-    Top { id: "tp-full-closed", heading: "tp-h-full-closed", title: "Full screen, the panel closed", panel: None, tabs: Tabs::Few, full_screen: true },
+const OPEN: Top =
+    Top { id: "tp-open", heading: "tp-h-open", title: "The panel open, at its default width", panel: Some(DEFAULT), tabs: Tabs::Few, full_screen: false, listing: false };
+
+const STATES: [Top; 11] = [
+    OPEN,
+    Top { id: "tp-narrow", heading: "tp-h-narrow", title: "Dragged to its narrowest", panel: Some(NARROW), ..OPEN },
+    Top { id: "tp-closed", heading: "tp-h-closed", title: "The panel closed", panel: None, ..OPEN },
+    Top { id: "tp-many", heading: "tp-h-many", title: "More tabs than fit, scrolled", tabs: Tabs::Many, ..OPEN },
+    Top { id: "tp-many-closed", heading: "tp-h-many-closed", title: "More tabs than fit, the panel closed", panel: None, tabs: Tabs::Many, ..OPEN },
+    Top { id: "tp-listing", heading: "tp-h-listing", title: "The tab list open", listing: true, ..OPEN },
+    Top { id: "tp-wide", heading: "tp-h-wide", title: "Dragged to its widest", panel: Some(WIDE), ..OPEN },
+    Top { id: "tp-none", heading: "tp-h-none", title: "Connected, no tab open", tabs: Tabs::None, ..OPEN },
+    Top { id: "tp-alone", heading: "tp-h-alone", title: "No connection", tabs: Tabs::NotConnected, ..OPEN },
+    Top { id: "tp-full", heading: "tp-h-full", title: "Full screen", full_screen: true, ..OPEN },
+    Top { id: "tp-full-closed", heading: "tp-h-full-closed", title: "Full screen, the panel closed", panel: None, full_screen: true, ..OPEN },
 ];
 
 fn key(id: &str, what: &str) -> SharedString {
@@ -141,8 +174,9 @@ fn strip(id: &str, tabs: Tabs, cx: &App) -> AnyElement {
                 .child(edge().right(px(0.)).child(HiddenTabsChip::new(key(id, "hidden-right"), StripSide::Right, right).over_tabs()))
                 .into_any_element()
         }
-        Tabs::None => div().flex_none().w_1().into_any_element(),
+        Tabs::None | Tabs::NotConnected => div().flex_none().w_1().into_any_element(),
     };
+    let connected = tabs != Tabs::NotConnected;
     h_flex()
         .id(key(id, "tabs"))
         .test_support()
@@ -150,23 +184,72 @@ fn strip(id: &str, tabs: Tabs, cx: &App) -> AnyElement {
         .h(TAB_HEIGHT)
         .items_center()
         .child(row)
-        .child(IconButton::in_title_bar(key(id, "new"), AppIcon::Add, "New query tab"))
-        .child(div().flex_none().ml(rems(-4. / 15.)).child(bar_chevron_button(key(id, "new-menu"), IconName::ChevronDown).accessibility_label("New tab menu")))
+        .child(IconButton::in_title_bar(key(id, "new"), AppIcon::Add, if connected { "New query tab" } else { "Pick a connection" }))
+        .when(connected, |strip| {
+            let menu = bar_chevron_button(key(id, "new-menu"), IconName::ChevronDown).accessibility_label("New tab menu");
+            strip.child(div().flex_none().ml(rems(-4. / 15.)).child(menu))
+        })
         .into_any_element()
 }
 
-/// The bar's right end, which doesn't change.
-fn bar_end(id: &str, count: usize, cx: &App) -> AnyElement {
+/// The tab list's button; its words say how many tabs there are.
+fn tab_list(top: &Top) -> Option<IconButton> {
+    let said = match top.tabs {
+        Tabs::NotConnected => return None,
+        Tabs::None => "Tab list · no tab open".to_string(),
+        tabs => format!("Tab list · {} tabs", tabs.count()),
+    };
+    Some(IconButton::in_title_bar(key(top.id, "list"), AppIcon::TabList, "Tab list").tooltip(said).pressed(top.listing).expanded(top.listing))
+}
+
+/// The list open under its button; `from`: the button's left edge.
+fn listing(id: &str, from: Pixels, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let row = |what: &str, name: &'static str, front: bool| {
+        h_flex()
+            .id(key(id, &format!("list-{what}")))
+            .w_full()
+            .h(rems(1.75))
+            .px(rems(0.5))
+            .gap(rems(0.5))
+            .items_center()
+            .text_sm()
+            .child(div().flex_none().w(rems(0.8)).children(front.then(|| Icon::new(IconName::Check).xsmall())))
+            .child(tab_icon_box(tab_kind_icon(AppIcon::Table, TabKind::Table, true, cx)))
+            .child(name)
+    };
+    v_flex()
+        .id(key(id, "listing"))
+        .test_support()
+        .absolute()
+        .top(TITLE_BAR_HEIGHT)
+        .left(from)
+        .w(rems(20.))
+        .p_1()
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius)
+        .shadow_md()
+        .child(h_flex().w_full().h(rems(1.75)).px(rems(0.5)).gap(rems(0.5)).items_center().text_sm().text_color(muted).child(Icon::new(AppIcon::Search).xsmall()).child("Find a tab on Shop"))
+        .children(FEW.iter().enumerate().map(|(n, name)| row(name, *name, n == 0)))
+        .child(div().w_full().my_1().h(px(1.)).bg(theme.border))
+        .child(div().px(rems(0.5)).text_xs().text_color(muted).child("Recently closed"))
+        .child(row("closed", "refunds", false))
+        .into_any_element()
+}
+
+/// The bar's right end: the window's own two.
+fn bar_end(id: &str) -> AnyElement {
     h_flex()
+        .id(key(id, "end"))
+        .test_support()
         .flex_none()
         .items_center()
         .gap_0p5()
         .pr_2()
-        .child(Label::new(count.to_string()).id(key(id, "count")).text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground))
-        .child(IconButton::in_title_bar(key(id, "list"), AppIcon::TabList, "Tab list"))
-        .child(IconButton::in_title_bar(key(id, "more"), AppIcon::More, "More"))
-        .child(div().mx_1().w(px(1.)).h(rems(1.125)).bg(theme.border))
         .child(IconButton::in_title_bar(key(id, "details"), AppIcon::Inspector, "Table details"))
         .child(IconButton::in_title_bar(key(id, "preferences"), AppIcon::Preferences, "Preferences"))
         .into_any_element()
@@ -177,17 +260,13 @@ fn title_bar(top: &Top, window: &Window, cx: &App) -> AnyElement {
     let id = top.id;
     let open = top.panel.is_some();
     let line = top.panel.map(|width| jnana_ui::RAIL_WIDTH + rems(width).to_pixels(window.rem_size()));
-    let count = match top.tabs {
-        Tabs::Few => FEW.len(),
-        Tabs::Many => MANY.len(),
-        Tabs::None => 0,
-    };
     let start = BarStart::new(key(id, "start"))
         .window_buttons(!top.full_screen)
         .panel_line(line)
         .control(IconButton::in_title_bar(key(id, "toggle"), AppIcon::Sidebar, if open { "Hide sidebar" } else { "Show sidebar" }).pressed(open))
         .control(IconButton::in_title_bar(key(id, "back"), AppIcon::Back, "Back"))
-        .control(IconButton::in_title_bar(key(id, "forward"), AppIcon::Forward, "Forward").disabled_because("nothing to go forward to"));
+        .control(IconButton::in_title_bar(key(id, "forward"), AppIcon::Forward, "Forward").disabled_because("nothing to go forward to"))
+        .for_tabs(tab_list(top));
     h_flex()
         .relative()
         .flex_none()
@@ -200,12 +279,13 @@ fn title_bar(top: &Top, window: &Window, cx: &App) -> AnyElement {
         // On the bar's hairline row, as the app stands its tabs.
         .child(div().relative().top(px(1.)).h_full().flex().flex_none().items_end().child(strip(id, top.tabs, cx)))
         .child(div().flex_1())
-        .child(bar_end(id, count, cx))
+        .child(bar_end(id))
         .when(!top.full_screen, |bar| bar.child(window_buttons(id, cx)))
         .into_any_element()
 }
 
-fn rail(id: &str, open: bool, cx: &App) -> AnyElement {
+fn rail(top: &Top, cx: &App) -> AnyElement {
+    let (id, open, connected) = (top.id, top.panel.is_some(), top.tabs != Tabs::NotConnected);
     let theme = cx.theme();
     v_flex()
         .flex_none()
@@ -218,15 +298,16 @@ fn rail(id: &str, open: bool, cx: &App) -> AnyElement {
         .bg(theme.sidebar)
         .border_r_1()
         .border_color(theme.border)
-        .child(IconButton::in_rail(key(id, "rail-connections"), AppIcon::Connections, "Connections"))
-        .child(IconButton::in_rail(key(id, "rail-database"), AppIcon::Database, "Database").pressed(open))
+        .child(IconButton::in_rail(key(id, "rail-connections"), AppIcon::Connections, "Connections").pressed(open && !connected))
+        .child(IconButton::in_rail(key(id, "rail-database"), AppIcon::Database, "Database").pressed(open && connected))
         .child(IconButton::in_rail(key(id, "rail-scripts"), AppIcon::Scripts, "Scripts"))
         .child(IconButton::in_rail(key(id, "rail-agent"), AppIcon::Agent, "Agent"))
         .into_any_element()
 }
 
-/// The top of the Database panel, under the connection's header.
-fn panel(id: &str, width: f32, cx: &App) -> AnyElement {
+/// The top of the Database panel, under the connection's header; with no
+/// connection, of the Connections panel.
+fn panel(id: &str, width: f32, connected: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let name = ListRow::new(key(id, "connection"), "Shop")
         .summary(Tone::Muted, "localhost:5432/shop")
@@ -250,17 +331,20 @@ fn panel(id: &str, width: f32, cx: &App) -> AnyElement {
         .pr(rems(0.7))
         .border_b_1()
         .border_color(theme.border)
-        .child(div().flex_1().min_w_0().child(Label::new("Database").id(key(id, "panel-name")).truncate().text_size(rems(14. / 15.)).font_weight(FontWeight::SEMIBOLD)))
+        .child(div().flex_1().min_w_0().child(Label::new(if connected { "Database" } else { "Connections" }).id(key(id, "panel-name")).truncate().text_size(rems(14. / 15.)).font_weight(FontWeight::SEMIBOLD)))
         .child(IconButton::in_bar(key(id, "panel-filter"), AppIcon::Filter, "Filter"))
         .child(IconButton::in_bar(key(id, "panel-refresh"), AppIcon::Refresh, "Refresh"));
-    let rows = FEW.iter().map(|name| ListRow::new(key(id, &format!("row-{name}")), *name).leading(ObjectMark::table(ObjectKind::Table)));
+    let rows: Vec<ListRow> = match connected {
+        true => FEW.iter().map(|name| ListRow::new(key(id, &format!("row-{name}")), *name).leading(ObjectMark::table(ObjectKind::Table))).collect(),
+        false => ["Shop", "Reports"].iter().map(|name| ListRow::new(key(id, &format!("row-{name}")), *name).leading(ObjectMark::engine(EngineMark::Postgres))).collect(),
+    };
     v_flex()
         .flex_none()
         .w(rems(width))
         .h_full()
         .overflow_hidden()
         .bg(theme.sidebar)
-        .child(header)
+        .when(connected, |panel| panel.child(header))
         .child(bar)
         .child(v_flex().w_full().px(rems(0.5)).py(rems(0.25)).children(rows))
         .into_any_element()
@@ -284,6 +368,10 @@ fn documents(id: &str, tabs: Tabs, cx: &App) -> AnyElement {
             )
             .into_any_element();
     }
+    if tabs == Tabs::NotConnected {
+        // The first page is the board `start-view`'s.
+        return div().flex_1().into_any_element();
+    }
     let table = if tabs == Tabs::Many { "products" } else { "orders" };
     let path = h_flex()
         .flex_none()
@@ -300,18 +388,23 @@ fn documents(id: &str, tabs: Tabs, cx: &App) -> AnyElement {
 /// The window's top in one state, cut a little under the bar.
 fn window_top(top: &Top, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let height = if top.tabs == Tabs::None { 15. } else { 10. };
+    let height = if top.tabs == Tabs::None || top.listing { 15. } else { 10. };
+    let connected = top.tabs != Tabs::NotConnected;
+    let line = top.panel.map(|width| jnana_ui::RAIL_WIDTH + rems(width).to_pixels(window.rem_size()));
+    // The button ends 0.7 rem before the line and is 1.6 rem wide.
+    let list = line.filter(|_| top.listing).map(|line| listing(top.id, line - rems(2.3).to_pixels(window.rem_size()), cx));
     let body = h_flex()
         .w_full()
         .h(rems(height))
         .overflow_hidden()
         .items_start()
-        .child(rail(top.id, top.panel.is_some(), cx))
-        .children(top.panel.map(|width| panel(top.id, width, cx)))
+        .child(rail(top, cx))
+        .children(top.panel.map(|width| panel(top.id, width, connected, cx)))
         // The panel's border line, as its resize handle draws it.
         .when(top.panel.is_some(), |body| body.child(div().id(key(top.id, "line")).test_support().flex_none().w(px(1.)).h_full().bg(theme.border)))
         .child(documents(top.id, top.tabs, cx));
     v_flex()
+        .relative()
         .w(rems(83.))
         .flex_none()
         .overflow_hidden()
@@ -320,6 +413,7 @@ fn window_top(top: &Top, window: &Window, cx: &App) -> AnyElement {
         .border_color(theme.border)
         .child(title_bar(top, window, cx))
         .child(body)
+        .children(list)
         .into_any_element()
 }
 
@@ -358,6 +452,34 @@ mod tests {
                 let (line, start, tabs) = (at("line"), at("start"), at("tabs"));
                 assert!((start.right() - line.right()).abs() <= px(0.5), "{}: the bar's line {start:?} over the panel's {line:?}", top.id);
                 assert!((tabs.left() - line.right()).abs() <= px(0.5), "{}: the tabs {tabs:?} from the line {line:?}", top.id);
+            }
+        })
+        .expect("the window is open");
+    }
+
+    /// The tab list stands over the panel's last button, clear of Forward at
+    /// every width, and only where there is a connection.
+    #[gpui_kit::test]
+    fn the_tab_list_stands_in_the_panels_last_column(cx: &mut TestAppContext) {
+        crate::tests::setup(cx);
+        let window = crate::tests::open(&TABS_FROM_PANEL, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            for top in &STATES {
+                let at = |what: &str| window.find(key(top.id, what)).bounds();
+                if top.tabs == Tabs::NotConnected {
+                    assert!(window.try_find(key(top.id, "list")).is_none(), "{}", top.id);
+                    continue;
+                }
+                let list = at("list");
+                assert!(list.left() > at("forward").right() && list.right() < at("tabs").left(), "{}: {list:?}", top.id);
+                if top.panel.is_some() {
+                    let refresh = at("panel-refresh");
+                    assert!((list.center().x - refresh.center().x).abs() <= px(0.5), "{}: {list:?} over {refresh:?}", top.id);
+                }
+                if top.listing {
+                    assert!((at("listing").left() - list.left()).abs() <= px(1.), "under its button, from its left edge");
+                }
             }
         })
         .expect("the window is open");
