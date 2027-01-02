@@ -376,6 +376,10 @@ fn a_card_left_by_code_that_returned_closes(cx: &mut TestAppContext) {
 /// that finish, and writes always allowed.
 fn always_allowed(ui: &Ui, cx: &mut TestAppContext) -> (Entity<TerminalTab>, Sent) {
     let (tab, sent) = setup(ui, cx);
+    // As the service does: what ends a transaction is followed, before any
+    // event is pushed.
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::follow_registry_for_test(window, workspace, cx));
     let seen = sent.clone();
     ui.act(cx, |_, cx| {
         tab.update(cx, |t, _| {

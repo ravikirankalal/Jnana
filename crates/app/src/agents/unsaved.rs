@@ -75,15 +75,27 @@ fn token_of(client: ClientId, cx: &App) -> Option<String> {
     Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client))
 }
 
+/// The transaction open on `key` as the session itself has it: a run's answer
+/// can be here before the registry has heard (Oracle opens one only as its
+/// first write finishes). The registry's where no session is at hand
+/// (headless tests).
 fn open_on(key: SessionKey, cx: &App) -> Option<TxnId> {
-    ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id)
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    match registry.user_session(key) {
+        Some(session) => session.snapshot().txn.map(|t| t.id),
+        None => registry.txn(key).map(|t| t.id),
+    }
 }
 
 /// `client` is sending `sql`, a write, a COMMIT or a ROLLBACK, from `tab` on
 /// its session `key`.
 pub(super) fn sending(client: ClientId, tab: EntityId, key: Option<SessionKey>, sql: &str, engine: Engine, cx: &mut App) {
     let (Some(key), Some(token)) = (key, token_of(client, cx)) else { return };
-    let txn = open_on(key, cx);
+    // With nothing open, the one noted still stands until its end is heard
+    // of (`ended` takes it away): rolled back this instant, it is still the
+    // agent's to be told of.
+    let noted = cx.try_global::<Unsaved>().and_then(|u| u.wrote.get(&key)).filter(|w| w.token == token).and_then(|w| w.txn);
+    let txn = open_on(key, cx).or(noted);
     let statements = jnana_db::sql::split_statements(sql, engine);
     let rollback = statements.iter().rposition(|s| is_rollback(s));
     // With nothing open yet, only a ROLLBACK that nothing is written after

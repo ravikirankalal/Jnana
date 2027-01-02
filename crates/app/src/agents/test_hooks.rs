@@ -209,9 +209,25 @@ pub fn call_tool_told_for_test(
     call_for_test(window, workspace, tool, args, true, cx)
 }
 
-/// [`call_tool_told_for_test`] has begun following the registry.
+/// The registry is followed already.
 struct FollowingForTest;
 impl gpui_kit::Global for FollowingForTest {}
+
+/// Follows what ends a transaction and what changes between calls, as the
+/// service does from its start: for a test that pushes session events and
+/// calls tools without the told form.
+#[doc(hidden)]
+pub fn follow_registry_for_test(window: gpui_kit::AnyWindowHandle, workspace: Entity<crate::Workspace>, cx: &mut App) {
+    if cx.try_global::<FollowingForTest>().is_some() {
+        return;
+    }
+    let startup = cx.new(|_| crate::startup::Startup::of_workspace(workspace));
+    let target = super::Target { window, startup };
+    cx.set_global(FollowingForTest);
+    session_state::news::start(&target, cx);
+    let registry = jnana_connections::ConnectionRegistry::global(cx);
+    cx.subscribe(&registry, move |_, event: &jnana_connections::RegistryEvent, cx| super::wait_tools::on_registry(event, &target, cx)).detach();
+}
 
 fn call_for_test(
     window: gpui_kit::AnyWindowHandle,
@@ -226,14 +242,8 @@ fn call_for_test(
     }
     let startup = cx.new(|_| crate::startup::Startup::of_workspace(workspace));
     let target = super::Target { window, startup };
-    // As the service does from its start: what ends a transaction, and what
-    // changes between calls, is followed.
-    if told && cx.try_global::<FollowingForTest>().is_none() {
-        cx.set_global(FollowingForTest);
-        session_state::news::start(&target, cx);
-        let registry = jnana_connections::ConnectionRegistry::global(cx);
-        let t = target.clone();
-        cx.subscribe(&registry, move |_, event: &jnana_connections::RegistryEvent, cx| super::wait_tools::on_registry(event, &t, cx)).detach();
+    if told {
+        follow_registry_for_test(window, target.startup.read(cx).workspace().expect("the workspace"), cx);
     }
     let tool = tool.to_string();
     cx.spawn(async move |cx| {

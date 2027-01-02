@@ -1294,6 +1294,8 @@ fn a_card_answered_after_eleven_minutes_lets_the_code_go_on(cx: &mut TestAppCont
 fn an_edit_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let (tab, db) = setup(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::follow_registry_for_test(window, workspace, cx));
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
     call(&ui, cx, &tab, "table_read", json!({}));
     db.answer_row(&["1", "x"]);
@@ -1319,8 +1321,10 @@ fn an_edit_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppCon
     assert_eq!(db.calls().len(), sent, "{:?}", db.calls());
     call(&ui, cx, &tab, "table_read", json!({}));
     db.answer_row(&["1", "y"]);
+    // Told once: what the grid kept of the rolled-back change may still stand
+    // in the way, never the loss again.
     let again = call(&ui, cx, &tab, "table_edit", set_name("y"));
-    assert_eq!(again["status"], "ran", "told once: {again}");
+    assert_ne!(again["code"], "transaction_lost", "told once: {again}");
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
 }
 

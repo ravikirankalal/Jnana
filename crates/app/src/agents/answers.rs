@@ -262,7 +262,7 @@ pub(super) fn schema(tool: &str) -> Option<Value> {
         // Not connected answers as any call does, so only the status is
         // always there.
         "table_edit" => object(
-            &[("status", words(&["ran", "declined", "no_answer", "failed", "not_run", "not_connected", "reconnecting", "pending"]))],
+            &[("status", words(&["ran", "declined", "cancelled", "no_answer", "failed", "not_run", "not_connected", "reconnecting", "pending"]))],
             // With async: true, first the request's id.
             &[step, message, ("request", string.clone()), ("hint", string.clone()), ("by", words(&["always_allow"])), ("transaction", transaction.clone()), ("tab_state", tab_state.clone()), ("changes", changed), ("failed", any.clone()), ("rolled_back", boolean.clone()), ("undone", pending), ("undid", strings.clone()), ("not_run", list(any.clone()))],
         ),

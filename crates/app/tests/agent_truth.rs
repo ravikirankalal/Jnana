@@ -32,6 +32,8 @@ fn hold(ui: &Ui, cx: &mut TestAppContext) {
 fn file_run_after_a_rollback(cx: &mut TestAppContext, text: &str, cause: jnana_db::RollbackCause, lost: bool) {
     let ui = boot(cx);
     hold(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::follow_registry_for_test(window, workspace, cx));
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
     ui.press(cx, "ctrl-`");
     let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
