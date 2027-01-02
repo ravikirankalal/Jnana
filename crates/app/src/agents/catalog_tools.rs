@@ -12,7 +12,7 @@ use jnana_db::{ForeignKey, MetaRequest};
 use serde_json::{Value, json};
 
 use super::errors::{AgentError, Code, bad_args, err};
-use super::object_tools::{catalog_error, catalog_target, describe_one, find, say_read, source_of};
+use super::object_tools::{catalog_error, catalog_target, describe_one, find, say_read, seen_failing, source_of};
 use super::tools::{Res, resolve_connection, str_arg};
 use super::{ClientId, Target};
 
@@ -110,7 +110,6 @@ async fn search_columns(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
         return Err(bad_args("query", "\"query\" (words of a column name) or \"types\" is required"));
     }
     let (connection, tab) = cx.update(|cx| catalog_target(client, args, cx))?;
-    let source = source_of(connection, cx)?;
     // One schema: the one named, else the terminal's current one (every
     // schema can be huge on Oracle; the connection's with no terminal); "*"
     // searches them all.
@@ -123,7 +122,9 @@ async fn search_columns(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
             registry.current_schema(key).map(|s| s.to_string())
         }),
     };
-    let columns = source.all_columns(schema.as_deref(), MetaRequest::now(None)).await.map_err(catalog_error)?;
+    let read = async { source_of(connection, cx)?.all_columns(schema.as_deref(), MetaRequest::now(None)).await.map_err(catalog_error) }.await;
+    let wanted = if query.is_empty() { format!("Search columns of type {}", types.join(", ")) } else { format!("Search columns for “{query}”") };
+    let columns = seen_failing(client, connection, tab.as_ref(), &wanted, read, args, t, cx)?;
     let hits: Vec<Value> = columns
         .iter()
         .filter(|(_, _, c)| column_matches(&c.name, &c.data_type, &words, &types))
@@ -145,11 +146,16 @@ async fn relations(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let name = str_arg(args, "object").ok_or_else(|| bad_args("object", "\"object\" is required: a table, as name or schema.name"))?.to_string();
     let depth = args.get("depth").and_then(Value::as_u64).unwrap_or(1);
     let (connection, tab) = cx.update(|cx| catalog_target(client, args, cx))?;
-    let source = source_of(connection, cx)?;
-    let all = source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
-    let object = find(&all, &name).cloned().ok_or_else(|| bad_args("object", format!("no table or view {name}; search_objects finds names")))?;
-    // Every schema: what references it may live in another one.
-    let keys = source.foreign_keys(None, MetaRequest::now(None)).await.map_err(catalog_error)?;
+    let read = async {
+        let source = source_of(connection, cx)?;
+        let all = source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
+        let object = find(&all, &name).cloned().ok_or_else(|| bad_args("object", format!("no table or view {name}; search_objects finds names")))?;
+        // Every schema: what references it may live in another one.
+        let keys = source.foreign_keys(None, MetaRequest::now(None)).await.map_err(catalog_error)?;
+        Ok::<_, AgentError>((object, keys))
+    }
+    .await;
+    let (object, keys) = seen_failing(client, connection, tab.as_ref(), &format!("Look up the relations of {name}"), read, args, t, cx)?;
     let edges: Vec<Edge> = keys.iter().map(Edge::from).collect();
     let full = format!("{}.{}", object.schema, object.name);
     let (references, referenced_by) = around(&edges, &full, depth);

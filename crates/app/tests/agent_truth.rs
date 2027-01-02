@@ -124,6 +124,22 @@ fn a_catalog_read_with_no_terminal_is_seen_and_names_its_connection(cx: &mut Tes
         steps.read(cx).entries(id).iter().any(|e| e.title == "Searched for “ord”" && e.reason == "Find the orders table" && e.outcome.as_deref() == Some("1 found") && e.step.is_some())
     });
     assert!(seen, "its line is in Agent activity");
+    // One that fails has its line too, in the words the agent got, and no
+    // second one.
+    let lines = |cx: &mut TestAppContext| cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).read(cx).entries(id).len());
+    let before = lines(cx);
+    let out = answer(&ui, cx, "describe", json!({ "object": "ordes", "reason": "Read its columns" }));
+    let message = out["message"].as_str().unwrap_or_default().to_string();
+    assert!(message.contains("no table or view ordes"), "{out}");
+    assert_eq!(lines(cx), before + 1, "one line for the call");
+    let failed = cx.update(|cx| {
+        let steps = jnana::agent_steps::AgentSteps::global(cx);
+        let steps = steps.read(cx);
+        let ix = steps.entries(id).len() - 1;
+        let e = &steps.entries(id)[ix];
+        e.title == "Describe ordes" && e.outcome.as_deref() == Some("failed") && e.reason == "Read its columns" && steps.told(id, ix).is_some_and(|t| t.failed && t.sub == message)
+    });
+    assert!(failed, "the failed read's line");
 }
 
 fn call(ui: &Ui, cx: &mut TestAppContext, tool: &str, args: Value) -> Task<Result<Value, Value>> {

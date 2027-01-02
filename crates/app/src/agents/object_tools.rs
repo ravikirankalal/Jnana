@@ -18,7 +18,7 @@ use super::collab_tools::begin_step;
 use super::errors::{AgentError, Code, bad_args, err};
 use super::tools::{Res, own_terminal, str_arg};
 use super::{ClientId, Hub, Target};
-use crate::agent_steps::{AgentState, AgentSteps, Entry};
+use crate::agent_steps::{AgentState, AgentSteps, Entry, Told};
 
 /// Matches `search_objects` returns at most.
 const MAX_MATCHES: usize = 50;
@@ -55,14 +55,37 @@ pub(super) fn catalog_target(client: ClientId, args: &Value, cx: &mut App) -> Re
 /// there, else a step of its own on the connection. No read goes unseen.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn say_read(client: ClientId, connection: Uuid, tab: Option<&Entity<TerminalTab>>, title: &str, found: String, args: &Value, out: &mut Value, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
-    let reason = str_arg(args, "reason").unwrap_or("").to_string();
     out["connection"] = json!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).profile(connection).map(super::tools::agent_name)));
-    let step = match tab {
+    let (step, _) = read_step(client, connection, tab, title, found, args, t, cx)?;
+    out["step"] = json!(step);
+    Ok(())
+}
+
+/// A catalog read's `result`: one that failed has its line too, as a failed
+/// step's, in the words its answer gives. (One that answered has its line
+/// from [`say_read`].)
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seen_failing<T>(client: ClientId, connection: Uuid, tab: Option<&Entity<TerminalTab>>, title: &str, result: Result<T, AgentError>, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<T, AgentError> {
+    let error = match result {
+        Ok(read) => return Ok(read),
+        Err(error) => error,
+    };
+    let (_, ix) = read_step(client, connection, tab, title, "failed".into(), args, t, cx)?;
+    let told = Told { sub: error.message.clone(), answer: error.to_json().to_string(), at: chrono::Local::now(), failed: true };
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.set_told(connection, ix, told, cx)));
+    Err(error)
+}
+
+/// The step of a catalog read: its number and its entry.
+#[allow(clippy::too_many_arguments)]
+fn read_step(client: ClientId, connection: Uuid, tab: Option<&Entity<TerminalTab>>, title: &str, outcome_said: String, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(u32, usize), AgentError> {
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    Ok(match tab {
         Some(tab) => {
             super::tools::show_tab(tab, t, cx)?;
             let (step, ix) = begin_step(tab, RunBy::Agent, title, &reason, AgentState::Idle, cx);
-            outcome(tab, ix, found, cx);
-            step
+            outcome(tab, ix, outcome_said, cx);
+            (step, ix)
         }
         None => cx.update(|cx| {
             let hub = Hub::global(cx).read(cx);
@@ -71,15 +94,13 @@ pub(super) fn say_read(client: ClientId, connection: Uuid, tab: Option<&Entity<T
                 s.set_agent(connection, &agent, cx);
                 s.arrive(connection, cx);
                 let step = s.next_step(connection);
-                let entry = Entry { step: Some(step), by: RunBy::Agent, actor: Some(agent.clone()), agent_name: label, title: title.to_string(), reason: reason.clone(), outcome: Some(found), ..Entry::default() };
+                let entry = Entry { step: Some(step), by: RunBy::Agent, actor: Some(agent.clone()), agent_name: label, title: title.to_string(), reason: reason.clone(), outcome: Some(outcome_said), ..Entry::default() };
                 (step, s.push(connection, entry, cx))
             });
             super::record::claim(args, connection, ix, cx);
-            step
+            (step, ix)
         }),
-    };
-    out["step"] = json!(step);
-    Ok(())
+    })
 }
 
 /// The catalog of `connection`.
@@ -129,10 +150,16 @@ const MAX_DESCRIBE: usize = 20;
 async fn describe(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let names = describe_names(args)?;
     let (connection, tab) = cx.update(|cx| catalog_target(client, args, cx))?;
-    let source = source_of(connection, cx)?;
-    let all = source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
-    if args.get("objects").is_none_or(Value::is_null) {
-        let mut out = describe_one(&source, &all, &names[0]).await?;
+    let one = args.get("objects").is_none_or(Value::is_null);
+    let read = async {
+        let source = source_of(connection, cx)?;
+        let all = source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
+        let single = if one { Some(describe_one(&source, &all, &names[0]).await?) } else { None };
+        Ok::<_, AgentError>((source, all, single))
+    }
+    .await;
+    let (source, all, single) = seen_failing(client, connection, tab.as_ref(), &format!("Describe {}", names.join(", ")), read, args, t, cx)?;
+    if let Some(mut out) = single {
         let title = format!("Described {}.{}", out["schema"].as_str().unwrap_or(""), out["name"].as_str().unwrap_or(""));
         let found = format!("{} columns", out["columns"].as_array().map_or(0, Vec::len));
         say_read(client, connection, tab.as_ref(), &title, found, args, &mut out, t, cx)?;
@@ -227,7 +254,9 @@ async fn search_objects(client: ClientId, args: &Value, t: &Target, cx: &mut Asy
     let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let (connection, tab) = cx.update(|cx| catalog_target(client, args, cx))?;
-    let all = source_of(connection, cx)?.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)?;
+    let read = async { source_of(connection, cx)?.list_objects(MetaRequest::now(None)).await.map_err(catalog_error) }.await;
+    let wanted = if query.is_empty() { "List tables and views".to_string() } else { format!("Search for “{query}”") };
+    let all = seen_failing(client, connection, tab.as_ref(), &wanted, read, args, t, cx)?;
     let hits: Vec<&DbObject> = all
         .iter()
         .filter(|o| {
