@@ -675,6 +675,7 @@ mod tests {
             block: None,
             agent: "RaviBot".into(),
             waited: None,
+            ended_by: None,
         }
     }
 
