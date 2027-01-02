@@ -973,7 +973,8 @@ fn a_step_along_the_trail_is_told_and_stops_the_next_call(cx: &mut TestAppContex
 }
 
 /// The user takes back the agent's only change: the transaction that held it
-/// is closed, and the agent's next edit asks as usual, waiting on nobody.
+/// is closed. The agent's next edit is told once that its change was rolled
+/// back; the one after asks as usual, waiting on nobody.
 #[gpui_kit::test]
 fn after_the_user_undoes_the_agents_only_change_its_next_edit_goes_on(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -988,6 +989,8 @@ fn after_the_user_undoes_the_agents_only_change_its_next_edit_goes_on(cx: &mut T
     ui.click(cx, "undo-row-1");
     pump(&ui, cx, |_| db.calls().iter().any(|c| c.starts_with("roll back")));
     assert!(!controls.read_with(cx, |c, _| c.agent_users_hand()), "nothing open is nobody's");
+    let told = call(&ui, cx, &tab, "table_edit", set_name("x"));
+    assert_eq!(told["code"], "transaction_lost", "{told}");
     let task = asked(&ui, cx, &tab, "x");
     db.answer_row(&["1", "x"]);
     ui.click(cx, "table-agent-card-allow");

@@ -425,12 +425,15 @@ pub(super) async fn connect_tab(client: ClientId, tab: &Entity<jnana_query::Quer
         }
         let registry = ConnectionRegistry::global(cx).read(cx);
         let production = registry.profile(connection).is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
-        let connect = !registry.is_lost(connection)
-            && !registry.waits_for_keychain(connection)
-            && match registry.status(connection) {
-                ConnStatus::Failed(_) => true,
-                ConnStatus::Idle => production || f.is_held(),
-                _ => false,
+        let connect = !registry.waits_for_keychain(connection)
+            && if registry.is_lost(connection) {
+                reconnects_for_call(registry, connection)
+            } else {
+                match registry.status(connection) {
+                    ConnStatus::Failed(_) => true,
+                    ConnStatus::Idle => production || f.is_held(),
+                    _ => false,
+                }
             };
         Some((connection, connect))
     })?;
@@ -439,6 +442,13 @@ pub(super) async fn connect_tab(client: ClientId, tab: &Entity<jnana_query::Quer
     }
     cx.update(|cx| tab.update(cx, |t, cx| t.set_held(false, cx)));
     None
+}
+
+/// Whether a call on a file or table tab reconnects a lost connection first,
+/// as `run` does for its terminal: all of it is lost, and it isn't one whose
+/// Reconnect is the user's to press (a Manual profile).
+pub(super) fn reconnects_for_call(registry: &ConnectionRegistry, connection: Uuid) -> bool {
+    super::tools::connection_lost(registry, connection) && registry.profile(connection).is_none_or(|p| p.reconnect != jnana_db::ReconnectMode::Manual)
 }
 
 fn name_of(connection: Uuid, cx: &App) -> String {

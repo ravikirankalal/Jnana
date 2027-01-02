@@ -64,10 +64,11 @@ pub(super) async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &
     // (the table's schema is read from it).
     let idle = cx.update(|cx| {
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        !registry.is_lost(connection)
-            && !registry.waits_for_keychain(connection)
-            && matches!(registry.status(connection), jnana_connections::ConnStatus::Idle | jnana_connections::ConnStatus::Failed(_))
-            && registry.metadata(connection).is_none()
+        !registry.waits_for_keychain(connection)
+            && (crate::agents::reconnect::reconnects_for_call(registry, connection)
+                || !registry.is_lost(connection)
+                    && matches!(registry.status(connection), jnana_connections::ConnStatus::Idle | jnana_connections::ConnStatus::Failed(_))
+                    && registry.metadata(connection).is_none())
     });
     if idle && let Some(e) = crate::agents::reconnect::connect_for_call(client, connection, &reason, cx).await {
         return Err(e);

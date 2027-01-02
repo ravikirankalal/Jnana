@@ -727,7 +727,8 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     if waiting {
         cx.update(|cx| {
             let f = file.read(cx);
-            if let (Some(key), Some(connection)) = (f.session_key(cx), f.connection(cx)) {
+            // The session its run used: a file tab may have given it back.
+            if let (Some(key), Some(connection)) = (f.own_session_key(cx), f.connection(cx)) {
                 crate::agents::held_commits::waits(key, connection, ix, "waits for the user", cx);
             }
         });

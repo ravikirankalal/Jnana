@@ -921,12 +921,19 @@ pub(crate) fn not_run_outcome(answer: &Value) -> String {
     }
 }
 
+/// Whether the connection itself is lost: every session of it that counts.
+/// Not one tab's lost session among live ones: that tab's run opens a session
+/// again, as the user's own press does.
+pub(super) fn connection_lost(registry: &ConnectionRegistry, connection: Uuid) -> bool {
+    registry.is_lost(connection) && registry.own_link(connection) == Some(jnana_db::Link::Lost)
+}
+
 /// The same for a file's or table's run on `connection`'s shared session
 /// (run_file, open_table, table_read): lost, or still connecting.
 pub(super) fn connection_not_connected(connection: Uuid, not_run: Value, cx: &App) -> Option<Value> {
     let registry = ConnectionRegistry::global(cx).read(cx);
     let name = registry.profile(connection).map(|p| p.display_name()).unwrap_or_default();
-    if registry.is_lost(connection) {
+    if connection_lost(registry, connection) {
         return Some(json!({
             "status": "not_connected",
             "connection": name,

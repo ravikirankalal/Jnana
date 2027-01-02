@@ -628,6 +628,15 @@ async fn end_empty(tab: gpui_kit::EntityId, key: SessionKey, txn: jnana_db::TxnI
     let done = out["status"] != "still_open";
     if done {
         out["ended_by"] = json!("agent");
+        // Not the user's words: Jnana sent it for the agent, and `last`
+        // keeps saying so (MySQL, MariaDB: the end is the session's
+        // "user" one, with no statement of the agent's running).
+        out["why"] = json!("you asked Jnana to roll it back (wait_transaction with rollback: true)");
+        cx.update(|cx| {
+            if let Some(e) = cx.default_global::<Txns>().ended.get_mut(&key).filter(|e| e.txn == txn && e.ended_by == "user") {
+                e.ended_by = "agent";
+            }
+        });
         let lost = if known { ", so nothing was lost" } else { "" };
         out["message"] = json!(format!("Rolled back at your request, without a card: {why}{lost}."));
     } else {

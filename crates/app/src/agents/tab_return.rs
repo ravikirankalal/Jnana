@@ -353,7 +353,9 @@ async fn file(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut A
             // As open_table: a connection not open is connected for the call.
             let idle = cx.update(|cx| {
                 let registry = ConnectionRegistry::global(cx).read(cx);
-                !registry.is_lost(connection) && !registry.waits_for_keychain(connection) && matches!(registry.status(connection), ConnStatus::Idle | ConnStatus::Failed(_)) && registry.metadata(connection).is_none()
+                !registry.waits_for_keychain(connection)
+                    && (super::reconnect::reconnects_for_call(registry, connection)
+                        || !registry.is_lost(connection) && matches!(registry.status(connection), ConnStatus::Idle | ConnStatus::Failed(_)) && registry.metadata(connection).is_none())
             });
             if idle && let Some(e) = super::reconnect::connect_for_call(client, connection, &reason, cx).await {
                 return Err(e);
