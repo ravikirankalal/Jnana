@@ -472,30 +472,36 @@ impl Workspace {
 
     /// Before connection `id` closes: everything typed in it is put on disk.
     /// Pending edits are written to their files, untitled text to new drafts
-    /// (the older draft goes only once the new one is there) and each
-    /// terminal with its unrun prompt. A file whose edits can't be written
-    /// is left to the question, which names it. `Err` says what could not be
-    /// kept: the connection must then stay open.
+    /// (the older draft goes only once the session file names the new one),
+    /// so is the text of a file changed on disk, and each terminal with its
+    /// unrun prompt. A file whose save fails is left to the question, which
+    /// names it. `Err` says what could not be kept: the connection must then
+    /// stay open.
     pub(super) fn keep_typed(&mut self, id: Uuid, cx: &mut Context<Self>) -> Result<(), String> {
         let tabs: Vec<Entity<QueryTab>> = self.conns.get(id).map(|c| c.strip()).unwrap_or_default();
+        // Drafts no tab has any more: they go once the session file has let
+        // go of them.
+        let mut replaced = Vec::new();
         for q in tabs {
             let tab = q.read(cx);
             if tab.table_target().is_some() {
                 continue;
             }
-            if scripts::tab_file(&q, cx).is_some() {
+            let file = scripts::tab_file(&q, cx);
+            // A file changed on disk is never written over: as at quit, the
+            // draft keeps the text, with the file's path.
+            let held = file.clone().filter(|_| tab.changed_on_disk());
+            if file.is_some() && held.is_none() {
                 if tab.is_unsaved(cx) && !tab.edits_unsavable(cx) {
                     let title = tab.title();
                     scripts::save_now(&q, cx).map_err(|e| format!("{title} couldn\u{2019}t be saved ({e})."))?;
                 }
                 // Its file has the text now.
-                if let Some(old) = self.leave_drafts.remove(&q.entity_id()) {
-                    restore::drafts::remove(&old, cx);
-                }
+                replaced.extend(self.leave_drafts.remove(&q.entity_id()));
                 continue;
             }
             let (title, text) = (tab.title(), tab.sql(cx));
-            let new = if text.trim().is_empty() {
+            let new = if held.is_none() && text.trim().is_empty() {
                 None
             } else {
                 let name = tab.custom_title().map(|n| n.to_string());
@@ -503,14 +509,19 @@ impl Workspace {
                 let unsaved = |e: std::io::Error| format!("The text of {title} couldn\u{2019}t be saved ({}).", jnana_ui::io_words(&e));
                 let path = restore::drafts::write(id, &text, name.as_deref(), cx).map_err(unsaved)?;
                 restore::drafts::set_number(&path, number).map_err(unsaved)?;
+                if let Some(file) = &held {
+                    restore::drafts::set_file(&path, file).map_err(unsaved)?;
+                }
                 Some(path)
             };
-            let old = match new {
+            replaced.extend(match new {
                 Some(path) => self.leave_drafts.insert(q.entity_id(), path),
                 None => self.leave_drafts.remove(&q.entity_id()),
-            };
-            if let Some(old) = old {
-                restore::drafts::remove(&old, cx);
+            });
+        }
+        if !replaced.is_empty() && !self.restoring && !self.leaving && self.persist_session(cx) {
+            for path in &replaced {
+                restore::drafts::remove(path, cx);
             }
         }
         for terminal in self.terminals_of(id) {

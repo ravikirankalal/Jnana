@@ -516,16 +516,9 @@ fn a_script_changed_on_disk(ui: &Ui, cx: &mut TestAppContext, name: &str) -> (gp
 #[gpui_kit::test]
 fn a_file_changed_on_disk_is_asked_about_and_keeps_its_text(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let id = profile().id;
     ui.settle_connection(cx);
     let (tab, path, text) = a_script_changed_on_disk(&ui, cx, "daily.sql");
     let disk = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
-
-    // The connection says it, and writes over nothing.
-    ask(&ui, cx, id);
-    assert!(says(&ui, cx, CHANGED) || ui.look(cx, |w, _| w.find("close-line-0").value().is_some_and(|v| v.contains(CHANGED))));
-    ui.click(cx, "close-cancel");
-    assert_eq!(disk(&path), "SELECT 2;", "not written over");
 
     // Closing the tab asks; Cancel keeps it.
     ui.press(cx, "secondary-w");
@@ -571,6 +564,28 @@ fn quitting_keeps_the_text_of_a_file_changed_on_disk(cx: &mut TestAppContext, ne
     assert_eq!(back.read_with(next, |t, cx| t.sql(cx)), text);
     assert!(back.read_with(next, |t, _| t.asks_about_disk()), "Reload or Keep mine");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;");
+}
+
+/// Closing the connection loses none of it, so it asks nothing; reopened,
+/// the file's tab is back with the text, asking Reload or Keep mine.
+#[gpui_kit::test]
+fn closing_the_connection_keeps_the_text_of_a_file_changed_on_disk(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.settle_connection(cx);
+    let (_tab, path, text) = a_script_changed_on_disk(&ui, cx, "closed.sql");
+    ask(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "closed without asking");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 2;", "not written over");
+
+    open(&ui, cx, id);
+    let back = ui
+        .tabs(cx)
+        .into_iter()
+        .find(|t| t.read_with(cx, |t, _| t.file_path() == Some(path.as_path())))
+        .expect("the file's tab");
+    assert_eq!(back.read_with(cx, |t, cx| t.sql(cx)), text);
+    assert!(back.read_with(cx, |t, _| t.asks_about_disk()), "Reload or Keep mine");
 }
 
 /// "Close tabs to the right" and "Close other tabs" name a changed file in

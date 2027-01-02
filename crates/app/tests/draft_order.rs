@@ -58,4 +58,15 @@ fn an_older_draft_goes_only_once_the_session_file_stops_naming_it(cx: &mut TestA
     cx.run_until_parked();
     assert!(!named().contains(&held), "the session file lets go of it");
     assert!(!held.exists(), "then it goes");
+
+    // Closing the connection writes new drafts: while the session file can't
+    // be written, the one it names stays.
+    let untitled = named().into_iter().find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("kept"))).expect("the untitled draft is named");
+    std::fs::remove_file(&session).unwrap();
+    std::fs::create_dir(&session).unwrap();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    cx.run_until_parked();
+    assert!(!ui.workspace.read_with(cx, |ws, _| ws.open_connections()).contains(&id), "closed");
+    assert!(untitled.is_file(), "still the one the session could name");
+    std::fs::remove_dir(&session).unwrap();
 }

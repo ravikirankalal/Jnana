@@ -5,8 +5,9 @@
 //!
 //! "Close Shop?" has one line for each stake, from what can't be got back to
 //! what merely stops: changes in an open transaction roll back, grid changes
-//! that haven't run are discarded, edits that can't reach their file are
-//! lost, a running query stops, an agent loses the connection. The first line
+//! that haven't run are discarded, edits whose save fails are lost (a file
+//! changed on disk keeps them in a draft, so it is no stake), a running
+//! query stops, an agent loses the connection. The first line
 //! carries the most weight; "Show" brings its tab forward. Cancel, Close
 //! connection. With nothing at stake it closes at once, and the status bar
 //! offers Reopen.
@@ -140,7 +141,9 @@ impl Workspace {
         // Edits that can't reach their file.
         for tab in &queries {
             // Tried once more first: a save that works now loses nothing.
-            let Some(why) = tab.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
+            // A file changed on disk loses nothing: its text is kept, and
+            // comes back with the tab (`keep_typed`).
+            let Some(why @ NotWritten::Failed(_)) = tab.update(cx, |t, cx| t.save_for_close(cx)) else { continue };
             let words = format!("{}. Its latest edits are lost", why.words(&self.query_tab_title(id, tab, cx)));
             stakes.push(Stake { mark: Mark::State(MarkKind::Failed), words: words.into(), show: Some(Review::Query(tab.clone())) });
         }
