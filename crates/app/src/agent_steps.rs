@@ -16,7 +16,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Global, WeakEntity};
 use jnana_terminal::{RunBy, TerminalTab};
 use uuid::Uuid;
 
-pub use kept::{Card, LOST_CARD, LOST_UNCOMMITTED, LOST_WAITING, QUIT_RUNNING, QUIT_UNCOMMITTED, QUIT_WAITING};
+pub use kept::{Card, LOST_UNCOMMITTED, LOST_WAITING, QUIT_RUNNING, QUIT_UNCOMMITTED, QUIT_WAITING};
 
 /// What the agent is doing on a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -230,47 +230,97 @@ pub(super) fn cut_off_steps(run: &mut Run) {
 fn unanswered_requests(id: CodeRunId, cx: &App) -> Vec<(u32, String)> {
     let Some(runs) = CodeRuns::try_global(cx) else { return Vec::new() };
     let Some(run) = runs.read(cx).get(id) else { return Vec::new() };
-    // A table tab's card knows no request: one that waits there counts.
-    let table_card = run.files.iter().filter_map(|w| w.upgrade()).any(|f| f.read(cx).results_controls().read(cx).agent_asking());
     run.steps
         .iter()
         .filter(|s| s.end == Some(StepEnd::Waiting) && matches!(s.tool.as_str(), "run" | "ask_to_run" | "table_edit"))
-        .filter_map(|s| Some((s.n, s.error.as_ref()?.get("request")?.as_str()?.to_string(), s.tool == "table_edit")))
-        // One already allowed and under way goes on; only a card closes.
-        .filter(|(_, request, table)| super::super::approval::request_awaits_user(request, cx) || (*table && table_card))
-        .map(|(n, request, _)| (n, request))
+        .filter_map(|s| Some((s.n, s.error.as_ref()?.get("request")?.as_str()?.to_string())))
+        // One already sent goes on; only what waits for the user closes.
+        .filter(|(_, request)| waits_for_user(request, cx))
         .collect()
+}
+
+/// Whether request `request`'s own write waits for the user: its card, its
+/// place in line, or behind the user's transaction.
+fn waits_for_user(request: &str, cx: &App) -> bool {
+    super::super::approval::request_awaits_user(request, cx) || super::super::approval::table_request_waits(request, cx)
 }
 
 /// The words for a request that ended with its code.
 const ENDED_WITH_CODE: &str = "It ended with the script and won't run. In code, call the tool without async: true and await it, so the code waits for the user before it returns.";
 
-/// Wherever the code's answer still holds one of `requests` as pending, it
-/// says how it ended instead; the answer's message says so too.
-fn say_ended_with_the_code(answer: &mut Value, requests: &[String]) {
-    fn rewrite(v: &mut Value, requests: &[String]) {
-        let ended = v.get("status").and_then(Value::as_str) == Some("pending")
-            && v.get("request").and_then(Value::as_str).is_some_and(|r| requests.iter().any(|x| x == r));
-        if ended {
-            let request = v["request"].clone();
-            *v = json!({ "request": request, "status": "not_run", "message": ENDED_WITH_CODE });
+/// What a `pending` request in the code's answer is by now: ended with the
+/// code, over and waiting to be collected, or sent and still running.
+/// `None`: not a write's request, left as it says.
+fn request_now(request: &str, cx: &App) -> Option<Value> {
+    let (tool, done) = Hub::try_global(cx)?.read(cx).requests.peek(request)?;
+    if !matches!(tool, "run" | "ask_to_run" | "table_edit") {
+        return None;
+    }
+    if waits_for_user(request, cx) {
+        return Some(json!({ "request": request, "status": "not_run", "message": ENDED_WITH_CODE }));
+    }
+    let (status, message) = match done {
+        None => ("running", "It was sent and still runs: whether it ran isn't known yet. wait { request } has its answer; what it writes is uncommitted in the open transaction.".to_string()),
+        Some(answer) => {
+            let status = answer.as_ref().ok().and_then(|v| v.get("status")).and_then(Value::as_str).unwrap_or("done");
+            let open = answer.as_ref().ok().is_some_and(|v| v["transaction"]["open"] == json!(true));
+            let kept = if open { " What it changed is not committed: it is in the open transaction." } else { "" };
+            (status, format!("It is over: wait {{ request }} has its answer.{kept}"))
+        }
+    };
+    Some(json!({ "request": request, "status": status, "message": message }))
+}
+
+/// Every request `answer`'s result still holds as pending.
+fn pending_in(v: &Value, found: &mut Vec<String>) {
+    if v.get("status").and_then(Value::as_str) == Some("pending")
+        && let Some(request) = v.get("request").and_then(Value::as_str)
+    {
+        found.push(request.to_string());
+    }
+    match v {
+        Value::Array(a) => a.iter().for_each(|v| pending_in(v, found)),
+        Value::Object(o) => o.values().for_each(|v| pending_in(v, found)),
+        _ => {}
+    }
+}
+
+/// Wherever the code's result still holds a request as pending, it says what
+/// is true of it now; the answer's message names those that ended with the
+/// code (`left`, and any found there).
+fn say_ended_with_the_code(answer: &mut Value, mut left: Vec<String>, cx: &App) {
+    fn rewrite(v: &mut Value, now: &[(String, Value)]) {
+        let pending = v.get("status").and_then(Value::as_str) == Some("pending");
+        let request = v.get("request").and_then(Value::as_str);
+        if let Some((_, is)) = now.iter().find(|(r, _)| pending && Some(r.as_str()) == request) {
+            *v = is.clone();
             return;
         }
         match v {
-            Value::Array(a) => a.iter_mut().for_each(|v| rewrite(v, requests)),
-            Value::Object(o) => o.values_mut().for_each(|v| rewrite(v, requests)),
+            Value::Array(a) => a.iter_mut().for_each(|v| rewrite(v, now)),
+            Value::Object(o) => o.values_mut().for_each(|v| rewrite(v, now)),
             _ => {}
         }
     }
-    if requests.is_empty() {
-        return;
+    let mut held = Vec::new();
+    if let Some(result) = answer.get("result") {
+        pending_in(result, &mut held);
+    }
+    let now: Vec<(String, Value)> = held.into_iter().filter_map(|r| request_now(&r, cx).map(|is| (r, is))).collect();
+    for (request, is) in &now {
+        if is["status"] == "not_run" && !left.contains(request) {
+            left.push(request.clone());
+        }
     }
     if let Some(result) = answer.get_mut("result") {
-        rewrite(result, requests);
+        rewrite(result, &now);
+    }
+    if left.is_empty() {
+        return;
     }
     let said = format!(
         "{} still waited for the user when the code ended. {ENDED_WITH_CODE}",
-        if requests.len() == 1 { format!("Request {}", requests[0]) } else { format!("Requests {}", requests.join(", ")) }
+        if left.len() == 1 { format!("Request {}", left[0]) } else { format!("Requests {}", left.join(", ")) }
     );
     answer["message"] = match answer.get("message").and_then(Value::as_str) {
         Some(before) => json!(format!("{before} {said}")),
@@ -301,7 +351,7 @@ pub(super) fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
         }
     });
     let Some((mut answer, by, outcome, record, cancel)) = CodeRuns::global(cx).read(cx).get(id).map(|run| ended(run, &f, connected(run.client, cx))) else { return };
-    say_ended_with_the_code(&mut answer, &left.into_iter().map(|(_, request)| request).collect::<Vec<_>>());
+    say_ended_with_the_code(&mut answer, left.into_iter().map(|(_, request)| request).collect(), cx);
     // A transaction the run left open is said, as on `run` (ending the run
     // never commits or rolls back by itself).
     with_transactions(&mut answer, open_transactions(id, cx));

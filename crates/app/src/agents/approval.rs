@@ -7,6 +7,7 @@
 //! (`tools`), or a file's own questions (`file_tools::confirm`).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
@@ -106,6 +107,29 @@ pub(super) fn request_awaits_user(id: &str, cx: &gpui_kit::App) -> bool {
     cx.try_global::<Waits>().is_some_and(|w| w.0.values().any(|w| w.cancelled.is_none() && w.request.as_deref() == Some(id)))
         // Or a confirmation its run stopped at (Run anyway, a file's dialog).
         || super::prompts::request_waits(id, cx)
+}
+
+/// The requests whose table writes wait for the user: on their card, in
+/// line for it, or behind the user's transaction. An entry lasts as long
+/// as its claim.
+#[derive(Default)]
+struct TableWaits(Vec<(String, std::rc::Weak<()>)>);
+impl gpui_kit::Global for TableWaits {}
+
+/// A table write of `args` waits for the user from now until the claim is
+/// dropped (`None`: no request's).
+pub(super) fn waits_in_table(args: &Value, cx: &mut gpui_kit::App) -> Option<Rc<()>> {
+    let request = args.get("_request").and_then(Value::as_str)?.to_string();
+    let claim = Rc::new(());
+    let waits = cx.default_global::<TableWaits>();
+    waits.0.retain(|(_, w)| w.strong_count() > 0);
+    waits.0.push((request, Rc::downgrade(&claim)));
+    Some(claim)
+}
+
+/// Whether request `id`'s table write waits for the user.
+pub(super) fn table_request_waits(id: &str, cx: &gpui_kit::App) -> bool {
+    cx.try_global::<TableWaits>().is_some_and(|w| w.0.iter().any(|(request, claim)| request == id && claim.strong_count() > 0))
 }
 
 /// The request whose approval card waits on terminal `tab`, if one does.

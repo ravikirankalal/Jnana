@@ -488,6 +488,38 @@ fn a_request_left_on_its_card_is_said_to_have_ended_with_the_code(cx: &mut TestA
     assert!(db.calls().is_empty(), "{:?}", db.calls());
 }
 
+/// Two requests in one script: the first is allowed and runs, the second's
+/// card is up as the script ends. Only the second is said not to have run.
+#[gpui_kit::test]
+fn only_the_request_still_waiting_ends_with_the_code(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    read_told(&ui, cx, &tab);
+    let file = tab.entity_id().as_u64();
+    let edit = |value: &str, row: usize| {
+        format!("jnana.table_edit({{ file: {file}, cells: [{{ row: {row}, column: 'name', value: '{value}' }}], reason: 'Fix the name', async: true }})")
+    };
+    let code = format!(
+        "async () => {{ const a = await {}; const b = await {}; for (let i = 0; i < 60; i++) await jnana.table_read({{ file: {file} }}); return [a, b]; }}",
+        edit("x", 0),
+        edit("y", 1)
+    );
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    let task = cx.update(|cx| jnana::agents::call_tool_told_for_test(window, workspace, "codemode", json!({ "code": code, "reason": "Fix them" }), cx));
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    pump(&ui, cx, |cx| controls.read_with(cx, |c, _| c.agent_asking()));
+    db.answer_row(&["1", "x"]);
+    ui.click(cx, "table-agent-card-allow");
+    let out = finish(&ui, cx, task);
+    let results = out["result"].as_array().expect("both");
+    let said = |ix: usize| results[ix]["status"].as_str().unwrap_or_default().to_string();
+    let not_run: Vec<usize> = (0..2).filter(|ix| said(*ix) == "not_run").collect();
+    assert_eq!(not_run.len(), 1, "one waited, one ran: {out}");
+    let ran = 1 - not_run[0];
+    assert!(matches!(said(ran).as_str(), "ran" | "running"), "what was sent is told as it is: {out}");
+    assert!(db.calls().iter().any(|c| c.starts_with("begin")), "{:?}", db.calls());
+}
+
 /// What happens to the tab during the agent's own call, and not by it, is
 /// still news on that call's answer.
 #[gpui_kit::test]

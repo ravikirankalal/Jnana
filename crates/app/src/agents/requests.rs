@@ -71,6 +71,11 @@ impl Requests {
         }
     }
 
+    /// Request `id`'s tool and its answer so far, left to be collected.
+    pub fn peek(&self, id: &str) -> Option<(&str, Option<&Result<Value, AgentError>>)> {
+        self.list.iter().find(|r| r.id == id).map(|r| (r.tool.as_str(), r.done.as_ref()))
+    }
+
     /// Request `id` for session `token`: still pending, or its answer
     /// (collected: it goes). Unknown, or another session's: refused.
     pub fn take(&mut self, id: &str, token: &str) -> Result<Found, AgentError> {

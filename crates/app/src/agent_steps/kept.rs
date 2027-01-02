@@ -33,9 +33,6 @@ pub const QUIT_UNCOMMITTED: &str = "rolled back: Jnana quit";
 /// the last that reached the file: what happened after it is not known.
 pub const LOST_WAITING: &str = "was waiting for you when Jnana closed";
 pub const LOST_UNCOMMITTED: &str = "not committed when Jnana closed; outcome not known";
-/// A write card with no such mark: nothing of it is sent before Allow, so it
-/// did not run, and it says so as after a quit.
-pub const LOST_CARD: &str = "not run: was waiting for you when Jnana closed";
 /// A statement History doesn't hold.
 const GONE: &str = "A statement (not kept in History)";
 
@@ -101,8 +98,6 @@ pub(super) struct Row {
     /// Written by a quit that ran to its end: open or uncommitted is what
     /// it was when Jnana closed.
     clean: bool,
-    /// A write card, kept while it waited.
-    card: bool,
 }
 
 /// `path` under the Jnana folder ("jnana:…"), else under the home folder
@@ -264,7 +259,6 @@ fn record(steps: &AgentSteps, connection: Uuid, ix: usize, cx: &App) -> Option<W
         waiting,
         uncommitted,
         clean: steps.quitting && (open || uncommitted) && !committing,
-        card: false,
     };
     let engine = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine);
     let record = ActivityRecord { connection, uid, at: at.timestamp_micros(), data: serde_json::to_string(&row).ok()?, statements, engine };
@@ -309,11 +303,9 @@ fn restore(stored: &StoredActivity) -> Option<(Entry, DateTime<Local>, Option<To
     let sql = if row.has_sql { statements.next().flatten() } else { None };
     let queries = row.queries.iter().map(|name| (name.clone(), statements.next().flatten().unwrap_or_default())).collect();
     let outcome = if row.open {
-        let waiting = match (row.clean, row.card) {
-            (true, _) => QUIT_WAITING,
-            (false, true) => LOST_CARD,
-            (false, false) => LOST_WAITING,
-        };
+        // A card too: with no clean quit its removal at Allow may be what
+        // never reached the file, and the write may have run.
+        let waiting = if row.clean { QUIT_WAITING } else { LOST_WAITING };
         Some(if row.waiting { waiting } else { QUIT_RUNNING }.to_string())
     } else if row.uncommitted {
         Some(if row.clean { QUIT_UNCOMMITTED } else { LOST_UNCOMMITTED }.to_string())
@@ -460,7 +452,6 @@ impl AgentSteps {
             place: Some(card.place),
             open: true,
             waiting: true,
-            card: true,
             ..Row::default()
         };
         self.uid += 1;

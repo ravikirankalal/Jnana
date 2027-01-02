@@ -152,6 +152,9 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
     // What the card showed: an Allow is for that and nothing else.
     let mut on_card: Option<PlannedEdit> = None;
     let (ran, plan) = loop {
+        // Until it is sent, an async request's write waits for the user: a
+        // code run that ends now says it won't run.
+        let waiting = cx.update(|cx| super::super::approval::waits_in_table(args, cx));
         // The terminal's rule: while the user's transaction is open the write
         // waits, with no card.
         if cx.update(|cx| controls.read(cx).agent_blocked(&session, cx)) {
@@ -321,6 +324,8 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
             finish(&tab, ix, Some("not run".into()), cx);
             return Err(err(Code::TabChanged, "What a row on the card holds changed while it waited: nothing was run.").hint("read the rows with table_read, then call again"));
         }
+        // From here it is sent: no longer one that waits.
+        drop(waiting);
         cx.update(|cx| crate::agents::unsaved::sending_table(client, &tab, "", cx));
         let made = cx
             .update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_run_edit(&plan_now, note.clone(), &session, window, cx)))

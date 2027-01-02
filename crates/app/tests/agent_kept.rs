@@ -9,7 +9,7 @@
 
 use crate::common::*;
 use gpui_kit::TestAppContext;
-use jnana::agent_steps::{AgentState, AgentSteps, Entry, LOST_CARD, LOST_WAITING, QUIT_RUNNING, QUIT_WAITING, Told};
+use jnana::agent_steps::{AgentState, AgentSteps, Entry, LOST_WAITING, QUIT_RUNNING, QUIT_WAITING, Told};
 use jnana_terminal::RunBy;
 use jnana_ui::HistoryCleared;
 use uuid::Uuid;
@@ -193,7 +193,7 @@ fn a_waiting_write_card_comes_back_as_not_run(cx: &mut TestAppContext) {
     let rows = entries(id, cx);
     assert_eq!((rows.len(), rows[0].name.as_deref(), rows[0].outcome.as_deref()), (1, Some("Mark paid"), Some(QUIT_WAITING)));
 
-    // After a crash: its own sentence, the same state as after a quit.
+    // After a crash nothing is claimed of the write.
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.card_waits(card(), cx))).expect("kept");
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| {
@@ -201,7 +201,7 @@ fn a_waiting_write_card_comes_back_as_not_run(cx: &mut TestAppContext) {
             s.ensure(id, &[], &[], cx);
         })
     });
-    assert_eq!(entries(id, cx).last().and_then(|e| e.outcome.clone()).as_deref(), Some(LOST_CARD));
+    assert_eq!(entries(id, cx).last().and_then(|e| e.outcome.clone()).as_deref(), Some(LOST_WAITING));
 }
 
 #[gpui_kit::test]
