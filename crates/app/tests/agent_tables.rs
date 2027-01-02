@@ -1391,10 +1391,50 @@ fn an_edit_after_a_rollback_behind_the_agent_is_refused_once(cx: &mut TestAppCon
     assert_eq!(db.calls().len(), sent, "{:?}", db.calls());
     call(&ui, cx, &tab, "table_read", json!({}));
     db.answer_row(&["1", "y"]);
-    // Told once: what the grid kept of the rolled-back change may still stand
-    // in the way, never the loss again.
+    // The tab still keeps the rolled-back change, the agent's own: both
+    // refusals say whose it is and how it is forgotten.
+    assert!(out["message"].as_str().is_some_and(|m| m.contains("table_rollback forgets them")), "{out}");
+    call(&ui, cx, &tab, "table_read", json!({}));
+    let kept = call(&ui, cx, &tab, "table_edit", set_name("y"));
+    assert_eq!(kept["code"], "unsaved_changes", "told the loss once: {kept}");
+    let message = kept["message"].as_str().unwrap_or_default();
+    assert!(message.contains("your own changes are kept") && message.contains("table_rollback forgets them"), "{kept}");
+    assert!(!message.contains("user's values"), "nothing of the user's stands there: {kept}");
+    let forgot = call(&ui, cx, &tab, "table_rollback", json!({ "reason": "Start again" }));
+    assert_eq!(forgot["status"], "rolled_back", "{forgot}");
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.answer_row(&["1", "y"]);
     let again = call(&ui, cx, &tab, "table_edit", set_name("y"));
-    assert_ne!(again["code"], "transaction_lost", "told once: {again}");
+    assert_eq!(again["status"], "ran", "{again}");
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
+}
+
+/// The agent's own table_rollback is no loss: its next edit runs.
+#[gpui_kit::test]
+fn an_agents_own_rollback_is_not_told_as_a_loss(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (tab, db) = setup(&ui, cx);
+    let (window, workspace) = (ui.window, ui.workspace.clone());
+    cx.update(|cx| jnana::agents::follow_registry_for_test(window, workspace, cx));
+    cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, true, "2026-12-23 10:00")));
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.answer_row(&["1", "x"]);
+    let asked = db.calls().len();
+    db.hold();
+    let task = start(&ui, cx, &tab, "table_edit", set_name("x"));
+    pump(&ui, cx, |_| db.calls().len() > asked);
+    let txn = jnana_db::TxnId::for_test(9);
+    session(cx, vec![jnana_db::SessionEvent::TxnOpened(txn), published(1, jnana_db::Link::Connected, Some(txn))]);
+    db.release_all();
+    assert_eq!(finish(&ui, cx, task)["status"], "ran");
+    let back = call(&ui, cx, &tab, "table_rollback", json!({ "reason": "Not that one" }));
+    assert_eq!(back["status"], "rolled_back", "{back}");
+    let ended = jnana_db::SessionEvent::TxnRolledBack { txn, cause: jnana_db::RollbackCause::Agent, statements: 1, rows_changed: 1 };
+    session(cx, vec![ended, published(2, jnana_db::Link::Connected, None)]);
+    call(&ui, cx, &tab, "table_read", json!({}));
+    db.answer_row(&["1", "y"]);
+    let again = call(&ui, cx, &tab, "table_edit", set_name("y"));
+    assert_eq!(again["status"], "ran", "{again}");
     cx.update(|cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed(AGENT, jnana_db::AllowKind::Writes, false, "")));
 }
 

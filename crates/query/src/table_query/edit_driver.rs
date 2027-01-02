@@ -960,12 +960,18 @@ impl ResultsControls {
 
     /// Roll everything back. A statement still running is stopped.
     pub fn roll_back_edits(&mut self, cx: &mut Context<Self>) {
+        self.roll_back_as(None, cx);
+    }
+
+    /// [`Self::roll_back_edits`], asked for by `agent` (its own stop), so the
+    /// session records whose rollback it is.
+    pub(super) fn roll_back_as(&mut self, agent: Option<jnana_db::AgentNote>, cx: &mut Context<Self>) {
         // What is being typed goes with the rest, on the user's word.
         if let Some(grid) = self.grid() {
             grid.update(cx, |t, _| t.delegate_mut().cancel_edit());
         }
         self.take_typed(cx);
-        self.edits.agent.ender = None;
+        self.edits.agent.ender = agent;
         self.edits.journal.ask_rollback();
         if self.edits.busy && !self.edits.journal.is_committing() {
             self.edits.stopped_by_agent = false;

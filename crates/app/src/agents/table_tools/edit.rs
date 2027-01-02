@@ -21,7 +21,7 @@ use super::super::{ClientId, Hub, Target};
 use super::args::{edit_arg, keys_of_rows, undo_arg};
 use super::ran::{ALL_ROLLED_BACK, Ran, SEND_AGAIN, changes_json, edit_title, renumbered};
 use super::reach::{cannot_load, ensure_rows, on_the_way, run_note, settled, table_tab};
-use super::state::{me_and_session, unchanged};
+use super::state::{me_and_session, say_kept, unchanged};
 use super::stops::{another_held, calm_strip_table, under_way};
 use super::told::{answered, object, pending_json};
 use super::undo::table_undo;
@@ -53,7 +53,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
     // Its earlier changes here were rolled back behind it: not run, once
     // (`unsaved`). Asked again as the last thing before the send.
     if let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), "table_edit", t, cx)) {
-        return Err(e);
+        return Err(cx.update(|cx| say_kept(e, client, &tab, cx)));
     }
     // A tab without its session takes no change: it would only be kept, and
     // an agent's is not kept to be run later.
@@ -94,7 +94,9 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
     let refused = |r: jnana_query::AgentEditRefusal| {
         let message = format!("Nothing of this call was applied: {}.", r.message.trim_end_matches('.'));
-        if r.users {
+        if r.own_kept {
+            err(Code::UnsavedChanges, message)
+        } else if r.users {
             err(Code::UnsavedChanges, format!("{message} The user's values are kept.")).hint("leave those out, or ask the user to commit or roll back their changes; where they are typing, tell them rather than trying again")
         } else {
             tab_refusal(message)
@@ -300,7 +302,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
         // read between): nothing is awaited from here to the send.
         if let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), &title, t, cx)) {
             finish(&tab, ix, Some("not run: its earlier changes were rolled back".into()), cx);
-            return Err(e);
+            return Err(cx.update(|cx| say_kept(e, client, &tab, cx)));
         }
         if let Err(e) = cx.update(|cx| unchanged(client, args, &tab, Call::Edit { keys: &keys, by_number }, cx)) {
             finish(&tab, ix, Some("not run".into()), cx);
@@ -411,7 +413,7 @@ pub(super) async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &
                 && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), &title, t, cx))
             {
                 finish(&tab, ix, Some("not run: its earlier changes were rolled back".into()), cx);
-                return Err(e);
+                return Err(cx.update(|cx| say_kept(e, client, &tab, cx)));
             }
             // This answer says everything was rolled back: not refused for
             // it again.

@@ -1578,6 +1578,18 @@ async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, creat
     assert!(conn.in_transaction());
     step("roll back", user.roll_back_edits(txn, None)).await.expect("roll back");
     assert_eq!(status(&other, 1).await.as_deref(), Some("paid"));
+
+    // A rollback is told as whoever asked for it, never as a failure.
+    let mut events = conn.sessions().remove(0).events();
+    for (by, cause) in [(agent_edit(), RollbackCause::Agent), (EditBy::default(), RollbackCause::User)] {
+        let agents = by.agent.is_some();
+        let txn = step("begin", user.begin_edits(by.clone())).await.expect("begin");
+        let plan = plan(update("2", "back")).await;
+        step("run", user.run_edits(txn, &plan, Some(1), by.clone())).await.expect("run");
+        step("roll back", user.roll_back_edits(txn, by)).await.expect("roll back");
+        let seen = wait_for(&mut events, "the end", |e| matches!(e, SessionEvent::TxnRolledBack { txn: t, .. } if *t == txn)).await;
+        assert!(seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { cause: c, .. } if *c == cause)), "the agent's: {agents}, {seen:?}");
+    }
     let txn = step("agent begin", user.begin_edits(agent())).await.expect("its own");
     step("agent run", user.run_edits(txn, &plan(update("1", "agent")).await, None, agent())).await.expect("run");
     step("agent commit", user.commit_edits(txn, agent())).await.expect("commit");

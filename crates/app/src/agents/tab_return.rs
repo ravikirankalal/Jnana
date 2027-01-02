@@ -182,7 +182,7 @@ pub(super) async fn bring_back(client: ClientId, tool: &str, args: &Value, t: &T
 
 /// The connection a call with no terminal of the agent's and none named
 /// runs on: the only one the session works on, else the only one connected.
-fn default_connection(client: ClientId, cx: &mut App) -> Result<Uuid, AgentError> {
+pub(super) fn default_connection(client: ClientId, cx: &mut App) -> Result<Uuid, AgentError> {
     let shown = super::tools::visible(cx);
     let hub = Hub::global(cx).read(cx);
     let token = hub.session_token(client).ok_or_else(client_gone)?;

@@ -2665,7 +2665,8 @@ fn cancel_unanswered_message(name: &str, by_break: bool) -> String {
 fn closes_guard(purpose: session::Purpose, stmt: &str) -> bool {
     match purpose {
         session::Purpose::Guard => sql::first_keyword(stmt) == "ROLLBACK",
-        session::Purpose::End { end, .. } => end == session::TxnEnd::Rollback(RollbackCause::Failed),
+        // Whoever the edits' rollback is for (`edit_txn::undo_all`).
+        session::Purpose::End { end, .. } => matches!(end, session::TxnEnd::Rollback(RollbackCause::Failed | RollbackCause::User | RollbackCause::Agent)),
         // A stopped read still leaves the edit transaction usable.
         session::Purpose::Statement => stmt == UNDO_READ,
     }

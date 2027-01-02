@@ -15,7 +15,7 @@ use super::super::table_end;
 use super::super::tools::{Res, sleep, str_arg};
 use super::super::{ClientId, Target};
 use super::reach::{run_note, table_tab};
-use super::state::{me_and_session, state_json, transaction_of, unchanged};
+use super::state::{me_and_session, say_kept, state_json, transaction_of, unchanged};
 use super::stops::{calm_strip_table, refresh_stop, under_way};
 use super::told::{answered, end_json};
 use super::{POLL, STRIP};
@@ -28,7 +28,7 @@ pub(super) async fn table_finish(client: ClientId, args: &Value, commit: bool, t
     // A COMMIT over changes rolled back behind it is not sent, once
     // (`unsaved`); a ROLLBACK goes through.
     if commit && let Some(e) = cx.update(|cx| crate::agents::unsaved::refuse(client, tab.entity_id(), tab.read(cx).connection(cx), "table_commit", t, cx)) {
-        return Err(e);
+        return Err(cx.update(|cx| say_kept(e, client, &tab, cx)));
     }
     cx.update(|cx| unchanged(client, args, &tab, Call::End, cx))?;
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());

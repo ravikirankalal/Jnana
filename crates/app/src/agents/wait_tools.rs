@@ -109,6 +109,7 @@ pub fn ended_by(cause: Option<RollbackCause>, agent_running: bool) -> &'static s
                 "user"
             }
         }
+        Some(RollbackCause::Agent) => "agent",
         Some(_) => "jnana",
     }
 }
@@ -255,6 +256,7 @@ pub(super) fn rollback_why(cause: RollbackCause) -> &'static str {
         RollbackCause::Server => "the server rolled it back",
         RollbackCause::Failed => "a statement in it failed",
         RollbackCause::User => "you rolled it back",
+        RollbackCause::Agent => "the agent rolled it back",
     }
 }
 

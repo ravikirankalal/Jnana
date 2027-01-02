@@ -91,6 +91,8 @@ pub(super) struct EditState {
     open: Option<(TxnId, bool)>,
     /// A stop was asked for: nothing more runs in it.
     stopped: Option<TxnId>,
+    /// An agent asked for that stop.
+    stopped_by_agent: bool,
     /// An action of it is running now.
     running: Option<TxnId>,
     /// What has run in it, in order, each with its savepoint.
@@ -135,12 +137,15 @@ impl Drop for Running<'_> {
             return;
         }
         edits.stopped = Some(self.txn);
+        edits.stopped_by_agent = false;
         drop(edits);
         let (txn, by) = (self.txn, std::mem::take(&mut self.by));
         if let Some(session) = self.session.shared.session(self.session.id) {
             crate::runtime().spawn(async move {
                 let _lock = session.run_lock.lock().await;
-                session.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), session.undo_all(txn)))).await;
+                // Cut off by what closed its tab or cancelled its task:
+                // the person's doing.
+                session.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), session.undo_all(txn, RollbackCause::User)))).await;
             });
         }
     }
@@ -266,7 +271,8 @@ impl UserSession {
             if let Err(failure) = &result
                 && failure.kind != EditFailureKind::Ended
             {
-                self.undo_all(txn).await;
+                let cause = if failure.kind == EditFailureKind::Stopped { self.stop_cause(txn) } else { RollbackCause::Failed };
+                self.undo_all(txn, cause).await;
             }
             result
         };
@@ -286,12 +292,12 @@ impl UserSession {
         let mut running = Running::start(self, txn, by.clone());
         let undo = async {
             if self.stopped(txn) {
-                self.undo_all(txn).await;
+                self.undo_all(txn, self.stop_cause(txn)).await;
                 return Err(EditFailure::new(EditFailureKind::Stopped, STOPPED));
             }
             let result = self.savepoint_statement(format!("ROLLBACK TO SAVEPOINT {}", savepoint_name(savepoint))).await;
             if result.is_err() {
-                self.undo_all(txn).await;
+                self.undo_all(txn, RollbackCause::Failed).await;
             } else {
                 {
                     let mut edits = self.edits.lock();
@@ -319,13 +325,13 @@ impl UserSession {
         let commit = async {
             // A stop, or a call that was dropped part-way: never committed.
             if self.stopped(txn) {
-                self.undo_all(txn).await;
+                self.undo_all(txn, self.stop_cause(txn)).await;
                 return Err(EditFailure::new(EditFailureKind::Stopped, STOPPED));
             }
             // PostgreSQL answers a COMMIT of an aborted block with ROLLBACK:
             // never read as committed.
             if self.snapshot().txn.is_some_and(|t| t.aborted()) {
-                self.undo_all(txn).await;
+                self.undo_all(txn, RollbackCause::Failed).await;
                 return Err(EditFailure::new(EditFailureKind::Refused, "A statement in the transaction had failed, so it was rolled back."));
             }
             let waited = self.answered_to_commit().await;
@@ -356,7 +362,7 @@ impl UserSession {
                     Err(self.told_end(EditFailure::new(EditFailureKind::CommitUnknown, crate::CommitUnknown { error: e, end }.to_string())))
                 }
                 StreamOutcome::Error(e) => {
-                    self.undo_all(txn).await;
+                    self.undo_all(txn, RollbackCause::Failed).await;
                     Err(EditFailure::new(EditFailureKind::CommitRefused, crate::error::without_position(&e).into_owned()))
                 }
                 _ if r.end_gone => Err(EditFailure::new(EditFailureKind::Ended, ENDED)),
@@ -372,7 +378,9 @@ impl UserSession {
         let agent = by.agent.is_some();
         let _lock = self.run_lock.lock().await;
         self.check_edit_txn_owner(txn, agent)?;
-        self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), self.undo_all(txn)))).await;
+        // Who asked is what the end is told as.
+        let cause = if agent { RollbackCause::Agent } else { RollbackCause::User };
+        self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), self.undo_all(txn, cause)))).await;
         Ok(())
     }
 
@@ -389,6 +397,7 @@ impl UserSession {
         let running = {
             let mut edits = self.edits.lock();
             edits.stopped = Some(txn);
+            edits.stopped_by_agent = matches!(by, crate::CancelledBy::Agent(_));
             edits.running == Some(txn)
         };
         // Only the edit's own statement: cancelling a read in the same
@@ -401,6 +410,12 @@ impl UserSession {
 
     fn stopped(&self, txn: TxnId) -> bool {
         self.edits.lock().stopped == Some(txn)
+    }
+
+    /// Whose stop rolls `txn` back.
+    fn stop_cause(&self, txn: TxnId) -> RollbackCause {
+        let edits = self.edits.lock();
+        if edits.stopped == Some(txn) && edits.stopped_by_agent { RollbackCause::Agent } else { RollbackCause::User }
     }
 
     /// Whether `txn` is the open transaction and is this caller's to use.
@@ -558,10 +573,10 @@ impl UserSession {
     /// Rolls `txn` back if it is still open. Should the ROLLBACK leave it
     /// open, the connection is dropped, which makes the server roll it back:
     /// nothing of it was committed, so nothing of it is changed.
-    async fn undo_all(&self, txn: TxnId) {
+    async fn undo_all(&self, txn: TxnId, cause: RollbackCause) {
         let open = |s: &Self| s.snapshot().txn.is_some_and(|t| t.id == txn);
         if open(self) {
-            let _ = self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::User).await;
+            let _ = self.end_txn(txn, session::TxnEnd::Rollback(cause), Origin::User).await;
         }
         if open(self) {
             self.abort_outstanding();

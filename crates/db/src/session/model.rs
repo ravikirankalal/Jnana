@@ -400,6 +400,8 @@ pub enum RollbackCause {
     SessionLost,
     /// Grid edits failed and were rolled back.
     Failed,
+    /// An agent's own Roll back or stop of its grid edits.
+    Agent,
 }
 
 /// What the session publishes. Each change's typed events come first, then

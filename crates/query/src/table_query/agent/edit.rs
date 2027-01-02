@@ -99,15 +99,20 @@ pub struct AgentEditRefusal {
     pub message: String,
     /// The user's own values stand in the way.
     pub users: bool,
+    /// The agent's own kept changes stand in the way.
+    pub own_kept: bool,
 }
 
 fn refused(message: impl Into<String>) -> AgentEditRefusal {
-    AgentEditRefusal { message: message.into(), users: false }
+    AgentEditRefusal { message: message.into(), users: false, own_kept: false }
 }
 
 fn theirs_stand(message: impl Into<String>) -> AgentEditRefusal {
-    AgentEditRefusal { message: message.into(), users: true }
+    AgentEditRefusal { message: message.into(), users: true, own_kept: false }
 }
+
+/// What the tab keeps not run is the agent's own.
+const OWN_KEPT: &str = "your own changes are kept in this tab, not run: table_rollback forgets them, then edit again";
 
 /// Whether data row `row` of `g` is the one with `key`: how a row is found
 /// again once the table query has moved it.
@@ -142,6 +147,9 @@ impl ResultsControls {
             if cell || edit.delete.iter().any(|&row| on(row)) {
                 return Err(theirs_stand("the user is typing there now: tell them, rather than trying again"));
             }
+        }
+        if self.agent_own_kept(session) {
+            return Err(AgentEditRefusal { message: OWN_KEPT.into(), users: false, own_kept: true });
         }
         if self.edits.journal.stop().is_some() {
             return Err(theirs_stand("changes are kept and not run in this tab; the user runs or forgets them first"));
@@ -450,6 +458,9 @@ impl ResultsControls {
         // typing.
         if self.agent_user_typing(cx) {
             return Err("the user is typing in this table".into());
+        }
+        if self.agent_own_kept(session) {
+            return Err(OWN_KEPT.into());
         }
         if self.edits.journal.stop().is_some() {
             return Err("changes are kept and not run in this tab; the user runs or forgets them first".into());

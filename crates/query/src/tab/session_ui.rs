@@ -1279,7 +1279,7 @@ impl QueryTab {
                 let title = match cause {
                     RollbackCause::Timeout => "Rolled back: left open too long. Nothing was committed.",
                     RollbackCause::Server | RollbackCause::SessionLost => "The open transaction was rolled back by the server.",
-                    RollbackCause::User | RollbackCause::Failed => "Rolled back. Nothing was committed.",
+                    RollbackCause::User | RollbackCause::Failed | RollbackCause::Agent => "Rolled back. Nothing was committed.",
                 };
                 // Rolled back by itself (not the user's Roll back): an
                 // agent's writes in it are named, so nobody thinks they stuck.
