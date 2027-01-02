@@ -30,6 +30,13 @@ pub struct EditBy {
     pub replay_of: Option<AgentNote>,
 }
 
+impl EditBy {
+    /// Whose statements this call's are.
+    fn who(&self) -> gate::Who {
+        self.agent.clone().map_or(gate::Who::You, |note| gate::Who::Agent(Some(note)))
+    }
+}
+
 impl From<Option<u64>> for EditBy {
     fn from(tab: Option<u64>) -> Self {
         Self { tab, agent: None, replay: false, replay_of: None }
@@ -145,7 +152,7 @@ impl Drop for Running<'_> {
                 let _lock = session.run_lock.lock().await;
                 // Cut off by what closed its tab or cancelled its task:
                 // the person's doing.
-                session.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), session.undo_all(txn, RollbackCause::User)))).await;
+                session.stoppable(crate::as_run_for(by.who(), by.tab,UNRECORDED.scope((), session.undo_all(txn, RollbackCause::User)))).await;
             });
         }
     }
@@ -203,6 +210,7 @@ impl UserSession {
                             return Err(self.told_end(EditFailure::new(EditFailureKind::ConnectionLost, e)));
                         }
                     } else {
+                        self.actor.apply(session::Input::RunBy { by: self.run_party(), marks: false, wrote: false });
                         self.actor.apply(session::Input::BeginImplicit);
                     }
                     let opened = self.snapshot().txn.map(|t| (t.id, t.epoch));
@@ -213,7 +221,7 @@ impl UserSession {
                 })
                 .await
         };
-        let id = self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), begin))).await?;
+        let id = self.stoppable(crate::as_run_for(by.who(), by.tab,UNRECORDED.scope((), begin))).await?;
         {
             let mut edits = self.edits.lock();
             edits.open = Some((id, false));
@@ -261,6 +269,7 @@ impl UserSession {
             None => replay.then(|| "-- Running again after an undo".to_string()),
         };
         // Whom Activity names; what may run was decided by `by.agent` above.
+        let who = by.who();
         let listed = by.agent.or(by.replay_of);
         let action = async {
             if let Some(line) = &line {
@@ -278,7 +287,7 @@ impl UserSession {
             }
             result
         };
-        let result = self.stoppable(crate::as_run_of(listed, by.tab, UNRECORDED.scope((), action))).await;
+        let result = self.stoppable(crate::as_run_for(who, by.tab, crate::as_run_of(listed, by.tab, UNRECORDED.scope((), action)))).await;
         running.done = true;
         result
     }
@@ -313,7 +322,7 @@ impl UserSession {
             }
             result
         };
-        let result = self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), undo))).await;
+        let result = self.stoppable(crate::as_run_for(by.who(), by.tab,UNRECORDED.scope((), undo))).await;
         running.done = true;
         result
     }
@@ -371,7 +380,7 @@ impl UserSession {
                 _ => Ok(()),
             }
         };
-        self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), commit))).await
+        self.stoppable(crate::as_run_for(by.who(), by.tab,UNRECORDED.scope((), commit))).await
     }
 
     /// Rolls edit transaction `txn` back.
@@ -385,7 +394,7 @@ impl UserSession {
         self.check_edit_txn_owner(txn, agent && holds)?;
         // Who asked is what the end is told as.
         let cause = if agent { RollbackCause::Agent } else { RollbackCause::User };
-        self.stoppable(crate::as_run_of(by.agent, by.tab, UNRECORDED.scope((), self.undo_all(txn, cause)))).await;
+        self.stoppable(crate::as_run_for(by.who(), by.tab,UNRECORDED.scope((), self.undo_all(txn, cause)))).await;
         Ok(())
     }
 

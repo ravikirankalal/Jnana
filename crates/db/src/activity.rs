@@ -27,7 +27,9 @@ tokio::task_local! {
     /// The place in the run's script (split order) of the statement now
     /// running, for [`RUN_NAMES`].
     pub(crate) static RUN_STATEMENT: usize;
-    /// The agent the current run is for ([`gate::RunRequest::agent`]).
+    /// Who the current run is for ([`gate::RunRequest::who`]).
+    pub(crate) static RUN_WHO: gate::Who;
+    /// The agent note the current run's rows carry ([`gate::Who::note`]).
     pub(crate) static RUN_AGENT: Option<AgentNote>;
     /// The tab the current run was started from ([`gate::RunRequest::tab`]).
     pub(crate) static RUN_TAB: Option<u64>;
@@ -98,6 +100,18 @@ pub(crate) fn current_run_tab() -> Option<u64> {
 /// [`current_run_agent`], [`current_run_tab`]).
 pub(crate) async fn as_run_of<T>(agent: Option<AgentNote>, tab: Option<u64>, work: impl std::future::Future<Output = T>) -> T {
     RUN_AGENT.scope(agent, RUN_TAB.scope(tab, work)).await
+}
+
+/// Runs `work` as the run of `who` started from `tab`: [`as_run_of`] its
+/// note, and whose its statements are.
+pub(crate) async fn as_run_for<T>(who: gate::Who, tab: Option<u64>, work: impl std::future::Future<Output = T>) -> T {
+    let note = who.note();
+    RUN_WHO.scope(who, as_run_of(note, tab, work)).await
+}
+
+/// Who the current run is for. Outside one said for, the person's.
+pub(crate) fn current_run_who() -> gate::Who {
+    RUN_WHO.try_with(Clone::clone).unwrap_or(gate::Who::You)
 }
 
 /// The name the current run gave the statement now running, if any.

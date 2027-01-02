@@ -69,6 +69,10 @@ impl TerminalTab {
     /// approval go, and the terminal is the user's. Emits
     /// [`TerminalEvent::AgentReleased`] so the app drops the agent's hold.
     pub fn release_agent(&mut self, cx: &mut Context<Self>) {
+        // What it had in the open transaction is yours from now on.
+        if let Some(session) = self.session() {
+            session.release_to_user();
+        }
         let had_agent = self.agent.take().is_some();
         let remembered = self.memory.release();
         if !had_agent && !remembered {

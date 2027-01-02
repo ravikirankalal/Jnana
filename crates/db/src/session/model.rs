@@ -140,6 +140,58 @@ pub fn zero_is_unknown(engine: crate::Engine) -> bool {
     engine == crate::Engine::MySql
 }
 
+/// Whose a statement in a transaction was: the person's or an agent's (by the
+/// name it goes by). Jnana's own are neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Party {
+    You,
+    Agent(Arc<str>),
+}
+
+/// What is in the open transaction of one party. What isn't set, with no
+/// write counted, means they only read in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Share {
+    pub by: Party,
+    /// A statement of theirs was sent in it, also one that failed.
+    pub ran: bool,
+    /// A write of theirs may be in it, counted or not. Never taken back by a
+    /// rollback to a savepoint.
+    pub wrote: bool,
+    /// The server holds writes a statement of theirs made that no one counted.
+    pub uncounted: bool,
+    /// A statement of theirs locks rows or tables until it ends.
+    pub locked: bool,
+}
+
+/// Who the open transaction is of: facts only, with no rule in them. The
+/// writes counted of each are [`Writes::counted_by`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    /// Who opened it; `None`: Jnana, for itself.
+    pub opened_by: Option<Party>,
+    /// One entry per party with something in it, in the order they came.
+    pub shares: Vec<Share>,
+}
+
+impl Held {
+    /// The person's share, when they have one.
+    pub fn yours(&self) -> Option<&Share> {
+        self.shares.iter().find(|s| s.by == Party::You)
+    }
+
+    pub(super) fn share(&mut self, by: &Party) -> &mut Share {
+        let at = match self.shares.iter().position(|s| &s.by == by) {
+            Some(at) => at,
+            None => {
+                self.shares.push(Share { by: by.clone(), ran: false, wrote: false, uncounted: false, locked: false });
+                self.shares.len() - 1
+            }
+        };
+        &mut self.shares[at]
+    }
+}
+
 /// The statements that changed data in a transaction, in order.
 ///
 /// Append-only while the transaction lasts, so a snapshot shares the list
@@ -147,8 +199,11 @@ pub fn zero_is_unknown(engine: crate::Engine) -> bool {
 /// cloning is O(1), however many statements a script ran.
 #[derive(Clone, Default)]
 pub struct Writes {
-    list: Arc<Mutex<Vec<String>>>,
+    /// Each with whose it was.
+    list: Arc<Mutex<Vec<(String, Option<Party>)>>>,
     len: usize,
+    /// Who opened the transaction and what is in it of whom.
+    pub(super) held: Held,
     /// The server has writes in this transaction that the parser could not
     /// see (dynamic SQL, a function behind a SELECT; phase 14n).
     pub(super) uncounted: bool,
@@ -184,20 +239,45 @@ impl Writes {
 
     /// The statement at `i`.
     pub fn get(&self, i: usize) -> Option<String> {
-        if i < self.len { self.list.lock().get(i).cloned() } else { None }
+        if i < self.len { self.list.lock().get(i).map(|(s, _)| s.clone()) } else { None }
     }
 
     /// All of them, in order.
     pub fn to_vec(&self) -> Vec<String> {
-        self.list.lock()[..self.len].to_vec()
+        self.list.lock()[..self.len].iter().map(|(s, _)| s.clone()).collect()
     }
 
-    pub(super) fn push(&mut self, stmt: String) {
+    /// How many of the counted ones are `by`'s.
+    pub fn counted_by(&self, by: &Party) -> usize {
+        self.list.lock()[..self.len].iter().filter(|(_, p)| p.as_ref() == Some(by)).count()
+    }
+
+    pub(super) fn push(&mut self, stmt: String, by: Option<Party>) {
         let mut list = self.list.lock();
         // A snapshot never pushes, so the list holds exactly `len` entries.
         list.truncate(self.len);
-        list.push(stmt);
+        list.push((stmt, by));
         self.len = list.len();
+    }
+
+    /// Every agent's share of it becomes the person's (Release).
+    pub(super) fn hand_to_user(&mut self) {
+        let kept: Vec<(String, Option<Party>)> = self.list.lock()[..self.len]
+            .iter()
+            .map(|(s, p)| (s.clone(), p.as_ref().map(|_| Party::You)))
+            .collect();
+        // A copy: snapshots taken before keep what they saw.
+        self.list = Arc::new(Mutex::new(kept));
+        if self.held.opened_by.is_some() {
+            self.held.opened_by = Some(Party::You);
+        }
+        for share in std::mem::take(&mut self.held.shares) {
+            let yours = self.held.share(&Party::You);
+            yours.ran |= share.ran;
+            yours.wrote |= share.wrote;
+            yours.uncounted |= share.uncounted;
+            yours.locked |= share.locked;
+        }
     }
 
     /// Back to the first `len` writes (a `ROLLBACK TO SAVEPOINT`). The list
@@ -271,7 +351,8 @@ impl Writes {
     /// Test-only: writes holding `stmts`, for tests that stand in for a session.
     pub fn for_test(stmts: Vec<String>) -> Self {
         let len = stmts.len();
-        Self { list: Arc::new(Mutex::new(stmts)), len, uncounted: false, aborted: false }
+        let list = stmts.into_iter().map(|s| (s, None)).collect();
+        Self { list: Arc::new(Mutex::new(list)), len, uncounted: false, aborted: false, held: Held::default() }
     }
 
     /// Test-only: writes the server holds that none were counted of (a CALL,
@@ -298,7 +379,8 @@ impl PartialEq for Writes {
         self.len == other.len
             && self.uncounted == other.uncounted
             && self.aborted == other.aborted
-            && (Arc::ptr_eq(&self.list, &other.list) || self.to_vec() == other.to_vec())
+            && self.held == other.held
+            && (Arc::ptr_eq(&self.list, &other.list) || *self.list.lock() == *other.list.lock())
     }
 }
 
@@ -341,6 +423,11 @@ impl TxnInfo {
     /// see [`Writes::aborted`].
     pub fn aborted(&self) -> bool {
         self.writes.aborted()
+    }
+
+    /// Who opened it and what is in it of whom.
+    pub fn held(&self) -> &Held {
+        &self.writes.held
     }
 
     /// Time left before the automatic rollback, from `now`.

@@ -535,6 +535,10 @@ impl Workspace {
         }
         // Its files: the user's, with the strip saying so.
         for file in crate::agents::release_files_of(&hold.token, connection, cx) {
+            let key = file.read(cx).own_session_key(cx);
+            if let Some(session) = key.and_then(|k| ConnectionRegistry::global(cx).read(cx).user_session(k)) {
+                session.release_to_user();
+            }
             file.update(cx, |f, cx| f.set_released(Some((hold.agent.as_str(), clock.as_str())), cx));
         }
         // Its terminals: the user's (their strips go); the hold ends.

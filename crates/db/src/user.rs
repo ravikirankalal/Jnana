@@ -131,10 +131,6 @@ pub struct UserSession {
     open_before: AtomicBool,
     /// A COMMIT waits, unsent, for a server that isn't answering.
     commit_unsent: AtomicBool,
-    /// The last transaction the person (no agent) wrote in.
-    persons_txn: Mutex<Option<TxnId>>,
-    /// The last transaction an agent's own statement opened.
-    agents_txn: Mutex<Option<TxnId>>,
     /// Why the last statement that lost the session lost it.
     last_end: Mutex<Option<(Epoch, session::SessionEnd)>>,
     /// The statement whose answer is in: no cancel of it is sent from then.
@@ -339,8 +335,6 @@ impl UserSession {
             past_limit: Mutex::new(None),
             open_before: AtomicBool::new(false),
             commit_unsent: AtomicBool::new(false),
-            persons_txn: Mutex::new(None),
-            agents_txn: Mutex::new(None),
             last_end: Mutex::new(None),
             answered_run: Mutex::new(None),
             cancels: Default::default(),
@@ -510,13 +504,33 @@ impl UserSession {
     /// transaction. Any other (the person's, one found open, Jnana's) is not
     /// an agent's.
     pub fn agent_opened_txn(&self) -> bool {
-        self.snapshot().txn.is_some_and(|t| *self.agents_txn.lock() == Some(t.id))
+        self.snapshot().txn.is_some_and(|t| matches!(t.held().opened_by, Some(session::Party::Agent(_))))
     }
 
     /// Whether the open transaction holds a change the person made: no agent
     /// may roll it back, by closing the terminal or otherwise.
     pub fn persons_change_open(&self) -> bool {
-        self.snapshot().txn.is_some_and(|t| *self.persons_txn.lock() == Some(t.id))
+        self.snapshot().txn.is_some_and(|t| t.held().yours().is_some_and(|s| s.wrote))
+    }
+
+    /// Release: what the agents have in the open transaction is the person's
+    /// from now on.
+    pub fn release_to_user(&self) {
+        self.actor.apply(session::Input::Released);
+    }
+
+    /// Whose the statements of the current run are, by its request alone;
+    /// `None`: Jnana's own.
+    fn run_party(&self) -> Option<session::Party> {
+        match crate::current_run_who() {
+            gate::Who::You => Some(session::Party::You),
+            gate::Who::Agent(note) => {
+                // With no note, the session's own tag names it.
+                let named = note.or_else(|| self.history_agent()).map(|n| n.agent_name.unwrap_or(n.name));
+                Some(session::Party::Agent(named.unwrap_or_else(|| "The agent".into())))
+            }
+            gate::Who::Jnana(_) => None,
+        }
     }
 
     /// Whether a Stop on this session only says why it can't cancel, the
@@ -717,12 +731,10 @@ impl UserSession {
         if self.engine() != Engine::MySql || self.in_transaction() || self.server_flag(false).await != Some(true) {
             return false;
         }
+        // Found open: the person's, with what may be a write in it.
+        self.actor.apply(session::Input::RunBy { by: Some(session::Party::You), marks: false, wrote: true });
         self.actor.apply(session::Input::BeginImplicit);
-        let open = self.snapshot().txn.map(|t| t.id);
-        if open.is_some() {
-            *self.persons_txn.lock() = open;
-        }
-        open.is_some()
+        self.snapshot().txn.is_some()
     }
 
     /// Time left before the open transaction rolls back by itself.
@@ -1325,6 +1337,9 @@ impl UserSession {
             let _ = went.set(now);
             // What a resent cancel compares the server's age with.
             self.last_sent.lock().2 = now;
+            // Marked as it goes out: whatever comes of it, it ran in there.
+            let marks = origin == Origin::User && purpose == session::Purpose::Statement;
+            self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, wrote: false });
             Some(backend.execute(stmt, binds, sink, early_stop.as_ref()).await)
         };
         let exec = match &stop {
@@ -1840,6 +1855,9 @@ impl UserSession {
             // MySQL doesn't say whether a transaction wrote, so a function
             // called in a SELECT may have.
             || (engine == Engine::MySql && stmt.contains('('));
+        // Settled by the outcome: what of theirs may now be in it.
+        let marks = origin == Origin::User && purpose == session::Purpose::Statement;
+        self.actor.apply(session::Input::RunBy { by: self.run_party(), marks, wrote: may_have_written });
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
             statement,
@@ -1861,21 +1879,6 @@ impl UserSession {
             server,
         });
         *end_gone = applied.gone;
-        // A transaction there now that wasn't before an agent's statement is
-        // the one it opened (or, out of its own, the next one).
-        if self.history_agent().is_some() {
-            let open = self.snapshot().txn.map(|t| t.id);
-            let mut agents = self.agents_txn.lock();
-            if open.is_some() && open != in_txn && (in_txn.is_none() || *agents == in_txn) {
-                *agents = open;
-            }
-        }
-        if may_have_written && origin == Origin::User && self.history_agent().is_none() {
-            let open = self.snapshot().txn.map(|t| t.id);
-            if open.is_some() {
-                *self.persons_txn.lock() = open;
-            }
-        }
         match gone {
             Some(Gone::Committed) => {
                 self.actor.apply(session::Input::CommittedBefore);

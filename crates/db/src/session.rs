@@ -94,6 +94,12 @@ pub enum Input {
     Unseal,
     /// Once a second, from the upkeep task.
     Tick,
+    /// Whose the statement now on the session is (`None`: Jnana's own), told
+    /// as it goes out and again with its outcome. `marks`: it was run by them,
+    /// not sent by Jnana for them. `wrote`: a write of theirs may be in it.
+    RunBy { by: Option<Party>, marks: bool, wrote: bool },
+    /// The agents' part of the open transaction is the person's (Release).
+    Released,
     /// Oracle sends no BEGIN: the transaction the caller is about to write in
     /// is open from now (its first DML begins it on the server).
     BeginImplicit,
@@ -185,6 +191,11 @@ pub struct SessionCore {
     /// The link before `Reconnecting`, to return to when it fails.
     reconnect_from: Link,
     txn: Option<TxnInfo>,
+    /// [`Input::RunBy`] of the statement last told: its party, whether they
+    /// ran it, and whether it may have written.
+    by: Option<Party>,
+    marks: bool,
+    wrote: bool,
     /// Statements in flight, oldest first (normally at most one), with the
     /// epoch of the session each runs on, and the statement when it commits.
     in_flight: Vec<(RunId, Epoch, Option<String>)>,
@@ -254,6 +265,9 @@ impl SessionCore {
             link: Link::Connected,
             reconnect_from: Link::Connected,
             txn: None,
+            by: None,
+            marks: false,
+            wrote: false,
             in_flight: Vec::new(),
             epoch: Epoch::FIRST,
             pending_ddl: Vec::new(),
@@ -421,6 +435,7 @@ impl SessionCore {
                         }
                         server => server,
                     };
+                    let locks = ok && takes_locks(&statement);
                     self.finished(statement, class, step, origin, purpose, ok, rows_changed, server_rolled_back, now, policy, &mut out);
                     // Nor is one opened from what the server says after a
                     // statement of Jnana's own.
@@ -430,6 +445,11 @@ impl SessionCore {
                         && !own_open
                     {
                         self.merge_server(server, before, now, policy, &mut out);
+                    }
+                    // What it was of whom, in the transaction open now: also
+                    // one this statement opened.
+                    if purpose == Purpose::Statement {
+                        self.mark(locks);
                     }
                 }
             }
@@ -532,9 +552,24 @@ impl SessionCore {
                     out.push(Output::Event(SessionEvent::ReconnectFailed { message, by }));
                 }
             }
+            Input::RunBy { by, marks, wrote } => {
+                (self.by, self.marks, self.wrote) = (by, marks, wrote);
+                self.mark(false);
+            }
+            Input::Released => {
+                if let Some(t) = &mut self.txn {
+                    t.writes.hand_to_user();
+                }
+            }
             Input::BeginImplicit => {
                 if self.link == Link::Connected && self.txn.is_none() && !self.sealed {
                     self.open_txn(TxnOrigin::User, now, policy, &mut out);
+                    // One found open on the server may hold a write.
+                    if self.wrote
+                        && let (Some(by), Some(t)) = (&self.by, &mut self.txn)
+                    {
+                        t.writes.held.share(by).wrote = true;
+                    }
                 }
             }
             Input::CommittedBefore => {
@@ -553,6 +588,10 @@ impl SessionCore {
             Input::WritesUncounted => {
                 if let Some(t) = &mut self.txn {
                     t.writes.uncounted = true;
+                    if let Some(by) = &self.by {
+                        let share = t.writes.held.share(by);
+                        (share.uncounted, share.wrote) = (true, true);
+                    }
                 }
             }
             Input::KeepOpen { txn } => {
@@ -682,7 +721,7 @@ impl SessionCore {
             && matches!(class, StatementClass::Write | StatementClass::Ddl)
             && let Some(txn) = &mut self.txn
         {
-            txn.writes.push(statement.clone());
+            txn.writes.push(statement.clone(), self.by.clone());
             txn.rows_changed += rows_changed;
         }
         if class == StatementClass::Transaction && step == TxnStep::None {
@@ -823,6 +862,10 @@ impl SessionCore {
                     && t.writes.is_empty()
                 {
                     t.writes.uncounted = true;
+                    if let Some(by) = &self.by {
+                        let share = t.writes.held.share(by);
+                        (share.uncounted, share.wrote) = (true, true);
+                    }
                 }
             }
             // One the server reports and the statement's words didn't open
@@ -862,6 +905,8 @@ impl SessionCore {
         let id = self.ids.next_txn();
         let early = std::mem::take(&mut self.early_savepoints);
         self.savepoints.extend(early.into_iter().map(|name| SavepointMark { txn: id, name, writes: 0, rows_changed: 0, pending_ddl: 0 }));
+        let mut writes = Writes::default();
+        writes.held.opened_by = self.by.clone();
         self.txn = Some(TxnInfo {
             id,
             epoch: self.epoch,
@@ -869,10 +914,23 @@ impl SessionCore {
             opened_at: now,
             last_activity: now,
             deadline: policy.auto_rollback.map(|d| now + d),
-            writes: Writes::default(),
+            writes,
             rows_changed: 0,
         });
         out.push(Output::Event(SessionEvent::TxnOpened(id)));
+    }
+
+    /// Records the statement last told ([`Input::RunBy`]) in the open
+    /// transaction, as its party's own run.
+    fn mark(&mut self, locks: bool) {
+        if self.marks
+            && let (Some(by), Some(t)) = (&self.by, &mut self.txn)
+        {
+            let share = t.writes.held.share(by);
+            share.ran = true;
+            share.wrote |= self.wrote;
+            share.locked |= locks;
+        }
     }
 
     fn touch(&mut self, now: Instant, policy: &TxnPolicy) {
@@ -1059,6 +1117,16 @@ impl SessionCore {
         }
         None
     }
+}
+
+/// Whether `statement` takes locks on rows or tables that it holds until its
+/// transaction ends, by its words.
+fn takes_locks(statement: &str) -> bool {
+    let words = crate::safety::words_by(statement, &crate::sql::LexRules::STANDARD);
+    // FOR [NO KEY] UPDATE, FOR [KEY] SHARE, MySQL's LOCK IN SHARE MODE.
+    words.first().is_some_and(|w| w == "LOCK")
+        || words.windows(2).any(|w| w[0] == "FOR" && matches!(w[1].as_str(), "UPDATE" | "SHARE" | "NO" | "KEY"))
+        || words.windows(3).any(|w| w[0] == "LOCK" && w[1] == "IN" && w[2] == "SHARE")
 }
 
 #[cfg(test)]

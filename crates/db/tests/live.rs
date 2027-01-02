@@ -13,7 +13,7 @@ use jnana_db::{
     SessionEvents, SessionId, StatementResult, StreamEvent, StreamOutcome, TableDetails, TxnError, TxnId, TxnOrigin,
     UserSession, ValueKind,
 };
-use jnana_db::{Borrower, Lease, Pin, PooledConn};
+use jnana_db::{Borrower, Lease, Party, Pin, PooledConn, Share};
 
 /// The connection's first session, where these tests run (the session API
 /// in the shape the older tests use).
@@ -5529,6 +5529,201 @@ fn live_the_session_says_whose_statement_opened_the_transaction() {
                 assert_eq!(t.agent_opened_txn(), theirs, "{engine:?} {who:?}");
                 step("roll back", t.rollback(id)).await.expect("rollback");
             }
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// An agent's terminal on `engine` with an empty `jnana_held`: what the rows
+/// of docs/CASES.md table A about the open transaction's contents run on.
+async fn held_terminal(engine: Engine) -> (Arc<Connection>, jnana_db::console::TerminalSession) {
+    let conn = connected(engine).await;
+    apply(&conn, "DROP TABLE jnana_held").await;
+    done(&conn, if engine == Engine::Oracle { "CREATE TABLE jnana_held (id NUMBER)" } else { "CREATE TABLE jnana_held (id int)" }).await;
+    let agent = jnana_db::AgentSession { name: "jnana live test".into(), read_only: false, ask_writes: false };
+    let defaults = jnana_db::console::ConsoleDefaults::native(engine);
+    let t = step("open", conn.open_terminal_for(Borrower(9404), &defaults, Some(agent), Some("Qa31Bot"))).await.expect("open");
+    (conn, t)
+}
+
+/// The BEGIN of `engine` (Oracle has none: its first write opens).
+fn begins(engine: Engine) -> Option<&'static str> {
+    match engine {
+        Engine::Postgres => Some("BEGIN"),
+        Engine::MySql => Some("START TRANSACTION"),
+        Engine::Oracle => None,
+    }
+}
+
+/// Who opened `t`'s open transaction, the person's share of it, and the
+/// writes counted of the person and of the agent.
+fn held_by(t: &jnana_db::console::TerminalSession) -> (Option<Party>, Option<Share>, usize, usize) {
+    let txn = t.snapshot().txn.expect("open");
+    let held = txn.held();
+    let agent = held.shares.iter().find(|s| s.by != Party::You).map(|s| s.by.clone());
+    let agents = agent.map_or(0, |by| txn.writes.counted_by(&by));
+    (held.opened_by.clone(), held.yours().cloned(), txn.writes.counted_by(&Party::You), agents)
+}
+
+async fn roll_back_held(t: &jnana_db::console::TerminalSession) {
+    if let Some(open) = t.snapshot().txn {
+        step("roll back", t.rollback(open.id)).await.expect("rollback");
+    }
+}
+
+/// T01, T02, T11: the transaction is of whoever's statement opened it.
+#[test]
+fn live_t01_t02_t11_who_opened_it() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            let insert = "INSERT INTO jnana_held VALUES (1)";
+            for who in [User, Agent] {
+                for opens in begins(engine).into_iter().chain([insert]) {
+                    ok_by(&t, who, opens).await;
+                    let (opened_by, yours, mine, agents) = held_by(&t);
+                    let wrote = usize::from(opens == insert);
+                    match who {
+                        User => {
+                            assert_eq!(opened_by, Some(Party::You), "{engine:?} {opens}");
+                            assert!(yours.is_some_and(|s| s.ran && s.wrote == (wrote == 1)), "{engine:?} {opens}");
+                            assert_eq!((mine, agents), (wrote, 0), "{engine:?} {opens}");
+                            assert!(!t.agent_opened_txn(), "{engine:?} {opens}");
+                        }
+                        Agent => {
+                            assert!(matches!(opened_by, Some(Party::Agent(_))), "{engine:?} {opens}: {opened_by:?}");
+                            assert_eq!(yours, None, "{engine:?} {opens}");
+                            assert_eq!((mine, agents), (0, wrote), "{engine:?} {opens}");
+                            assert!(t.agent_opened_txn() && !t.persons_change_open(), "{engine:?} {opens}");
+                        }
+                    }
+                    roll_back_held(&t).await;
+                }
+            }
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T19, T20, T23: what you run in the agent's is known, a read and a failed
+/// statement included, and only a write counts as your change.
+#[test]
+fn live_t19_t20_t23_what_you_ran_in_the_agents() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                ok_by(&t, Agent, sql).await;
+            }
+            ok_by(&t, User, "SELECT id FROM jnana_held").await;
+            let (opened_by, yours, mine, agents) = held_by(&t);
+            assert!(matches!(opened_by, Some(Party::Agent(_))), "{engine:?}");
+            assert!(yours.is_some_and(|s| s.ran && !s.wrote), "{engine:?}: only a read");
+            assert_eq!((mine, agents), (0, 1), "{engine:?}");
+            assert!(!t.persons_change_open(), "{engine:?}");
+            ok_by(&t, User, "INSERT INTO jnana_held VALUES (2)").await;
+            assert!(t.persons_change_open(), "{engine:?}");
+            roll_back_held(&t).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                ok_by(&t, Agent, sql).await;
+            }
+            let failed = typed_by(&t, User, "SELECT nope FROM jnana_held").await;
+            assert!(matches!(failed, Outcome::Error(_)), "{engine:?}: {failed:?}");
+            let (_, yours, mine, _) = held_by(&t);
+            assert!(yours.is_some_and(|s| s.ran && !s.wrote), "{engine:?}: a failed statement ran all the same");
+            assert_eq!(mine, 0, "{engine:?}");
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T24, T25: what a ROLLBACK TO takes back leaves the count, whoever's it
+/// was; that you changed something is still known.
+#[test]
+fn live_t24_t25_what_a_savepoint_takes_back_leaves_the_count() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                ok_by(&t, Agent, sql).await;
+            }
+            ok_by(&t, User, "SAVEPOINT a").await;
+            ok_by(&t, User, "INSERT INTO jnana_held VALUES (2)").await;
+            ok_by(&t, Agent, "INSERT INTO jnana_held VALUES (3)").await;
+            let (_, _, mine, agents) = held_by(&t);
+            assert_eq!((mine, agents), (1, 2), "{engine:?}");
+            ok_by(&t, User, "ROLLBACK TO SAVEPOINT a").await;
+            let (_, _, mine, agents) = held_by(&t);
+            assert_eq!((mine, agents), (0, 1), "{engine:?}");
+            assert!(t.persons_change_open(), "{engine:?}: still theirs");
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T40: Release hands what the agent had in it to you.
+#[test]
+fn live_t40_release_hands_the_agents_to_you() {
+    use jnana_db::Runner::Agent;
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)"]) {
+                ok_by(&t, Agent, sql).await;
+            }
+            t.release_to_user();
+            let (opened_by, yours, mine, agents) = held_by(&t);
+            assert_eq!(opened_by, Some(Party::You), "{engine:?}");
+            assert!(yours.is_some_and(|s| s.wrote), "{engine:?}");
+            assert_eq!((mine, agents), (1, 0), "{engine:?}");
+            assert!(!t.agent_opened_txn() && t.persons_change_open(), "{engine:?}");
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T06: rows you load with `\copy` are a change of yours.
+#[test]
+fn live_t06_rows_you_copy_in_are_yours() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let (conn, t) = held_terminal(engine).await;
+            t.set_runner(jnana_db::Runner::User);
+            let columns = vec!["id".to_string()];
+            let format = jnana_db::console::DataFormat::csv();
+            let loaded = step("copy in", jnana_db::console::copy_in(&t, "jnana_held", &columns, &format, "7\n", RunRequest::you())).await.expect("copy");
+            assert!(matches!(loaded, Gated::Ran(1)), "{engine:?}: {loaded:?}");
+            let (opened_by, yours, mine, _) = held_by(&t);
+            assert_eq!(opened_by, Some(Party::You), "{engine:?}");
+            assert!(yours.is_some_and(|s| s.wrote), "{engine:?}");
+            assert_eq!(mine, 1, "{engine:?}");
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_held").await;
             step("close", conn.close()).await;
         }
     });

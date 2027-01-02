@@ -145,10 +145,10 @@ impl Connection {
         let fresh = MetaRequest { fresh: true, ..MetaRequest::now(None) };
         let reread = (!plan.base.name.is_empty()).then(|| self.table_schema(&plan.base.schema, &plan.base.name, fresh));
         let file = req.run_source();
-        let (agent, tab) = (req.who.note(), req.tab);
+        let (who, tab) = (req.who.clone(), req.tab);
         session.start_owned(move |s| async move {
             let run = RUN_SOURCE.scope(file, Box::pin(apply(s, plan, reread, events)));
-            crate::as_run_of(agent, tab, run).await
+            crate::as_run_for(who, tab,run).await
         })
     }
 }
