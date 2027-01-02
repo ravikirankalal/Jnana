@@ -506,7 +506,7 @@ pub struct Workspace {
     /// The side panel's Connections page (⌘⇧O).
     connections_page: Entity<jnana_explorer::ConnectionsPage>,
     /// The query tab that last started a run on each connection: session
-    /// notices go to it (else to the connection's front tab).
+    /// notices go to it (else to the tab holding the session, else nowhere).
     last_ran: HashMap<SessionKey, gpui_kit::WeakEntity<QueryTab>>,
     /// The status bar's Connections popover is open for this connection.
     pool_popover: Option<Uuid>,
@@ -1017,9 +1017,13 @@ impl Workspace {
         changed
     }
 
-    /// What a query connection said happened to it (Jnana reconnected it
-    /// after a loss, or could not) goes to the tab that last ran on it, else
-    /// the tab holding it, else the connection's front tab.
+    /// What a query connection said happened to it (it was lost, or Jnana
+    /// reconnected it, or could not) goes only to the tab whose session it
+    /// is: the one that last ran on it, else the one holding it. One nobody
+    /// holds (a terminal's, which tells its own, or one the pool took back
+    /// with nothing of a tab's on it) is no tab's: the connection's state
+    /// says it. A front tab told of another's loss would read as lost itself,
+    /// and on Manual refuse to run.
     fn route_session_notice(&mut self, key: SessionKey, notice: &SessionNotice, cx: &mut Context<Self>) {
         let Some(conn) = self.conns.get(key.connection) else { return };
         let attached = ConnectionRegistry::global(cx).read(cx).tabs_of(key);
@@ -1035,7 +1039,7 @@ impl Workspace {
                 .cloned()
                 .or_else(|| conn.all().find(|t| attached.contains(&t.entity_id())).cloned())
         };
-        let Some(tab) = last.or_else(front_attached).or_else(|| conn.front_query().cloned()) else { return };
+        let Some(tab) = last.or_else(front_attached) else { return };
         tab.update(cx, |tab, cx| tab.apply_session_notice(notice, cx));
     }
 

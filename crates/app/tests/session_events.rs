@@ -1,7 +1,7 @@
 //! Headless tests of the shell on session events (phase 4, 1.2 and 3.0):
 //! the connection's state in the tab, the sidebar header and the status bar
 //! follows only what the session publishes, and a session notice reaches
-//! the tab that last ran on the connection (else its front tab): the lost
+//! only the tab whose session it is (it last ran on it, or holds it): the lost
 //! strip, the not-restored panel with Replay, refusals, unknown outcomes
 //! and the drift note. The
 //! session is simulated (`Connections::simulate_session`): no server, no
@@ -27,13 +27,63 @@ fn push(ui: &Ui, cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
     ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
 }
 
-/// The test connection with a simulated session in place of its failed one.
+/// The test connection with a simulated session in place of its failed one,
+/// held by the tab in front: what happens to it is that tab's to be told.
 fn simulated(ui: &Ui, cx: &mut TestAppContext) -> Uuid {
     ui.settle_connection(cx);
     let id = profile().id;
-    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
-    push(ui, cx, id, vec![SessionEvent::State(snap(0, Link::Connected))]);
+    let front = ui.front(cx).entity_id();
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.simulate_session(id, cx);
+            c.open_session_for_test(id, 1, Some(front), cx);
+        })
+    });
     id
+}
+
+/// A lost session no query tab holds or ran on (a terminal's, or one the
+/// pool took back) is told to no tab: the one in front goes on running, on
+/// Manual too.
+#[gpui_kit::test]
+fn a_lost_session_nobody_holds_is_not_the_front_tabs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    manual(&ui, cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    let stray = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.open_session_for_test(id, 2, None, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.lose_session_for_test(stray, cx)));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| t.lost_strip().is_none() && !t.session_is_lost() && t.refuses_runs(cx).is_none()), "nothing of this tab's went");
+    ui.look(cx, |w, _| assert!(w.try_find("lost-strip").is_none()));
+}
+
+/// Its own session lost: the tab is told, once, also when another tab is in
+/// front and the pool takes the session back.
+#[gpui_kit::test]
+fn a_tab_is_told_of_its_own_lost_session_once(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let mine = ui.front(cx);
+    ui.press(cx, "ctrl-t");
+    let front = ui.front(cx);
+    assert_ne!(front.entity_id(), mine.entity_id());
+    let holder = mine.entity_id();
+    let key = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.open_session_for_test(id, 1, Some(holder), cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.lose_session_for_test(key, cx)));
+    cx.run_until_parked();
+    assert!(mine.read_with(cx, |t, _| t.session_is_lost()), "told");
+    assert!(front.read_with(cx, |t, _| t.lost_strip().is_none()), "not the tab in front");
+    let told = |cx: &mut TestAppContext| mine.read_with(cx, |t, _| t.lost_strip().map(|s| s.text()));
+    let first = told(cx);
+    cx.update(|cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.release_session_for_test(key, cx);
+            c.close_session_for_test(key, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(told(cx), first, "once, and it stays said");
 }
 
 #[gpui_kit::test]
