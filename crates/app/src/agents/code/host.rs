@@ -457,6 +457,7 @@ fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, sa
                 reason: Some(run.reason.as_str().into()),
                 agent_name: Some(run.agent.as_str().into()),
                 code: step_ref.clone(),
+                client: Some(run.client),
             })
         });
         // The strip counts the run's time from its start (query-owner).
@@ -539,6 +540,7 @@ pub(super) fn join_tabs(id: CodeRunId, cx: &mut gpui_kit::App) {
             reason: Some(run.reason.as_str().into()),
             agent_name: Some(run.agent.as_str().into()),
             code: CodeSha::parse(&run.sha).map(|sha| CodeStepRef { run: id, step: n, sha, saved: None }),
+            client: Some(run.client),
         };
         Some((run.client, n, run.chip(), run.started_at, note))
     }) else {

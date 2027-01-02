@@ -19,6 +19,8 @@
 //! - `outstanding`: Jnana's own statements with an end, and the one still
 //!   unanswered.
 //! - `program`: what a MySQL or MariaDB `CALL` or compound statement changed.
+//! - `shared`: what goes around an agent's statement in a transaction that
+//!   isn't all its own.
 //! - `repeated_hour`: MySQL's TIMESTAMP keys that name two moments.
 //!
 //! Not here: the session actor and its state machine (`session.rs`), the
@@ -31,6 +33,7 @@ mod link;
 mod outstanding;
 mod program;
 mod repeated_hour;
+mod shared;
 mod starts;
 mod state;
 mod stop;
@@ -504,17 +507,20 @@ impl UserSession {
     /// transaction. Any other (the person's, one found open, Jnana's) is not
     /// an agent's.
     pub fn agent_opened_txn(&self) -> bool {
-        self.snapshot().txn.is_some_and(|t| matches!(t.held().opened_by, Some(session::Party::Agent(_))))
+        self.snapshot().txn.is_some_and(|t| {
+            let held = t.held();
+            held.opened_by.as_ref().is_some_and(|by| *by != session::Party::You && !held.released(by))
+        })
     }
 
     /// Whether the open transaction holds a change the person made: no agent
     /// may roll it back, by closing the terminal or otherwise.
     pub fn persons_change_open(&self) -> bool {
-        self.snapshot().txn.is_some_and(|t| t.held().yours().is_some_and(|s| s.wrote))
+        self.snapshot().txn.is_some_and(|t| t.held().shares.iter().any(|s| s.wrote && (s.released || s.by == session::Party::You)))
     }
 
-    /// Release: what the agents have in the open transaction is the person's
-    /// from now on.
+    /// Release: the agents let go of what they have in the open transaction,
+    /// which is the person's to end from now on. Who wrote it stays said.
     pub fn release_to_user(&self) {
         self.actor.apply(session::Input::Released);
     }
@@ -526,8 +532,11 @@ impl UserSession {
             gate::Who::You => Some(session::Party::You),
             gate::Who::Agent(note) => {
                 // With no note, the session's own tag names it.
-                let named = note.or_else(|| self.history_agent()).map(|n| n.agent_name.unwrap_or(n.name));
-                Some(session::Party::Agent(named.unwrap_or_else(|| "The agent".into())))
+                let note = note.or_else(|| self.history_agent());
+                let key = note.as_ref().map(|n| n.client.map_or_else(|| n.name.clone(), |id| format!("client {id}").into()));
+                let name = note.map(|n| n.agent_name.unwrap_or(n.name));
+                let unnamed = || Arc::from("The agent");
+                Some(session::Party::Agent(session::AgentParty { key: key.unwrap_or_else(unnamed), name: name.unwrap_or_else(unnamed) }))
             }
             gate::Who::Jnana(_) => None,
         }
@@ -840,6 +849,8 @@ impl UserSession {
             None
         } else if found && self.history_agent().is_some() {
             Some(FOUND_OPEN.to_string())
+        } else if matches!(self.run_party(), Some(session::Party::Agent(_))) && self.actor.takes_persons_savepoint(stmt) {
+            Some(PERSONS_SAVEPOINT.to_string())
         } else {
             gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name).map(|r| r.message)
         };
@@ -937,7 +948,44 @@ impl UserSession {
                         history_run = self.shared.history_sent(input.typed.unwrap_or(stmt), class, self.history_agent());
                     }
                     said.in_read_guard = guard == gate::Guard::ReadTxn;
-                    let (mut outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await;
+                    // An agent's statement going into a transaction that
+                    // isn't all its own (#282).
+                    let in_shared = match self.run_party() {
+                        Some(session::Party::Agent(agent))
+                            if source != gate::Source::Internal
+                                && purpose == session::Purpose::Statement
+                                && origin == Origin::User
+                                && self.shared_with_others(&agent) =>
+                        {
+                            Some(agent)
+                        }
+                        _ => None,
+                    };
+                    let persons = in_shared.as_ref().filter(|_| engine == Engine::MySql).and_then(|_| self.persons_part());
+                    let shield = match &in_shared {
+                        Some(_) => self.set_shield(stmt).await,
+                        None => None,
+                    };
+                    let (mut outcome, kind) = match &shield {
+                        // No way back could be set: not sent.
+                        Some(Err((e, kind))) => (StreamOutcome::Error(e.clone()), *kind),
+                        _ => self.send(input, sink, class, origin, purpose, &mut end_gone, &mut said).await,
+                    };
+                    if let Some(Ok(name)) = &shield {
+                        self.leave_shield(name, stmt, &mut outcome).await;
+                    }
+                    if let (Some(agent), Some(before)) = (&in_shared, &persons) {
+                        self.say_all_lost(before, &agent.name, stmt, &mut outcome);
+                    }
+                    if in_shared.is_some()
+                        && engine == Engine::MySql
+                        && self.snapshot().txn.is_some()
+                        && safety::runs_a_program(stmt, engine)
+                        && let StreamOutcome::Error(e) = &mut outcome
+                    {
+                        e.push('\n');
+                        e.push_str(shared::CALL_MAY_HAVE_LEFT);
+                    }
                     if guarded_read && self.actor.usable() {
                         let end = if matches!(outcome, StreamOutcome::Error(_)) { UNDO_READ } else { KEEP_READ };
                         let mut s = stream::Sink::collect(0);
@@ -1911,7 +1959,13 @@ impl UserSession {
             }
         }
         // It may have written and nobody can say how much: no number.
-        if changed == Some(program::Changed::Uncounted) || unsure || explained && !failed {
+        // A CALL that failed half way on MySQL may have left changes, which
+        // no one counted. (Not in a transaction Jnana opened for it alone.)
+        let half = failed
+            && engine == Engine::MySql
+            && safety::runs_a_program(stmt, engine)
+            && self.snapshot().txn.is_some_and(|t| t.opened_by != session::TxnOrigin::Confirming || !t.writes.is_empty());
+        if changed == Some(program::Changed::Uncounted) || unsure || half || explained && !failed {
             self.actor.apply(session::Input::WritesUncounted);
         }
         // The transaction it ran in (Activity marks its rows with that
@@ -2466,6 +2520,11 @@ impl Drop for InUse {
 /// The run's note when Jnana rolled back the transaction its own BEGIN
 /// opened for a statement that failed.
 pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
+
+/// An agent's savepoint statement that would move or take away one of the
+/// person's.
+const PERSONS_SAVEPOINT: &str =
+    "Not run: the user has a savepoint in this transaction that this would move or take away. Give your savepoint another name.";
 
 /// An agent's statement, when Jnana first finds a transaction already open as
 /// it is about to send it.

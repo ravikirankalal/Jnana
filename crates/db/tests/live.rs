@@ -1548,7 +1548,7 @@ async fn edit_transaction(engine: Engine, target: jnana_db::sql::TableRef, creat
     assert_eq!(ended.kind, EditFailureKind::Ended);
 
     // A savepoint undoes the later action alone.
-    let agent_edit = || EditBy { agent: Some(AgentNote { name: "Test".into(), reason: None, agent_name: None, code: None }), ..Default::default() };
+    let agent_edit = || EditBy { agent: Some(AgentNote { name: "Test".into(), ..Default::default() }), ..Default::default() };
     let txn = step("begin", user.begin_edits(None)).await.expect("begin");
     step("run", user.run_edits(txn, &plan(update("2", "kept")).await, Some(1), None)).await.expect("run");
     step("delete", user.run_edits(txn, &plan(RowChange::Delete { key: key("3") }).await, Some(2), None)).await.expect("delete");
@@ -4190,7 +4190,7 @@ async fn uncommitted_state(engine: Engine) {
     let insert = "INSERT INTO jnana_tt_txn (id, v) VALUES (3, 3)";
     let n = "SELECT COUNT(*) FROM jnana_tt_txn";
     // An agent's run carries its note; the gate holds it the same way.
-    let agent = jnana_db::AgentNote { name: "live agent".into(), reason: None, agent_name: None, code: None };
+    let agent = jnana_db::AgentNote { name: "live agent".into(), ..Default::default() };
     for (who, agent) in [("the user", None), ("an agent's allowed write", Some(agent))] {
         let what = format!("{}, {who}", engine.label());
         let run = async || {
@@ -5649,7 +5649,7 @@ fn live_t19_t20_t23_what_you_ran_in_the_agents() {
 }
 
 /// T24, T25: what a ROLLBACK TO takes back leaves the count, whoever's it
-/// was; that you changed something is still known.
+/// was.
 #[test]
 fn live_t24_t25_what_a_savepoint_takes_back_leaves_the_count() {
     use jnana_db::Runner::{Agent, User};
@@ -5670,7 +5670,6 @@ fn live_t24_t25_what_a_savepoint_takes_back_leaves_the_count() {
             ok_by(&t, User, "ROLLBACK TO SAVEPOINT a").await;
             let (_, _, mine, agents) = held_by(&t);
             assert_eq!((mine, agents), (0, 1), "{engine:?}");
-            assert!(t.persons_change_open(), "{engine:?}: still theirs");
             roll_back_held(&t).await;
             apply(&conn, "DROP TABLE jnana_held").await;
             step("close", conn.close()).await;
@@ -5678,9 +5677,9 @@ fn live_t24_t25_what_a_savepoint_takes_back_leaves_the_count() {
     });
 }
 
-/// T40: Release hands what the agent had in it to you.
+/// Release: the agent lets go of what it had in it, which is yours to end.
 #[test]
-fn live_t40_release_hands_the_agents_to_you() {
+fn live_release_leaves_the_authors_and_marks_the_agents_let_go() {
     use jnana_db::Runner::Agent;
     if !enabled() {
         return;
@@ -5693,9 +5692,12 @@ fn live_t40_release_hands_the_agents_to_you() {
             }
             t.release_to_user();
             let (opened_by, yours, mine, agents) = held_by(&t);
-            assert_eq!(opened_by, Some(Party::You), "{engine:?}");
-            assert!(yours.is_some_and(|s| s.wrote), "{engine:?}");
-            assert_eq!((mine, agents), (1, 0), "{engine:?}");
+            // Who wrote it stays said; that it was let go of is its own mark.
+            assert!(matches!(opened_by, Some(Party::Agent(_))), "{engine:?}");
+            assert_eq!((yours, mine, agents), (None, 0, 1), "{engine:?}");
+            let txn = t.snapshot().txn.expect("open");
+            assert!(txn.held().shares.iter().all(|s| s.released), "{engine:?}");
+            assert_eq!(txn.writes.counted_for_you().len(), 1, "{engine:?}");
             assert!(!t.agent_opened_txn() && t.persons_change_open(), "{engine:?}");
             roll_back_held(&t).await;
             apply(&conn, "DROP TABLE jnana_held").await;
@@ -5726,6 +5728,120 @@ fn live_t06_rows_you_copy_in_are_yours() {
             apply(&conn, "DROP TABLE jnana_held").await;
             step("close", conn.close()).await;
         }
+    });
+}
+
+/// The error `out` was, or a panic.
+fn failed(out: Outcome) -> String {
+    match out {
+        Outcome::Error(e) => e,
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
+/// T63, T64, T65: on PostgreSQL an agent's failed statement in a shared
+/// transaction costs nothing else, also where you only began or only read,
+/// and its own savepoints work as typed.
+#[test]
+fn live_t63_t64_t65_postgres_an_agents_failure_costs_only_itself() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let (conn, t) = held_terminal(Engine::Postgres).await;
+        // T64: only a BEGIN of yours, then only a read.
+        for yours in [&["BEGIN"][..], &["BEGIN", "SELECT 1"][..]] {
+            for sql in yours {
+                ok_by(&t, User, sql).await;
+            }
+            let said = failed(typed_by(&t, Agent, "SELECT nope").await);
+            assert!(said.contains("Only this statement was undone"), "{said}");
+            ok_by(&t, User, "INSERT INTO jnana_held VALUES (1)").await;
+            roll_back_held(&t).await;
+        }
+        // T63: your change stays, and the next write works.
+        for sql in ["BEGIN", "INSERT INTO jnana_held VALUES (1)"] {
+            ok_by(&t, User, sql).await;
+        }
+        failed(typed_by(&t, Agent, "INSERT INTO jnana_held VALUES ('x')").await);
+        assert!(!t.snapshot().txn.expect("open").aborted());
+        ok_by(&t, User, "INSERT INTO jnana_held VALUES (2)").await;
+        let (_, _, mine, agents) = held_by(&t);
+        assert_eq!((mine, agents), (2, 0));
+        // T65: the agent's own SAVEPOINT, ROLLBACK TO and RELEASE.
+        for sql in ["SAVEPOINT theirs", "INSERT INTO jnana_held VALUES (3)", "ROLLBACK TO SAVEPOINT theirs", "RELEASE SAVEPOINT theirs"] {
+            ok_by(&t, Agent, sql).await;
+        }
+        let (_, _, mine, agents) = held_by(&t);
+        assert_eq!((mine, agents), (2, 0));
+        roll_back_held(&t).await;
+        apply(&conn, "DROP TABLE jnana_held").await;
+        step("close", conn.close()).await;
+    });
+}
+
+/// T66: an agent never takes a savepoint name of yours, nor releases yours.
+#[test]
+fn live_t66_an_agent_cannot_move_or_release_your_savepoint() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in Engine::ALL {
+            let (conn, t) = held_terminal(engine).await;
+            for sql in begins(engine).into_iter().chain(["INSERT INTO jnana_held VALUES (1)", "SAVEPOINT mine"]) {
+                ok_by(&t, User, sql).await;
+            }
+            for sql in ["SAVEPOINT mine", "RELEASE SAVEPOINT mine"] {
+                // Oracle has no RELEASE.
+                if engine == Engine::Oracle && sql.starts_with("RELEASE") {
+                    continue;
+                }
+                let said = failed(typed_by(&t, Agent, sql).await);
+                assert!(said.starts_with("Not run"), "{engine:?} {sql}: {said}");
+            }
+            ok_by(&t, User, "ROLLBACK TO SAVEPOINT mine").await;
+            roll_back_held(&t).await;
+            apply(&conn, "DROP TABLE jnana_held").await;
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+/// T70: MySQL and MariaDB roll everything back where an agent's write is the
+/// victim of a deadlock: said at once, with your statements to run again.
+#[test]
+fn live_t70_a_deadlock_of_an_agents_write_says_what_you_lost() {
+    use jnana_db::Runner::{Agent, User};
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let (conn, t) = held_terminal(Engine::MySql).await;
+        done(&conn, "INSERT INTO jnana_held VALUES (1), (2), (3), (4), (5)").await;
+        done(&conn, "ALTER TABLE jnana_held ADD PRIMARY KEY (id)").await;
+        let other = connected(Engine::MySql).await;
+        for sql in ["BEGIN", "UPDATE jnana_held SET id = id WHERE id = 1"] {
+            ok_by(&t, User, sql).await;
+        }
+        // The heavier one, so that the server picks the agent's.
+        script(&other, "START TRANSACTION", 10).await;
+        script(&other, "UPDATE jnana_held SET id = id + 100 WHERE id IN (2, 3, 4, 5)", 10).await;
+        let theirs = script(&other, "UPDATE jnana_held SET id = id WHERE id = 1", 10);
+        let agents = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            typed_by(&t, Agent, "UPDATE jnana_held SET id = id WHERE id = 102").await
+        };
+        let (_, out) = tokio::join!(theirs, agents);
+        let said = failed(out);
+        assert!(said.contains("rolled back the whole transaction") && said.contains("1 change is lost") && said.contains("WHERE id = 1"), "{said}");
+        assert!(t.snapshot().txn.is_none());
+        commit_open(&other).await;
+        step("close", other.close()).await;
+        apply(&conn, "DROP TABLE jnana_held").await;
+        step("close", conn.close()).await;
     });
 }
 

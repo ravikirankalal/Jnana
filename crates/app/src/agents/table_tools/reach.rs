@@ -28,6 +28,7 @@ pub(in crate::agents) fn run_note(client: ClientId, args: &Value, cx: &gpui_kit:
         reason: str_arg(args, "reason").filter(|r| !r.is_empty()).map(Into::into),
         agent_name: hub.read(cx).agent_label(client).map(|l| l.as_str().into()),
         code: super::super::code::step_ref_of(args, cx),
+        client: Some(client),
     })
 }
 

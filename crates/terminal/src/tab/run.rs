@@ -211,11 +211,12 @@ impl TerminalTab {
                 reason: Some(agent.reason.as_str()).filter(|r| !r.is_empty()).map(Into::into),
                 agent_name: agent.display.clone().or_else(|| self.guest_name(&agent.name)).map(Into::into),
                 code: self.collab.code_step_ref.clone(),
+                client: None,
             })
         };
         match block.by() {
-            // Its COMMIT, which Jnana sends for it.
-            block::RunBy::Agent if block.sent_by().is_some() => Who::Jnana(note()),
+            // Also the COMMIT Jnana sends for it (`sent_by`, for the words
+            // alone): what is sent for an agent passes the agent's doors.
             block::RunBy::Agent => Who::Agent(note()),
             block::RunBy::Jnana => Who::Jnana(None),
             // "Run it" on an agent's ask is the person's.
@@ -414,7 +415,8 @@ async fn run_sql(
                             EndTxn::Commit => "COMMIT",
                             EndTxn::Rollback => "ROLLBACK",
                         };
-                        let who = Who::Jnana(this.read_with(cx, |t, _| t.run_who(id).note()).ok()?);
+                        // Sent for whoever's block this is.
+                        let who = this.read_with(cx, |t, _| t.run_who(id)).ok()?;
                         let (handle, done) = session.start_console(sql, 0, record::request(who, &title, None, None));
                         let ended = done.await;
                         drop(handle);

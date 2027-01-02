@@ -418,6 +418,9 @@ pub struct AgentNote {
     /// The code run and step that sent it (phase 17f): `code_run`,
     /// `code_step`, `code_sha`, `code_saved`.
     pub code: Option<agents::code_runs::CodeStepRef>,
+    /// The client's id, where known: what tells this agent from another
+    /// whatever they are called. Not written to rows.
+    pub client: Option<u64>,
 }
 
 /// An agent's session tag: its name, and the reason for the statement it
@@ -495,7 +498,7 @@ impl AgentTag {
     }
 
     pub fn note(&self) -> AgentNote {
-        AgentNote { name: self.name.clone(), reason: self.reason(), agent_name: self.agent_name(), code: self.code_step() }
+        AgentNote { name: self.name.clone(), reason: self.reason(), agent_name: self.agent_name(), code: self.code_step(), client: None }
     }
 }
 

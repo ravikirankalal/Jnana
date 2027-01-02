@@ -58,7 +58,7 @@ In A1 and A2, **yours** means for a terminal: shared, with something of yours in
 | T03 | Your write is hidden: a function in a SELECT, a CALL or block, also one that fails half way | yours, as a change of yours | S | **real**: `live_a_hidden_or_half_done_write_of_the_persons_counts_as_their_change`, `live_the_persons_change_in_an_agents_terminal_is_never_missed` |
 | T04 | You run `SET @x = f()` and `f` writes | yours | S, MySQL and MariaDB | **part**: `live_mysql_a_transaction_a_set_opens_is_seen_and_left_alone` sees it open, never asks whose it is |
 | T05 | You run `SET @x = (SELECT …)` or `SELECT … INTO @x` | yours, until you end it | S, MySQL and MariaDB | **none** |
-| T06 | You load rows with `\copy` / `LOAD` | yours, as a change of yours | S | **none** |
+| T06 | You load rows with `\copy` / `LOAD` | yours, as a change of yours | S | **part**: `live_t06_rows_you_copy_in_are_yours`, `\copy` only |
 | T07 | You lock rows with `SELECT … FOR UPDATE` on Oracle | yours | S, Oracle | **FAILS** #268 |
 | T08 | The same on PostgreSQL or MySQL without `BEGIN` | nothing stays open, and the locks are gone at once; no note (the user, ?1) | S, not Oracle | **none** |
 | T09 | You change a setting from the settings sheet: no statement typed, no block | opens nothing; in the agent's own transaction it stays the agent's | A | **none** |
@@ -144,14 +144,14 @@ On PostgreSQL one failing statement breaks the whole transaction. So Jnana sets 
 
 | Id | Case | Right outcome | Level | Today |
 |---|---|---|---|---|
-| T63 | A read or write of the agent's fails on PostgreSQL | only that statement is undone; yours stays open and a write of yours after it works. The agent gets the server's error, and that the transaction goes on. You see the failed block, nothing else | S, PostgreSQL | **none** |
-| T64 | The same where you typed only `BEGIN`, or your last statement was a read | as T63: your transaction isn't broken either | S, PostgreSQL | **none** |
-| T65 | The agent sends SAVEPOINT, RELEASE or ROLLBACK TO itself | works as typed. Releasing Jnana's savepoint would take the agent's along, and its ROLLBACK TO takes Jnana's away: after a success none of these three is followed by a release | S, PostgreSQL | **none** |
-| T66 | The agent names a savepoint as one of yours is named, or releases one of yours | not sent, told to take another name: on MySQL and Oracle it would move yours, and a release would take your way back | S | **none** |
+| T63 | A read or write of the agent's fails on PostgreSQL | only that statement is undone; yours stays open and a write of yours after it works. The agent gets the server's error, and that the transaction goes on. You see the failed block, nothing else | S, PostgreSQL | **part**: `live_t63_t64_t65_postgres_an_agents_failure_costs_only_itself`, not run yet |
+| T64 | The same where you typed only `BEGIN`, or your last statement was a read | as T63: your transaction isn't broken either | S, PostgreSQL | **part**: as T63 |
+| T65 | The agent sends SAVEPOINT, RELEASE or ROLLBACK TO itself | works as typed. Releasing Jnana's savepoint would take the agent's along, and its ROLLBACK TO takes Jnana's away: after a success none of these three is followed by a release | S, PostgreSQL | **part**: as T63 |
+| T66 | The agent names a savepoint as one of yours is named, or releases one of yours | not sent, told to take another name: on MySQL and Oracle it would move yours, and a release would take your way back | S | **part**: `live_t66_an_agent_cannot_move_or_release_your_savepoint`, not run yet |
 | T67 | The agent sends what PostgreSQL refuses in a transaction: VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE | not sent; told that it needs the open transaction ended first, and whose changes are in it | S, PostgreSQL | **none** |
 | T68 | Going back to Jnana's savepoint fails, is not answered, or the connection is lost in between | never told that yours is kept: told as lost, or as not known until the server answers | S, PostgreSQL | **none** |
 | T69 | You stop the agent's statement | only that statement ends; yours stays open, on every server | S | **none** |
-| T70 | MySQL: the server picks the agent's write as the victim of a deadlock | the server has rolled back **everything**, yours too, and no savepoint helps. Told at once and in front, to you: "MySQL rolled back the whole transaction because of a deadlock in RaviBot's UPDATE: your 2 changes are lost", with your statements listed to run again; to the agent: everything is gone, whose it was, nothing is to be committed. Agents may write there all the same (the user, ?4) | S, MySQL and MariaDB | **none** |
+| T70 | MySQL: the server picks the agent's write as the victim of a deadlock | the server has rolled back **everything**, yours too, and no savepoint helps. Told at once and in front, to you: "MySQL rolled back the whole transaction because of a deadlock in RaviBot's UPDATE: your 2 changes are lost", with your statements listed to run again; to the agent: everything is gone, whose it was, nothing is to be committed. Agents may write there all the same (the user, ?4) | S, MySQL and MariaDB | **part**: `live_t70_a_deadlock_of_an_agents_write_says_what_you_lost`, not run yet: the words come with the statement's error; no line of Jnana's own in front |
 | T71 | Other failures: MySQL lock wait ran out; an Oracle statement or block fails; Oracle deadlock | only that statement is undone, yours stays. On MySQL the server is asked whether one is still open, as a server setting can make it roll back everything; gone is told as T70. A CALL that fails half way on MySQL may have left changes: told so | S, not PostgreSQL | **none** |
 
 ### A7. What ends it, whatever it is called (#282)

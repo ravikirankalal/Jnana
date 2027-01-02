@@ -98,8 +98,11 @@ pub enum Input {
     /// as it goes out and again with its outcome. `marks`: it was run by them,
     /// not sent by Jnana for them. `wrote`: a write of theirs may be in it.
     RunBy { by: Option<Party>, marks: bool, wrote: bool },
-    /// The agents' part of the open transaction is the person's (Release).
+    /// The agents let go of their part of the open transaction (Release).
     Released,
+    /// PostgreSQL: Jnana went back to its own savepoint after an agent's
+    /// failed statement, so the transaction is no longer aborted.
+    Restored,
     /// Oracle sends no BEGIN: the transaction the caller is about to write in
     /// is open from now (its first DML begins it on the server).
     BeginImplicit,
@@ -558,7 +561,12 @@ impl SessionCore {
             }
             Input::Released => {
                 if let Some(t) = &mut self.txn {
-                    t.writes.hand_to_user();
+                    t.writes.let_go();
+                }
+            }
+            Input::Restored => {
+                if let Some(t) = &mut self.txn {
+                    t.writes.aborted = false;
                 }
             }
             Input::BeginImplicit => {
@@ -755,6 +763,22 @@ impl SessionCore {
         }
     }
 
+    /// Whether `stmt` would move or take away a savepoint of the person's: a
+    /// `SAVEPOINT` of the same name (MySQL and Oracle move theirs), or a
+    /// `RELEASE` of theirs or of one set before theirs.
+    pub fn takes_persons_savepoint(&self, stmt: &str) -> bool {
+        let Some(id) = self.txn.as_ref().map(|t| t.id) else { return false };
+        let marks: Vec<&SavepointMark> = self.savepoints.iter().filter(|m| m.txn == id).collect();
+        let persons = |m: &&SavepointMark| m.by == Some(Party::You);
+        match SavepointOp::of(stmt) {
+            Some(SavepointOp::Set(name)) => marks.iter().any(|m| m.name == name && persons(m)),
+            Some(SavepointOp::Release(name)) => {
+                marks.iter().rposition(|m| m.name == name).is_some_and(|at| marks[at..].iter().any(persons))
+            }
+            _ => false,
+        }
+    }
+
     /// Keeps the savepoint marks of a successful `SAVEPOINT`, `ROLLBACK TO
     /// SAVEPOINT` or `RELEASE SAVEPOINT` (phase 14e):
     /// - `SAVEPOINT x` records the counts under `x`. Marks stack; a later
@@ -786,6 +810,7 @@ impl SessionCore {
             SavepointOp::Set(name) => self.savepoints.push(SavepointMark {
                 txn: id,
                 name,
+                by: self.by.clone(),
                 writes: txn.writes.len(),
                 rows_changed: txn.rows_changed,
                 pending_ddl: self.pending_ddl.len(),
@@ -904,7 +929,7 @@ impl SessionCore {
         self.savepoints.clear();
         let id = self.ids.next_txn();
         let early = std::mem::take(&mut self.early_savepoints);
-        self.savepoints.extend(early.into_iter().map(|name| SavepointMark { txn: id, name, writes: 0, rows_changed: 0, pending_ddl: 0 }));
+        self.savepoints.extend(early.into_iter().map(|name| SavepointMark { txn: id, name, by: None, writes: 0, rows_changed: 0, pending_ddl: 0 }));
         let mut writes = Writes::default();
         writes.held.opened_by = self.by.clone();
         self.txn = Some(TxnInfo {

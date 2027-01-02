@@ -140,19 +140,39 @@ pub fn zero_is_unknown(engine: crate::Engine) -> bool {
     engine == crate::Engine::MySql
 }
 
-/// Whose a statement in a transaction was: the person's or an agent's (by the
-/// name it goes by). Jnana's own are neither.
+/// Whose a statement in a transaction was: the person's or an agent's. Jnana's
+/// own are neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Party {
     You,
-    Agent(Arc<str>),
+    Agent(AgentParty),
 }
+
+/// An agent as a party: told apart by `key` (the client's id where known, else
+/// its program's name, so that a name registered in the middle makes no second
+/// party) and called `name`.
+#[derive(Debug, Clone)]
+pub struct AgentParty {
+    pub key: Arc<str>,
+    pub name: Arc<str>,
+}
+
+impl PartialEq for AgentParty {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for AgentParty {}
 
 /// What is in the open transaction of one party. What isn't set, with no
 /// write counted, means they only read in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Share {
     pub by: Party,
+    /// An agent's, let go of (Release): still theirs by who wrote it, and the
+    /// person's for what may be done with it.
+    pub released: bool,
     /// A statement of theirs was sent in it, also one that failed.
     pub ran: bool,
     /// A write of theirs may be in it, counted or not. Never taken back by a
@@ -180,14 +200,21 @@ impl Held {
         self.shares.iter().find(|s| s.by == Party::You)
     }
 
+    /// Whether any of `by`'s part here was let go of.
+    pub fn released(&self, by: &Party) -> bool {
+        self.shares.iter().any(|s| &s.by == by && s.released)
+    }
+
+    /// The share `by`'s next statement goes into, called by its latest name.
     pub(super) fn share(&mut self, by: &Party) -> &mut Share {
-        let at = match self.shares.iter().position(|s| &s.by == by) {
+        let at = match self.shares.iter().position(|s| &s.by == by && !s.released) {
             Some(at) => at,
             None => {
-                self.shares.push(Share { by: by.clone(), ran: false, wrote: false, uncounted: false, locked: false });
+                self.shares.push(Share { by: by.clone(), released: false, ran: false, wrote: false, uncounted: false, locked: false });
                 self.shares.len() - 1
             }
         };
+        self.shares[at].by = by.clone();
         &mut self.shares[at]
     }
 }
@@ -199,8 +226,8 @@ impl Held {
 /// cloning is O(1), however many statements a script ran.
 #[derive(Clone, Default)]
 pub struct Writes {
-    /// Each with whose it was.
-    list: Arc<Mutex<Vec<(String, Option<Party>)>>>,
+    /// Each with whose it was, and whether they let go of it (Release).
+    list: Arc<Mutex<Vec<(String, Option<Party>, bool)>>>,
     len: usize,
     /// Who opened the transaction and what is in it of whom.
     pub(super) held: Held,
@@ -239,44 +266,52 @@ impl Writes {
 
     /// The statement at `i`.
     pub fn get(&self, i: usize) -> Option<String> {
-        if i < self.len { self.list.lock().get(i).map(|(s, _)| s.clone()) } else { None }
+        if i < self.len { self.list.lock().get(i).map(|(s, ..)| s.clone()) } else { None }
     }
 
     /// All of them, in order.
     pub fn to_vec(&self) -> Vec<String> {
-        self.list.lock()[..self.len].iter().map(|(s, _)| s.clone()).collect()
+        self.list.lock()[..self.len].iter().map(|(s, ..)| s.clone()).collect()
     }
 
-    /// How many of the counted ones are `by`'s.
+    /// How many of the counted ones are `by`'s, let go of or not.
     pub fn counted_by(&self, by: &Party) -> usize {
-        self.list.lock()[..self.len].iter().filter(|(_, p)| p.as_ref() == Some(by)).count()
+        self.list.lock()[..self.len].iter().filter(|(_, p, _)| p.as_ref() == Some(by)).count()
+    }
+
+    /// The counted ones that are the person's to answer for, in order: their
+    /// own, and what an agent let go of.
+    pub fn counted_for_you(&self) -> Vec<String> {
+        self.list.lock()[..self.len]
+            .iter()
+            .filter(|(_, p, released)| *released || *p == Some(Party::You))
+            .map(|(s, ..)| s.clone())
+            .collect()
     }
 
     pub(super) fn push(&mut self, stmt: String, by: Option<Party>) {
         let mut list = self.list.lock();
         // A snapshot never pushes, so the list holds exactly `len` entries.
         list.truncate(self.len);
-        list.push((stmt, by));
+        list.push((stmt, by, false));
         self.len = list.len();
     }
 
     /// Every agent's share of it becomes the person's (Release).
-    pub(super) fn hand_to_user(&mut self) {
-        let kept: Vec<(String, Option<Party>)> = self.list.lock()[..self.len]
-            .iter()
-            .map(|(s, p)| (s.clone(), p.as_ref().map(|_| Party::You)))
-            .collect();
+    pub(super) fn let_go(&mut self) {
+        let agents = |p: &Option<Party>| matches!(p, Some(Party::Agent(_)));
+        let kept: Vec<(String, Option<Party>, bool)> =
+            self.list.lock()[..self.len].iter().map(|(s, p, released)| (s.clone(), p.clone(), *released || agents(p))).collect();
         // A copy: snapshots taken before keep what they saw.
         self.list = Arc::new(Mutex::new(kept));
-        if self.held.opened_by.is_some() {
-            self.held.opened_by = Some(Party::You);
+        for share in &mut self.held.shares {
+            share.released |= share.by != Party::You;
         }
-        for share in std::mem::take(&mut self.held.shares) {
-            let yours = self.held.share(&Party::You);
-            yours.ran |= share.ran;
-            yours.wrote |= share.wrote;
-            yours.uncounted |= share.uncounted;
-            yours.locked |= share.locked;
+        // One it opened and ran nothing in has a share all the same.
+        if let Some(by @ Party::Agent(_)) = self.held.opened_by.clone()
+            && !self.held.released(&by)
+        {
+            self.held.share(&by).released = true;
         }
     }
 
@@ -300,9 +335,16 @@ pub(super) struct SavepointMark {
     pub(super) txn: TxnId,
     /// Upper-cased, as the statement's words read it.
     pub(super) name: String,
+    /// Whose it is.
+    pub(super) by: Option<Party>,
     pub(super) writes: usize,
     pub(super) rows_changed: u64,
     pub(super) pending_ddl: usize,
+}
+
+/// Whether `stmt` is a `SAVEPOINT`, `ROLLBACK TO` or `RELEASE`.
+pub(crate) fn is_savepoint_statement(stmt: &str) -> bool {
+    SavepointOp::of(stmt).is_some()
 }
 
 /// What a successful savepoint statement does to the counts.
@@ -351,7 +393,7 @@ impl Writes {
     /// Test-only: writes holding `stmts`, for tests that stand in for a session.
     pub fn for_test(stmts: Vec<String>) -> Self {
         let len = stmts.len();
-        let list = stmts.into_iter().map(|s| (s, None)).collect();
+        let list = stmts.into_iter().map(|s| (s, None, false)).collect();
         Self { list: Arc::new(Mutex::new(list)), len, uncounted: false, aborted: false, held: Held::default() }
     }
 
@@ -380,7 +422,12 @@ impl PartialEq for Writes {
             && self.uncounted == other.uncounted
             && self.aborted == other.aborted
             && self.held == other.held
-            && (Arc::ptr_eq(&self.list, &other.list) || *self.list.lock() == *other.list.lock())
+            && (Arc::ptr_eq(&self.list, &other.list) || {
+                // One lock at a time: two snapshots compared both ways round
+                // must not wait on each other.
+                let mine = self.list.lock()[..self.len].to_vec();
+                mine[..] == other.list.lock()[..other.len]
+            })
     }
 }
 

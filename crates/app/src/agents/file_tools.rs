@@ -776,6 +776,11 @@ fn release_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     cx.update(|cx| {
         super::session_state::news::gave_back(client, file.entity_id(), cx);
         Hub::global(cx).update(cx, |h, cx| h.release_file(client, &file, cx));
+        // Its part of the file's open transaction is let go of too.
+        let key = file.read(cx).own_session_key(cx);
+        if let Some(session) = key.and_then(|k| jnana_connections::ConnectionRegistry::global(cx).read(cx).user_session(k)) {
+            session.release_to_user();
+        }
         file.update(cx, |f, cx| f.set_released(Some((&shown, &at)), cx));
     });
     let mut out = json!({ "released": title, "file": file.entity_id().as_u64(), "opened_by": "the user", "edits_kept": true });

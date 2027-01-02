@@ -269,8 +269,9 @@ impl UserSession {
             None => replay.then(|| "-- Running again after an undo".to_string()),
         };
         // Whom Activity names; what may run was decided by `by.agent` above.
-        let who = by.who();
         let listed = by.agent.or(by.replay_of);
+        // A change run again after the user's Undo stays its author's.
+        let who = listed.clone().map_or(gate::Who::You, |note| gate::Who::Agent(Some(note)));
         let action = async {
             if let Some(line) = &line {
                 self.tracer.record(Origin::User, line, Instant::now(), Ok("re-run".into()));
