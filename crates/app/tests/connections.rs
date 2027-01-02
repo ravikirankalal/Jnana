@@ -505,6 +505,33 @@ fn quitting_over_postgres_transaction_with_nothing_written_does_not_ask(cx: &mut
     assert!(cx.update(|cx| jnana::quit_requested(cx)));
 }
 
+/// An automatic rollback, or a lost server, of a MySQL transaction with
+/// nothing counted is said too, in words that claim neither.
+#[gpui_kit::test]
+fn a_mysql_rollback_nobody_asked_for_says_it_isnt_known_what_it_held(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    for cause in [RollbackCause::Timeout, RollbackCause::SessionLost] {
+        let terminal = terminal_with_an_empty_transaction(&ui, cx, Engine::MySql);
+        let id = cx.update(|cx| terminal.read(cx).session_key()).expect("its session").connection;
+        push(cx, id, vec![SessionEvent::TxnRolledBack { txn: TxnId::for_test(3), cause, statements: 0, rows_changed: 0 }, SessionEvent::State(snap(2, None))]);
+        let said = cx.update(|cx| terminal.read(cx).rolled_back_note().map(|n| n.text.clone())).expect("the line");
+        assert!(said.contains("whether it held changes isn’t known"), "{said}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_query_tab_is_told_of_a_mysql_idle_rollback_with_nothing_counted(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = terminal_with_an_empty_transaction(&ui, cx, Engine::MySql);
+    let id = cx.update(|cx| terminal.read(cx).session_key()).expect("its session").connection;
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    let ended = SessionEvent::TxnRolledBack { txn: TxnId::for_test(3), cause: RollbackCause::Timeout, statements: 0, rows_changed: 0 };
+    push(cx, id, vec![ended, SessionEvent::State(snap(2, None))]);
+    let rows = cx.update(|cx| tab.update(cx, |t, cx| t.not_sent_text_for_test(cx)));
+    assert!(rows.iter().any(|r| r.contains("Whether it held changes isn’t known.")), "{rows:?}");
+}
+
 /// The open-transaction question, answered with `key` on each button.
 fn the_guard_takes(cx: &mut TestAppContext, key: &str) {
     let ui = boot(cx);

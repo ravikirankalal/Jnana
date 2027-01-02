@@ -5391,6 +5391,42 @@ fn live_mariadb_a_program_that_only_reads_leaves_nothing_to_commit() {
     });
 }
 
+/// What a function or procedure puts in a temporary table is still there for
+/// the next statement: Jnana's own transaction around the run takes nothing
+/// of it back, and neither run says it did.
+#[test]
+fn live_mysql_rows_put_in_a_temporary_table_stay() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = connected(Engine::MySql).await;
+        done(&conn, "DROP FUNCTION IF EXISTS jnana_fill_f").await;
+        done(&conn, "DROP PROCEDURE IF EXISTS jnana_fill_p").await;
+        done(&conn, "CREATE TEMPORARY TABLE jnana_filled (id int) ENGINE=InnoDB").await;
+        done(&conn, "CREATE FUNCTION jnana_fill_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_filled VALUES (1); RETURN 1; END").await;
+        done(&conn, "CREATE PROCEDURE jnana_fill_p() BEGIN INSERT INTO jnana_filled VALUES (2); END").await;
+
+        // A SELECT, in Jnana's read-only transaction.
+        let got = script(&conn, "SELECT jnana_fill_f()", 10).await;
+        assert_eq!(rows(&got[0]).row_count(), 1, "{got:?}");
+        assert!(conn.snapshot().txn.is_none());
+        let kept = script(&conn, "SELECT id FROM jnana_filled", 10).await;
+        assert_eq!(rows(&kept[0]).row_count(), 1, "the function's row: {kept:?}");
+
+        // A CALL, which may wait for Commit: either way its row is there.
+        script(&conn, "CALL jnana_fill_p()", 10).await;
+        let kept = script(&conn, "SELECT id FROM jnana_filled ORDER BY id", 10).await;
+        assert_eq!(rows(&kept[0]).row_count(), 2, "the procedure's row: {kept:?}");
+        if let Some(t) = conn.snapshot().txn {
+            step("commit", conn.commit(t.id)).await.expect("commit");
+        }
+        done(&conn, "DROP FUNCTION jnana_fill_f").await;
+        done(&conn, "DROP PROCEDURE jnana_fill_p").await;
+        step("close", conn.close()).await;
+    });
+}
+
 /// A compound statement and a `DELIMITER` script, as typed.
 #[test]
 fn live_mariadb_compound_statements_and_delimiter() {

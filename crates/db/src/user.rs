@@ -948,7 +948,9 @@ impl UserSession {
                         }
                         && failed
                     {
-                        note = Some(GUARD_ROLLED_BACK.to_string());
+                        // A program may have written before it failed.
+                        let said = if safety::runs_a_program(stmt, engine) { PROGRAM_ROLLED_BACK } else { GUARD_ROLLED_BACK };
+                        note = Some(said.to_string());
                     }
                     if kind.is_none()
                         && source != gate::Source::Internal
@@ -2407,6 +2409,10 @@ impl Drop for InUse {
 /// opened for a statement that failed.
 pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
 
+/// The same of a CALL or compound statement, which may have written before it
+/// failed.
+const PROGRAM_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed, and anything it had written there is undone.";
+
 /// What became of the open transaction when its COMMIT failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CommitVerdict {
@@ -2467,11 +2473,11 @@ fn unparsed(engine: Engine, outcome: &StreamOutcome) -> bool {
         if engine == Engine::MySql && crate::DbError::parse(engine, e).code.as_deref() == Some("1064"))
 }
 
-/// Said with a diagnostics statement after Jnana's ROLLBACK emptied the
-/// server's list: what the server had listed, in its own words.
+/// Said with a diagnostics statement after the end of Jnana's own transaction
+/// emptied the server's list: what the server had listed, in its own words.
 fn cleared_words(rows: &[(String, String, String)]) -> String {
     let listed = rows.iter().map(|(level, code, message)| format!("{level} {code}: {message}")).collect::<Vec<_>>().join("\n");
-    format!("Jnana sent a ROLLBACK after the statement before this, which can empty the server’s list. Before it, the server listed:\n{listed}")
+    format!("Jnana ended its own transaction after the statement before this, which can empty the server’s list. Before it, the server listed:\n{listed}")
 }
 
 /// Why a session whose wait a cancel ended was lost: by whose.
@@ -2658,13 +2664,14 @@ fn cancel_unanswered_message(name: &str, by_break: bool) -> String {
     format!("No longer waiting: {what}, so the connection was closed. The statement may or may not have run; check before you run it again.")
 }
 
-/// Whether `stmt` only closes what Jnana's own guard opened: the ROLLBACK
-/// after a guarded read, or the one of a BEGIN whose write failed. It goes
+/// Whether `stmt` only closes what Jnana's own guard opened: the ROLLBACK or
+/// (MySQL) COMMIT after a guarded read, or the ROLLBACK of a BEGIN whose write
+/// failed. It goes
 /// out even when the run's handle was dropped, else the session would stay
 /// in that transaction.
 fn closes_guard(purpose: session::Purpose, stmt: &str) -> bool {
     match purpose {
-        session::Purpose::Guard => sql::first_keyword(stmt) == "ROLLBACK",
+        session::Purpose::Guard => matches!(sql::first_keyword(stmt).as_str(), "ROLLBACK" | "COMMIT"),
         // Whoever the edits' rollback is for (`edit_txn::undo_all`).
         session::Purpose::End { end, .. } => matches!(end, session::TxnEnd::Rollback(RollbackCause::Failed | RollbackCause::User | RollbackCause::Agent)),
         // A stopped read still leaves the edit transaction usable.

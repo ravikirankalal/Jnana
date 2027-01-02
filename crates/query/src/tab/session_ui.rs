@@ -1310,7 +1310,7 @@ impl QueryTab {
                 // listed as undone (phase 23). It does not open the panel —
                 // a commit is what the user asked for, not news that
                 // interrupts them.
-                let held = crate::txn::TxnHeld { writes: None, writers, inside: false, prepared: false };
+                let held = crate::txn::TxnHeld { writes: None, writers, inside: false, prepared: false, unknown: false };
                 let row = super::not_sent::transaction_ended(TxnEnding::Committed, &line, &held);
                 self.add_not_sent(row, false, cx);
                 self.messages.push(Message::new(Tone::Success, line, None));

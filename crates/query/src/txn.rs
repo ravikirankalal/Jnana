@@ -374,6 +374,9 @@ pub struct TxnHeld {
     pub inside: bool,
     /// It is prepared ([`Ended::Prepared`]).
     pub prepared: bool,
+    /// No write was counted in it, and whether it held one isn't known
+    /// ([`jnana_db::zero_is_unknown`]).
+    pub unknown: bool,
 }
 
 /// Every connection's open transaction, built only from session events:
@@ -464,14 +467,18 @@ impl<T: TxnView> Book<T> {
             self.ending.remove(&connection);
             return notes;
         }
+        // One with nothing counted where that is no proof of none: its end is
+        // told too, when nobody asked for it.
+        let unknown = matches!(how, Ended::RolledBack(RollbackCause::Timeout | RollbackCause::Server | RollbackCause::SessionLost))
+            && ended.as_ref().is_some_and(|p| p.holds_unknown());
         if let Some(p) = ended
-            && (p.info.write_count() > 0 || p.info.uncounted())
+            && (p.info.write_count() > 0 || p.info.uncounted() || unknown)
         {
             // Read here, while the transaction is still in hand: afterwards
             // it is out of the book and nothing could say what it held.
             let inside = matches!(how, Ended::EndedInside);
             let prepared = matches!(how, Ended::Prepared);
-            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec(), inside, prepared };
+            let held = TxnHeld { writes: (!p.uncounted()).then(|| (p.statements(), p.rows())), writers: p.writers().to_vec(), inside, prepared, unknown };
             notes.push(Note::Ended { txn, how, tab: p.tab, held });
         }
         notes
@@ -919,7 +926,7 @@ impl Transactions {
         let tab = open.and_then(|p| p.tab());
         let writes = open.filter(|p| !p.uncounted()).map(|p| (p.statements(), p.rows()));
         // What it holds now, for the line that says what the end undid.
-        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false, prepared: false };
+        let held = TxnHeld { writes, writers: open.map(|p| p.writers().to_vec()).unwrap_or_default(), inside: false, prepared: false, unknown: false };
         // PostgreSQL answers COMMIT in a failed transaction with ROLLBACK:
         // asked for here, it is sent and told as the rollback it is, never
         // "Committed".
@@ -1733,7 +1740,7 @@ mod tests {
         assert_eq!(book.set(CONN, None, true), vec![Note::Changed]);
         assert!(book.open(CONN).is_none());
         let notes = book.end(CONN, 1, Ended::Committed);
-        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new(), inside: false, prepared: false };
+        let held = TxnHeld { writes: Some((1, 3)), writers: Vec::new(), inside: false, prepared: false, unknown: false };
         assert_eq!(notes, vec![Note::Ended { txn: 1, how: Ended::Committed, tab: None, held }], "what it held, read as it ended");
         assert!(book.end(CONN, 1, Ended::Committed).is_empty(), "never twice");
         // An end for a transaction it never saw says nothing.
@@ -1771,7 +1778,7 @@ mod tests {
             let notes = book.end(CONN, 4, Ended::RolledBack(cause));
             // What it held travels with the end: the line that says what was
             // undone cannot ask afterwards, since the book no longer has it.
-            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None], inside: false, prepared: false };
+            let held = TxnHeld { writes: Some((1, 9)), writers: vec![None], inside: false, prepared: false, unknown: false };
             assert_eq!(
                 notes,
                 vec![Note::Changed, Note::Ended { txn: 4, how: Ended::RolledBack(cause), tab: Some(tab(10)), held }]

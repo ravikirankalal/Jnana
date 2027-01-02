@@ -233,8 +233,9 @@ pub enum Guard {
     /// Run as is: already in a transaction, a session or transaction
     /// statement, or not a confirm-commits connection.
     None,
-    /// PostgreSQL `BEGIN READ ONLY` / MySQL `START TRANSACTION READ ONLY`,
-    /// the statement, then `ROLLBACK` (decision D1).
+    /// PostgreSQL `BEGIN READ ONLY`, the statement, then `ROLLBACK` / MySQL
+    /// `START TRANSACTION READ ONLY`, the statement, then `COMMIT`, which
+    /// keeps only temporary tables' rows (decision D1).
     ReadTxn,
     /// PostgreSQL `BEGIN` / MySQL `START TRANSACTION`: the transaction
     /// waits for Commit (`TxnOrigin::Confirming`).
@@ -1250,7 +1251,7 @@ mod tests {
             assert_eq!(sent(Postgres, stmt, false, CC), (Some("BEGIN READ ONLY"), Some("ROLLBACK")), "{stmt}");
         }
         for stmt in ["SELECT get_lock('a', 1)", "SELECT NEXT VALUE FOR s", "SELECT s.nextval", "SELECT /*!50000 f() */ 1", "SELECT `f`()"] {
-            assert_eq!(sent(MySql, stmt, false, CC), (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")), "{stmt}");
+            assert_eq!(sent(MySql, stmt, false, CC), (Some("START TRANSACTION READ ONLY"), Some("COMMIT")), "{stmt}");
         }
         for stmt in ["SELECT 1", "SELECT f()"] {
             for engine in [Postgres, MySql, Oracle] {
@@ -1427,7 +1428,7 @@ mod tests {
         assert_eq!(guard_of(CC, Postgres, "CREATE INDEX CONCURRENTLY i ON t (a)"), Guard::None);
         assert_eq!(guard(CC, Postgres, "UPDATE t SET a = 1", StatementClass::Write, true), Guard::None, "inside a transaction");
         assert_eq!(guard_statements(Guard::ReadTxn, Postgres), (Some("BEGIN READ ONLY"), Some("ROLLBACK")));
-        assert_eq!(guard_statements(Guard::ReadTxn, MySql), (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")));
+        assert_eq!(guard_statements(Guard::ReadTxn, MySql), (Some("START TRANSACTION READ ONLY"), Some("COMMIT")));
         assert_eq!(guard_statements(Guard::Begin, MySql), (Some("START TRANSACTION"), None));
     }
 

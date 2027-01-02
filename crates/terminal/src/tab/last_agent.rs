@@ -240,17 +240,15 @@ impl AgentMemory {
         self.rolled_back = Some(RolledBack { after, when, writes, rows: 0, at: None, text: rolled_back_text(when, writes) });
     }
 
-    /// Rolled back without the user while open (never `User`).
+    /// Rolled back without the user while open (never `User`). `unknown`:
+    /// no write was counted, and whether it held one isn't known.
     #[allow(clippy::too_many_arguments)]
-    pub fn note_auto_rolled_back(&mut self, after: Option<u64>, cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str, cut: &str) {
-        self.rolled_back = Some(RolledBack {
-            after,
-            when: RolledBackWhen::Automatically(cause),
-            writes,
-            rows,
-            at: Some(at.to_string()),
-            text: auto_rolled_back_text(cause, writes, rows, limit, at, cut),
-        });
+    pub fn note_auto_rolled_back(&mut self, after: Option<u64>, cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str, cut: &str, unknown: bool) {
+        let mut text = auto_rolled_back_text(cause, writes, rows, limit, at, cut);
+        if unknown {
+            text.push_str(" · whether it held changes isn’t known");
+        }
+        self.rolled_back = Some(RolledBack { after, when: RolledBackWhen::Automatically(cause), writes, rows, at: Some(at.to_string()), text });
     }
 }
 

@@ -192,7 +192,10 @@ impl Dialect for MyDialect {
     fn guard_statements(&self, guard: Guard) -> (Option<&'static str>, Option<&'static str>) {
         match guard {
             Guard::None => (None, None),
-            Guard::ReadTxn => (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")),
+            // COMMIT, not ROLLBACK: the server refuses every write to a
+            // table that stays, so all a COMMIT can keep is what a function
+            // wrote in a temporary table, which a ROLLBACK would undo.
+            Guard::ReadTxn => (Some("START TRANSACTION READ ONLY"), Some("COMMIT")),
             Guard::Begin => (Some("START TRANSACTION"), None),
             Guard::EndRead => (None, Some("ROLLBACK")),
         }
