@@ -984,6 +984,8 @@ fn unchecked(ui: &Ui, cx: &mut TestAppContext) -> (Entity<QueryTab>, std::sync::
         jnana::agents::register_name_for_test("RaviBot", cx);
     });
     cx.run_until_parked();
+    // An edit needs a tab the agent has seen.
+    _ = call(ui, cx, &tab, "table_read", json!({}));
     (tab, fake)
 }
 
