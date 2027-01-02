@@ -36,7 +36,9 @@ States were filled in on 2 January 2027 (alpha.40) by reading the tests, not by 
 |---|---|---|---|
 | **Saves** | COMMIT, and everything that commits by itself | "Always allow": at once. Else a card that shows what would be saved, yours included | as in its own |
 | **Loses** | ROLLBACK, ROLLBACK TO before a change of yours, `wait_transaction` with rollback | always a card that says what would be lost, also with "Always allow" | as in its own |
-| **Can't tell** | what may hide a COMMIT or ROLLBACK | always a card that says so, also with "Always allow" **?5** | as in its own |
+| **Can't tell** | what may hide a COMMIT or ROLLBACK, such as a procedure | as **Saves** (the user, ?5): "Always allow" is enough. Else a card that says that Jnana can't see what it does | as in its own |
+
+The menu on a card says **Always allow writes and commits**, and that is what "Always allow" means here. An agent that was allowed before commits were part of it is asked once more before it ends something of yours (T104). An explicit ROLLBACK always asks.
 
 - **Yours:** in a **file or table tab**, as before. The agent's reads, writes, ROLLBACK and closing are refused, nothing is sent, and it is told that the transaction is the user's. Its COMMIT waits for the user.
 - **Its own:** the agent's reads, writes, COMMIT and ROLLBACK run, and are told as its own.
@@ -92,11 +94,11 @@ T29 to T37 are about a terminal, changed by #282; T38 and T39 keep files and tab
 | Id | The agent… | Right outcome | Level | Today |
 |---|---|---|---|---|
 | T29 | reads, in your terminal or its own | runs; your change stays open and untouched, also when the read fails (A6) | S | **none**; old rule: `an_agent_ends_nothing_of_the_users_transaction` |
-| T30 | writes | asks as any write; Allow or "Always allow" runs it inside the same transaction and saves nothing. The card says that it joins your open transaction | S | **none**; old rule: as T29 |
+| T30 | writes | asks as any write; Allow or "Always allow" runs it inside the same transaction and saves nothing. The card says that it joins your open transaction, and on MySQL and MariaDB in one line that a deadlock there can undo your changes too | S | **none**; old rule: as T29 |
 | T31 | sends COMMIT, alone or last | "Always allow": goes at once, yours with it, and both are told what was saved. Else the card; until Allow nothing is saved, and the agent hears "waits", never "done" | S | **none**; old rule: `an_agents_commit_waits_when_the_user_wrote_too` |
 | T32 | sends COMMIT in the middle or at the end of an input with writes | one card for the whole input, before anything of it is sent: what it writes, and that it saves yours too. A failing statement before the COMMIT stops the input, and the COMMIT isn't sent | S | **none**; old rule: `confirm_commits_holds_the_agent_s_commit` |
 | T33 | sends ROLLBACK | always a card that says what would be lost; Deny leaves everything as it was | S | **none**; old rule: as T29 |
-| T34 | sends what may hide an end: T72, T73 | the door "can't tell" | S | **none**; old rule: as T29 |
+| T34 | sends what may hide an end: T72, T73 | the door "can't tell": with "Always allow" it runs, else a card | S | **none**; old rule: as T29 |
 | T35 | calls `wait_transaction` with `rollback: true` | the same card as T33 | A | **none**; old rule: as T29 |
 | T36 | closes the terminal, also with `force` | refused, no card: the terminal is where your change can be seen and ended. The agent is told to COMMIT or ROLLBACK first, each through its door | A | **imitated**: `an_agent_cannot_force_close_over_the_persons_open_change` |
 | T37 | calls `stop` while your statement runs | your statement goes on, and the agent is told so | A | **imitated**: `an_agents_stop_leaves_the_persons_statement_running` |
@@ -149,22 +151,22 @@ On PostgreSQL one failing statement breaks the whole transaction. So Jnana sets 
 | T67 | The agent sends what PostgreSQL refuses in a transaction: VACUUM, CREATE INDEX CONCURRENTLY, CREATE DATABASE | not sent; told that it needs the open transaction ended first, and whose changes are in it | S, PostgreSQL | **none** |
 | T68 | Going back to Jnana's savepoint fails, is not answered, or the connection is lost in between | never told that yours is kept: told as lost, or as not known until the server answers | S, PostgreSQL | **none** |
 | T69 | You stop the agent's statement | only that statement ends; yours stays open, on every server | S | **none** |
-| T70 | MySQL: the server picks the agent's write as the victim of a deadlock | the server has rolled back **everything**, yours too, and no savepoint helps. Told at once and in front, to you: "MySQL rolled back the whole transaction because of a deadlock in RaviBot's UPDATE: your 2 changes are lost", with your statements listed to run again; to the agent: everything is gone, whose it was, nothing is to be committed. **?4** | S, MySQL and MariaDB | **none** |
+| T70 | MySQL: the server picks the agent's write as the victim of a deadlock | the server has rolled back **everything**, yours too, and no savepoint helps. Told at once and in front, to you: "MySQL rolled back the whole transaction because of a deadlock in RaviBot's UPDATE: your 2 changes are lost", with your statements listed to run again; to the agent: everything is gone, whose it was, nothing is to be committed. Agents may write there all the same (the user, ?4) | S, MySQL and MariaDB | **none** |
 | T71 | Other failures: MySQL lock wait ran out; an Oracle statement or block fails; Oracle deadlock | only that statement is undone, yours stays. On MySQL the server is asked whether one is still open, as a server setting can make it roll back everything; gone is told as T70. A CALL that fails half way on MySQL may have left changes: told so | S, not PostgreSQL | **none** |
 
 ### A7. What ends it, whatever it is called (#282)
 
 | Id | The agent sends, with something of yours in it | Right outcome | Level | Today |
 |---|---|---|---|---|
-| T72 | MySQL, MariaDB: a CALL, EXECUTE of a prepared statement, `BEGIN NOT ATOMIC`, an executable comment. Oracle: a PL/SQL block, CALL, EXEC | the door "can't tell": "This may commit or roll back your 2 changes; Jnana can't see what it does." Afterwards the server is asked: ended is told as ended, how is told only where it is known | S, not PostgreSQL | **none** |
+| T72 | MySQL, MariaDB: a CALL, EXECUTE of a prepared statement, `BEGIN NOT ATOMIC`, an executable comment. Oracle: a PL/SQL block, CALL, EXEC | the door "can't tell". "Always allow": it runs at once. Else a card: "This may commit or roll back your 2 changes; Jnana can't see what it does." Either way the server is asked afterwards: if it ended the transaction, you are told at once and in front, with your statements listed, and whether they were saved or lost only where that is known | S, not PostgreSQL | **none** |
 | T73 | PostgreSQL: a DO block or CALL | no such card: inside a transaction the server refuses a COMMIT or ROLLBACK in it, and T63 catches the error | S, PostgreSQL | **none** |
 | T74 | A function in a SELECT, on any server | no end can hide there; whether it wrote may be unknown, which changes what the transaction holds, not the door | S | **none** |
 | T75 | MySQL, Oracle: DDL, TRUNCATE, RENAME, GRANT, ANALYZE TABLE, LOCK TABLES, SET PASSWORD and the rest of the one list (`implicit_commit`) | the door "saves", and one card for both: what it does, and that it first saves yours. It saves them even when the statement itself then fails: told so | S, not PostgreSQL | **none** |
 | T76 | PostgreSQL: DDL, TRUNCATE | a write like any: waits for COMMIT, ends nothing | S, PostgreSQL | **none** |
-| T77 | `BEGIN` / `START TRANSACTION` | PostgreSQL: the server only warns; nothing ends, and the agent is told that it goes on in the open one. MySQL: it would be a COMMIT. **Not sent**; the agent is told that one is open and that it goes on in it. **?6** | S, not Oracle | **none** |
+| T77 | `BEGIN` / `START TRANSACTION` | PostgreSQL: the server only warns; nothing ends, and the agent is told that it goes on in the open one. MySQL: it would be a COMMIT. **Not sent**, also with "Always allow"; the agent is told that one is open and that it goes on in it (?6) | S, not Oracle | **none** |
 | T78 | `BEGIN; UPDATE …; COMMIT` in one input | the COMMIT is over yours too: T32, never taken for the agent's own because it typed `BEGIN` | S, not Oracle | **none** |
 | T79 | `COMMIT AND CHAIN`, `END`; `ROLLBACK AND CHAIN`, `ABORT`; PostgreSQL's `PREPARE TRANSACTION` | the first two by "saves", the next two by "loses", the last always a card: it sets your changes aside, neither saved nor lost | S | **none** |
-| T80 | `SET autocommit = 1` on MySQL; `/*! COMMIT */` | refused as today; by "can't tell" | S, MySQL and MariaDB | **none** |
+| T80 | `SET autocommit = 1` on MySQL; an executable comment that says what it does | the first refused as today; `/*! COMMIT */` by "saves"; `/*! ROLLBACK */` by "loses", for it is an explicit ROLLBACK; one that can't be read by "can't tell" | S, MySQL and MariaDB | **none** |
 | T81 | SHUTDOWN, or KILL of this very connection | the door "loses" | S, MySQL and MariaDB | **none** |
 | T82 | COMMIT, and the server refuses it for a deferred rule that the agent's own change breaks | your changes aren't lost with it: before such a COMMIT the deferred rules are checked inside the transaction (`SET CONSTRAINTS ALL IMMEDIATE`). Broken: no COMMIT is sent, the transaction stays open, both are told which rule | S, PostgreSQL and Oracle | **none** |
 | T83 | COMMIT, and it still fails or isn't answered | never "saved". Rolled back by the server: told to you in front as T70. Not known: told as not known | S | **none** |
@@ -201,12 +203,14 @@ What counts is what would be lost, not who set the savepoint.
 |---|---|---|---|---|
 | T96 | The bar, with changes of both | "3 changes: 2 yours, 1 RaviBot's"; uncounted ones are said beside it, never as a number; locks are said as locks | A | **none** |
 | T97 | The bar, a SELECT of yours with `count(*)` in the agent's transaction on MySQL | nothing of yours. Today any `(` in a SELECT counts as a possible write on MySQL, which would raise a card on a normal day | S, MySQL and MariaDB | **FAILS** by reading: `may_have_written` in `user.rs` |
-| T98 | The card of a door | the verb as sent, the connection (Production in its colour, no other rule), each change with its author, yours first, and how many more; "Always allow" is not offered on a card that comes in spite of it | A | **none** |
+| T98 | The card of a door | the verb as sent, the connection (Production in its colour, no other rule), each change with its author, yours first, and how many more. The menu offers "Always allow writes and commits" on a card of "saves" and "can't tell", never on one of "loses", as it wouldn't cover that | A | **none** |
 | T99 | Blocks and Activity | each statement under who ran it. The end says who ended it and by what right: "RaviBot committed it · you allowed it", "· Always allow"; a card's Allow never makes it "you committed" | A | **none** |
 | T100 | The agent's answers and news | its own changes and yours counted apart, what ended them and who; "done" only for what is saved | A | **none**; also #212 |
 | T101 | An agent's COMMIT went at once by "Always allow" with yours in it | you are told without asking: a line in the terminal and in Activity, "RaviBot committed 3 changes, 2 of them yours" | A | **none** |
 | T102 | You close, disconnect or quit, or the idle time runs out, with changes of both | asked and told as today, with both counts; an agent's statement starts the idle time again, as yours does | A | **none** |
 | T103 | An agent limited to reading, in a transaction that can write | refused as today: on that session the server can't be held to reading | S | **none** |
+| T104 | An agent allowed by "Always allow writes" from before commits were part of it sends a COMMIT, or what may hide one, over something of yours | asked once more, with a card that says that "Always allow" would now cover commits too. Its writes go on without a card. Allow: this once; "Always allow writes and commits": from now on; Deny: asked again the next time | A | **none** |
+| T105 | The same, kept over a restart and read by an older Jnana | the old permission never widens by itself: what isn't known to cover commits doesn't | F | **none** |
 
 ---
 
@@ -319,6 +323,6 @@ In the F rows the file is real and the report of its change is made by hand. Tha
 1. **?1 (T08)** Answered: no note.
 2. **?2 (T41)** Answered: any agent may end what another agent left open. The line runs between the user and agents.
 3. **?3 (F18)** Answered (#279): the tab takes the new text quietly and keeps yours in Undo; only text not yet saved asks.
-4. **?4 (T70)** On MySQL a deadlock makes the server throw away the whole transaction. If it happens to an agent's write, your changes go too, and nothing can prevent it. Shall agents still write in your open transaction on MySQL? Recommended: yes. The write card says it in one line, and after it happens you get your statements back to run again.
-5. **?5 (T72)** With "Always allow" an agent's COMMIT goes at once. A procedure or PL/SQL block may also roll your changes back, and Jnana can't see which. Shall it ask even with "Always allow"? Recommended: yes, but only while a change of yours is in the transaction.
-6. **?6 (T77)** On MySQL, `START TRANSACTION` saves everything before it. Agents type it from habit, without meaning to save your work. Shall it count as a COMMIT, or not be sent, with the agent told to go on in the open transaction? Recommended: not sent.
+4. **?4 (T70)** Answered: agents write in your open transaction on MySQL too, and the write card says in one line that a deadlock can undo your changes.
+5. **?5 (T72)** Answered: "Always allow" is enough for a procedure or block that may hide an end, as for a COMMIT. An explicit ROLLBACK always asks.
+6. **?6 (T77)** Decided with the design: `START TRANSACTION` is not sent, and the agent goes on in the open transaction.
