@@ -139,7 +139,14 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     let (step, entry) = begin_step(&tab, RunBy::Agent, &format!("Exported to exports/{file}"), &reason, AgentState::Working("Exporting".into()), cx);
     show_tab(&tab, t, cx)?;
     let started = cx
-        .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.export_for_agent(&sql, path.clone(), tsv, &reason, Some(step), window, cx)))
+        .update_window(t.window, |_, window, cx| {
+            // Under the agent's own name, never taken for a second party.
+            let mark = super::allow::named_mark(Default::default(), client, cx);
+            tab.update(cx, |tab, cx| {
+                tab.mark_next_run(mark);
+                tab.export_for_agent(&sql, path.clone(), tsv, &reason, Some(step), window, cx)
+            })
+        })
         .map_err(window_gone)?;
     if !started {
         set_state(&tab, AgentState::Idle, cx);

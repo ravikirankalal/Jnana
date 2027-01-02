@@ -508,14 +508,24 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     close_refusal(&title, running, writes, force, production)?;
     // Closing ends the session: not over the user's own statement or change,
     // nor a transaction that is theirs to end, whatever `force` says.
-    let (running_theirs, change_theirs, txn_theirs) = cx.update(|cx| {
+    let (running_theirs, change_theirs, txn_theirs, theirs) = cx.update(|cx| {
         let tb = tab.read(cx);
-        (tb.persons_run_under_way(), tb.persons_change_open(), super::tools::users_txn_open(&tab, cx))
+        // What of the user's is in it: changes, or only locks or a setting.
+        let theirs = tb
+            .session_key()
+            .and_then(|key| jnana_connections::ConnectionRegistry::global(cx).read(cx).txn(key))
+            .and_then(|txn| jnana_db::stakes(&txn.writes).into_iter().find(|s| s.by == jnana_db::Party::You));
+        (tb.persons_run_under_way(), tb.persons_change_open(), super::tools::users_txn_open(&tab, cx), theirs)
     });
     if running_theirs || change_theirs || txn_theirs {
+        let held = match theirs {
+            Some(s) if s.writes.is_empty() && !s.uncounted && s.locked => "its open transaction holds locks of the user's",
+            Some(s) if s.writes.is_empty() && !s.uncounted && s.setting => "its open transaction holds a setting the user changed in it",
+            _ => "its open transaction holds the user's own changes",
+        };
         let what = match (running_theirs, change_theirs) {
             (true, _) => "a statement the user ran is still running there",
-            (false, true) => "its open transaction holds the user's own changes",
+            (false, true) => held,
             (false, false) => "the transaction open there is the user's to commit or roll back",
         };
         return Err(super::errors::err(super::errors::Code::TransactionOpen, format!("{title} wasn't closed: {what}"))

@@ -1,7 +1,7 @@
 //! WriteCard: an agent's write waiting for the user where its rows are (board
 //! `edit-flow`): who wants to change what, each change old → new, the agent's
-//! reason, then Deny and Allow, whose menu holds Always allow writes (no
-//! single control grants it). Nothing has run while it shows. It takes no
+//! reason, then Deny and Allow, whose menu holds Always allow writes and
+//! commits (no single control grants it). Nothing has run while it shows. It takes no
 //! keys of its own: the host wraps it in `CardKeys`.
 //!
 //! The same card asks before an agent ends a transaction that holds changes of
@@ -25,7 +25,7 @@ use gpui_kit::{App, FontWeight, InteractiveElement as _, IntoElement, ParentElem
 
 use crate::system::{DiffTable, Tag, Tone, TxnParts, words};
 
-const ALWAYS_ALLOW: &str = "Always allow writes";
+const ALWAYS_ALLOW: &str = "Always allow writes and commits";
 
 /// What the user chose.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,6 +54,7 @@ pub struct WriteCard {
     changes: Option<DiffTable>,
     parts: Option<(SharedString, TxnParts)>,
     reason: SharedString,
+    note: Option<SharedString>,
     blocked: Option<SharedString>,
     on_answer: Option<OnAnswer>,
 }
@@ -62,7 +63,7 @@ impl WriteCard {
     /// `title`: who wants to change what ("RaviBot wants to edit
     /// public.orders on Shop").
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), title: title.into(), asks: Asks::Write, changes: None, parts: None, reason: SharedString::default(), blocked: None, on_answer: None }
+        Self { id: id.into(), title: title.into(), asks: Asks::Write, changes: None, parts: None, reason: SharedString::default(), note: None, blocked: None, on_answer: None }
     }
 
     /// It would commit the open transaction that holds `parts`. `does`: what
@@ -88,6 +89,13 @@ impl WriteCard {
     /// The agent's reason; none says "No reason given".
     pub fn reason(mut self, reason: impl Into<SharedString>) -> Self {
         self.reason = reason.into();
+        self
+    }
+
+    /// Something to know before answering: that what is asked about changed
+    /// since, or what Always allow would now cover.
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
         self
     }
 
@@ -152,6 +160,9 @@ impl RenderOnce for WriteCard {
                 })
                 .into_any_element()
         };
+        let note = self.note.map(|note| {
+            div().id(SharedString::from(format!("{id}-note"))).test_support().role(Role::Label).aria_label(note.clone()).text_color(Tone::Warning.fg(cx)).child(note)
+        });
         let (does, parts) = self.parts.unzip();
         let does = does.map(|does| div().id(SharedString::from(format!("{id}-does"))).test_support().role(Role::Label).aria_label(does.clone()).child(does));
         v_flex()
@@ -174,6 +185,7 @@ impl RenderOnce for WriteCard {
                     // In a narrow pane it wraps.
                     .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.title)),
             )
+            .children(note)
             .children(does)
             .children(self.changes)
             .children(parts)
@@ -241,12 +253,14 @@ mod tests {
             let parts = |id: &'static str| TxnParts::new(id).yours([TxnChange::new("DELETE FROM refunds", 3)]);
             let seen = seen.clone();
             v_flex()
-                .child(WriteCard::new("commit", "RaviBot wants to commit your change on Shop").commits("Allow saves it for good.", parts("saved")))
+                .child(WriteCard::new("commit", "RaviBot wants to commit your change on Shop").commits("Allow saves it for good.", parts("saved")).note("Changed since you were asked"))
                 .child(WriteCard::new("back", "RaviBot wants to roll back your change on Shop").rolls_back("Deny keeps it.", parts("lost")).on_answer(move |a, _, _| seen.borrow_mut().push(a)))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("commit-does").label(), Some("Allow saves it for good."));
+            assert_eq!(window.find("commit-note").label(), Some("Changed since you were asked"));
+            assert!(window.try_find("back-note").is_none());
             assert_eq!(window.find("saved-yours").label(), Some("Yours"));
             assert_eq!(window.find("lost-yours").label(), Some("Yours, would be lost"));
             let menu = |window: &mut Window, id: &'static str| window.within(id).try_find("popup").is_some();

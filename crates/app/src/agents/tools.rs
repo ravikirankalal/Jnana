@@ -1191,8 +1191,9 @@ async fn run_whole(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
                 mark.always_allowed = Some(how);
                 always_allowed = Some((kind, since));
             }
-            super::approval::Approval::Approved { how, kind, always_since } => {
+            super::approval::Approval::Approved { how, kind, always_since, word } => {
                 approved = true;
+                mark.word = word;
                 on_card = Some((kind, always_since));
                 mark.approved = Some(how);
             }

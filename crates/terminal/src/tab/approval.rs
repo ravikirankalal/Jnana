@@ -139,6 +139,9 @@ pub(crate) struct Approval {
     /// The agent's reason: the card's one line (WC, crisp), not repeated
     /// beside the statement's title above it.
     pub reason: String,
+    /// The card asks about a transaction holding changes of the user's
+    /// (`door_card`).
+    pub door: Option<super::door_card::DoorCard>,
 }
 
 impl Approval {
@@ -165,7 +168,7 @@ pub const DENY: &str = "Deny";
 /// What the answer line says after Deny (shown in red).
 const DENIED: &str = "you chose Deny";
 /// Board WC: the ▾ menu's one item.
-pub const ALWAYS_ALLOW_WRITES: &str = "Always allow writes";
+pub const ALWAYS_ALLOW_WRITES: &str = "Always allow writes and commits";
 /// The margin's words for a card's outcome (boards WC5, AN9), each with
 /// its time: "Allowed · 18:40", "Always allowed · 18:41", "Denied · 18:42".
 pub(super) const ALLOWED_WORD: &str = "Allowed";
@@ -339,6 +342,7 @@ impl TerminalTab {
             typed: typed.clone(),
             code_run: self.collab.code_run.clone(),
             reason: reason.trim().to_string(),
+            door: None,
         });
         self.collab.approval_answer = None;
         // The card takes no key until the user puts the keyboard on it (a
@@ -489,7 +493,11 @@ impl TerminalTab {
 
     /// ↵ on a waiting card: Allow on the write card, Run on the Run box.
     pub(super) fn on_card_allow(&mut self, _: &crate::CardAllow, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.card_has_enter(window, cx) {
+        // A card that would lose changes: ↵ denies, wherever on it the
+        // keyboard stands, Allow included (a click, or Tab and Space).
+        if self.door_loses() && self.card_focus.has_focus(window, cx) {
+            self.answer_approval(false, cx);
+        } else if !self.card_has_enter(window, cx) {
             // A focused button's own ↵.
             cx.propagate();
         } else if self.collab.approval.is_some() {
@@ -501,7 +509,13 @@ impl TerminalTab {
         }
     }
 
-    /// The card's ▾ menu's "Always allow writes": a click only, no key.
+    /// A door card waits whose Allow would lose changes.
+    fn door_loses(&self) -> bool {
+        self.collab.approval.as_ref().and_then(|a| a.door.as_ref()).is_some_and(|d| d.ask.door == jnana_db::Door::Loses)
+    }
+
+    /// The card's ▾ menu's "Always allow writes and commits": a click only,
+    /// no key.
     pub(super) fn on_card_always(&mut self, _: &crate::CardAlwaysAllow, _: &mut Window, cx: &mut Context<Self>) {
         if self.collab.approval.is_some() {
             self.answer_always(cx);
@@ -585,10 +599,14 @@ impl TerminalTab {
         let line = "Waits for your Allow.".to_string();
         // The agent's name for it, as its line and its denied block show it.
         let name = self.collab.line.as_ref().and_then(|l| l.title.clone()).or_else(|| self.approval_name()).filter(|n| !n.trim().is_empty());
-        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), name, code_run: a.code_run.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, offers_always: match self.always_offer_for(a) {
-            super::allow::AlwaysOffer::Offer(kind) => Some(kind),
-            _ => None,
-        } })
+        let offers_always = match &a.door {
+            Some(door) => (door.ask.door != jnana_db::Door::Loses).then_some(jnana_db::AllowKind::Writes),
+            None => match self.always_offer_for(a) {
+                super::allow::AlwaysOffer::Offer(kind) => Some(kind),
+                _ => None,
+            },
+        };
+        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), name, code_run: a.code_run.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, offers_always })
     }
 
     /// Whether an approval waits.
@@ -658,6 +676,11 @@ impl TerminalTab {
     }
 
     fn can_run_approved(&self, cx: &App) -> bool {
+        // A door card is about the user's open transaction: nothing holds it
+        // but a statement running now.
+        if self.collab.approval.as_ref().is_some_and(|a| a.door.is_some()) {
+            return self.running.is_none();
+        }
         // A statement of the user's running here (their prompt stayed under
         // the card): the session runs one at a time.
         if self.approval_held(cx) || self.running.is_some() {
@@ -707,11 +730,20 @@ impl TerminalTab {
         if self.collab.approval.is_none() || (run && !self.can_run_approved(cx)) {
             return;
         }
-        let always = match self.collab.approval.as_ref().map(|a| self.always_offer_for(a)) {
-            Some(super::allow::AlwaysOffer::Offer(kind)) if always => Some(kind),
-            _ => None,
+        // Allow is a word for what the card shows: one pressed as it changed
+        // counts for nothing, and the card shows what is there now.
+        if run && self.door_moved(cx) {
+            return;
+        }
+        let always = match self.collab.approval.as_ref() {
+            Some(a) if a.door.is_some() => a.door.as_ref().filter(|d| always && d.ask.door != jnana_db::Door::Loses).map(|_| jnana_db::AllowKind::Writes),
+            a => match a.map(|a| self.always_offer_for(a)) {
+                Some(super::allow::AlwaysOffer::Offer(kind)) if always => Some(kind),
+                _ => None,
+            },
         };
         let Some(a) = self.collab.approval.take() else { return };
+        self.collab.answered_seen = a.door.as_ref().filter(|_| run).and_then(|d| d.ask.seen);
         let answered = if run { jnana_connections::acts::Did::Allowed } else { jnana_connections::acts::Did::Denied };
         jnana_connections::acts::by_user(cx.entity_id(), answered, cx);
         self.collab.approved_code_run = a.code_run.clone().filter(|_| run).map(|r| (a.step, r));
@@ -899,6 +931,22 @@ impl TerminalTab {
         // Phase 19 (canvas permit card): the card asks only who, what kind
         // and where. The statement, its name and step are on the agent's
         // line above it.
+        // Board `shared-transaction`: its own card, in the same place.
+        if let Some(door) = &a.door {
+            let card = self.door_card(door, &connection, &a.reason, cx);
+            return Some(
+                self.card_keys(h_flex(), cx)
+                    .id("terminal-approval")
+                    .test_support()
+                    .items_start()
+                    .gap_3()
+                    .px_4()
+                    .pb_3()
+                    .when(!self.narrow(), |d| d.child(super::view::margin_column(theme)))
+                    .child(div().flex_1().min_w_0().child(card))
+                    .into_any_element(),
+            );
+        }
         let held = self.approval_held(cx);
         let kind = a.prompt();
         // One colour per card: the hairline, the tag and Allow.
@@ -920,6 +968,13 @@ impl TerminalTab {
             // With a role, so that a screen reader hears what Allow does.
             let line = div().id("approval-commit-words").role(gpui_kit::Role::Label).aria_label(words.clone());
             rows.push(line.text_color(theme.muted_foreground).child(words).test_support().into_any_element());
+        }
+        // A write that joins the user's open transaction: on MySQL and
+        // MariaDB a clash over locks rolls all of it back (#282).
+        if self.engine == jnana_db::Engine::MySql && self.persons_change_open() {
+            let clash = "It joins your open transaction: a clash over locks can cost your unsaved changes too.";
+            let line = div().id("approval-deadlock").role(gpui_kit::Role::Label).aria_label(clash);
+            rows.push(line.text_color(theme.muted_foreground).child(clash).test_support().into_any_element());
         }
         if let (Some(typed), Some(want)) = (a.typed.clone(), a.confirm_name.clone()) {
             rows.push(

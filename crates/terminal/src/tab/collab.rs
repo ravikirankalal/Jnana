@@ -119,6 +119,8 @@ pub(crate) struct Collab {
     pub approval: Option<super::approval::Approval>,
     /// The answer to the last approval, for the agent to read.
     pub approval_answer: Option<super::approval::ApprovalAnswer>,
+    /// What the transaction was shown as on the door card last allowed.
+    pub answered_seen: Option<jnana_db::Seen>,
     /// 13 Dec (the user's call, one prompt): the agent's write (its SQL)
     /// held by your open transaction. No card meanwhile: only the Commit
     /// bar says it waits; once the transaction ends it is asked (or runs,
@@ -597,7 +599,10 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, code_run: self.collab.code_run.clone(), session: None });
+        // Who it is for, as the session judges it (`mark_next_run`).
+        let mark = std::mem::take(&mut self.collab.mark);
+        let session = mark.session.map(|token| AgentSeen { token, word: mark.word });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, code_run: self.collab.code_run.clone(), session });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");

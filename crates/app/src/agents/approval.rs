@@ -38,7 +38,8 @@ pub(super) enum Approval {
     /// retest 5: card answers said neither). The card never carries Jnana's
     /// safety question: those never ask on an agent's statement (the user,
     /// 16 Dec).
-    Approved { how: String, kind: Option<jnana_db::AllowKind>, always_since: Option<String> },
+    /// `word`: a door card's, for what it showed (#282).
+    Approved { how: String, kind: Option<jnana_db::AllowKind>, always_since: Option<String>, word: Option<jnana_db::Word> },
     /// The user's Always allow for this agent's `kind` here (canvas
     /// agent-allow): it runs without a question, marked "Always allowed"
     /// (`how`), and its answer says `by: "always_allow"`. `since`: when the
@@ -393,6 +394,15 @@ pub(super) async fn approve(
     // holds nothing back: its writes go in it, asked as usual.
     let (check, txn_open, engine) =
         cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some() && tab.read(cx).agent_own_txn().is_none(), tab.read(cx).engine()));
+    // Board `shared-transaction` (#282): the session may want the user's word
+    // for this, whatever it is called. Reached once the app's blanket refusal
+    // goes: until then a transaction with the user's in it holds it (below).
+    if !txn_open
+        && matches!(joins, Joins::Terminal)
+        && let Some(approval) = ask_the_door(_client, args, tab, sql, reason, who.as_deref(), &name, t, cx).await?
+    {
+        return Ok(approval);
+    }
     // A file's writes are asked always, like procedural code.
     let file_writes = args.get("_file_writes").and_then(Value::as_bool).unwrap_or(false);
     // A read by its words that the server can't be held to (a function with
@@ -544,7 +554,7 @@ pub(super) async fn approve(
         })));
     }
     match answered {
-        Some(ApprovalAnswer::Run) => Ok(Approval::Approved { how: "approved by you".into(), kind: write_kind, always_since: None }),
+        Some(ApprovalAnswer::Run) => Ok(Approval::Approved { how: "approved by you".into(), kind: write_kind, always_since: None, word: None }),
         // Canvas agent-allow: Always allow <agent>'s <kind> here (the card
         // offers it on every connection, never with Jnana's question): this
         // one runs, and from now on that kind runs without asking. Stored
@@ -554,17 +564,158 @@ pub(super) async fn approve(
             // Under the program's name, the key every check looks it up by;
             // the registered name is only what the user is shown.
             let agent_name = who.clone().unwrap_or_else(|| agent.clone());
-            cx.update(|cx| super::allow::set_agent_kind(&agent_name, Some(id), kind, true, cx));
+            cx.update(|cx| super::allow::allow_writes_and_commits(&agent_name, Some(id), cx));
             // When it was stored, as the notice says it.
             let since = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed(&agent_name, kind).map(str::to_string));
             Ok(Approval::Approved {
                 how: format!("approved by you · Always allow {} from now on", super::allow::owned_kind(Some(&agent), kind)),
                 kind: Some(kind),
                 always_since: Some(since.unwrap_or_else(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
+                word: None,
             })
         }
         other => Ok(stopped(tab, other, "allow", Asked { sql, kind: write_kind }, card_wait(args), cx)),
     }
+}
+
+/// The card of a transaction shared with the user (#282): `None` where the
+/// session wants no word for `sql`. A standing "writes and commits" gives the
+/// word for what saves or can't be told; a rollback is always asked.
+#[allow(clippy::too_many_arguments)]
+async fn ask_the_door(
+    client: ClientId,
+    args: &Value,
+    tab: &Entity<TerminalTab>,
+    sql: &str,
+    reason: &str,
+    who: Option<&str>,
+    name: &str,
+    t: &Target,
+    cx: &mut AsyncApp,
+) -> Result<Option<Approval>, AgentError> {
+    let (token, guest) = cx.update(|cx| {
+        let guest = tab.read(cx).agent_name().is_none().then(|| who.map(str::to_string)).flatten();
+        (super::Hub::global(cx).read(cx).session_token(client), guest)
+    });
+    let Some(mut ask) = cx.update(|cx| tab.read(cx).door(sql, token.as_deref(), guest.as_deref())) else { return Ok(None) };
+    let (covers, since) = cx.update(|cx| {
+        let agents = &AppPrefs::global(cx).prefs().agents;
+        let since = who.and_then(|who| agents.allowed(who, jnana_db::AllowKind::Writes)).map(str::to_string);
+        (who.is_some_and(|who| agents.covers_commits(who)), since)
+    });
+    if covers
+        && ask.door != jnana_db::Door::Loses
+        && let Some(since) = since.clone()
+    {
+        let how = format!("Always allowed · {} and commits since {}", super::allow::owned_kind(who, jnana_db::AllowKind::Writes), super::tools::since_clock(&since));
+        return Ok(Some(Approval::AlwaysAllowed { how, kind: jnana_db::AllowKind::Writes, since }));
+    }
+    ask.widens = since.is_some() && !covers;
+    let seen = ask.seen;
+    let agent = cx.update(|cx| super::name_of_agent(client, tab, cx));
+    if let Some(program) = guest.as_deref() {
+        cx.update(|cx| {
+            super::name_guest(client, tab, program, cx);
+            super::code::join_run(args, tab, cx);
+        });
+    }
+    let title = cx.update(|cx| tab.read(cx).title().to_string());
+    let id = tab.entity_id();
+    let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
+    cx.update_window(t.window, |_, window, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.ask_door(sql, reason, None, guest.as_deref(), token.as_deref(), ask, window, cx)?;
+            tab.label_approval_line(super::names::sent(args).into_iter().next(), reason, cx);
+            Ok::<(), String>(())
+        })
+    })
+    .map_err(window_gone)?
+    .map_err(tab_refusal)?;
+    cx.update(|cx| {
+        let connection = Some(tab.read(cx).connection());
+        cx.default_global::<Waits>().0.insert(id, Wait { request, cancelled: None, connection });
+    });
+    let wanted = format!("It waits for your Allow in {title}");
+    set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
+    call_user(t, &call_key(args), &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
+    let card = keep_card(args, tab, sql, reason, who, &agent, cx);
+    let (answered, ended) = door_answer(tab, args, cx).await;
+    card_gone(card, cx);
+    if ended {
+        return Ok(Some(Approval::Stopped(ended_under_the_card(client, tab, sql, seen, cx))));
+    }
+    let kind = Some(jnana_db::AllowKind::Writes);
+    Ok(Some(match answered {
+        Some(ApprovalAnswer::Run) => {
+            let word = cx.update(|cx| tab.read(cx).answered_seen()).map(jnana_db::Word::Once);
+            Approval::Approved { how: "approved by you".into(), kind, always_since: None, word }
+        }
+        Some(ApprovalAnswer::RunAlways(chosen)) => {
+            let agent_name = who.map_or_else(|| agent.clone(), str::to_string);
+            let connection = cx.update(|cx| tab.read(cx).connection());
+            cx.update(|cx| super::allow::allow_writes_and_commits(&agent_name, Some(connection), cx));
+            let since = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed(&agent_name, chosen).map(str::to_string));
+            Approval::Approved {
+                how: format!("approved by you · Always allow {} and commits from now on", super::allow::owned_kind(Some(&agent), chosen)),
+                kind: Some(chosen),
+                always_since: Some(since.unwrap_or_else(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
+                word: Some(jnana_db::Word::Always),
+            }
+        }
+        other => stopped(tab, other, "allow", Asked { sql, kind }, card_wait(args), cx),
+    }))
+}
+
+/// Waits for the answer to the door card on `tab`, keeping what it shows as
+/// the transaction is. `true`: the transaction ended meanwhile, so the card
+/// went unanswered.
+async fn door_answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> (Option<ApprovalAnswer>, bool) {
+    let wait = card_wait(args);
+    let id = tab.entity_id();
+    let cancelled = |cx: &mut AsyncApp| cx.update(|cx| cx.default_global::<Waits>().0.get(&id).is_some_and(|w| w.cancelled.is_some()));
+    let begun = clock_now(cx);
+    loop {
+        if cancelled(cx) || cx.update(|cx| super::halt::run_over(args, cx)).is_some() {
+            return (None, false);
+        }
+        let answered = cx.update(|cx| tab.read(cx).approval_answer());
+        let waits = cx.update(|cx| tab.read(cx).awaits_approval());
+        let stands = !waits || cx.update(|cx| tab.update(cx, |tab, cx| tab.door_stands(cx)));
+        if answered.is_some() || !waits || !stands || waited_since(begun, cx) > wait {
+            cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
+            return (answered, !stands);
+        }
+        sleep(cx, POLL).await;
+    }
+}
+
+/// The card's transaction ended before an answer: the card goes, and the
+/// agent is told how.
+fn ended_under_the_card(client: ClientId, tab: &Entity<TerminalTab>, sql: &str, seen: Option<jnana_db::Seen>, cx: &mut AsyncApp) -> Value {
+    let (key, committed) = cx.update(|cx| {
+        let key = tab.read(cx).session_key();
+        let committed = key.zip(seen).is_some_and(|(key, seen)| super::wait_tools::status_of(key, seen.txn, cx) == Some("committed"));
+        (key, committed)
+    });
+    let why = match committed {
+        true => "the transaction was committed while the card waited, your changes in it too",
+        false => "the transaction was rolled back while the card waited, and your changes in it are gone",
+    };
+    cx.update(|cx| {
+        tab.update(cx, |tab, cx| tab.withdraw_approval_because(why, cx));
+        if !committed {
+            super::unsaved::told(client, key, cx);
+        }
+    });
+    set_state(tab, AgentState::Idle, cx);
+    let transaction = cx.update(|cx| super::tools::transaction_in(tab.read(cx), cx)).unwrap_or_else(|| json!({ "open": false }));
+    json!({
+        "status": "not_run",
+        "message": format!("Nothing was sent: {why}. It won't run later."),
+        "transaction": transaction,
+        "step": null,
+        "not_run": [sql.trim()],
+    })
 }
 
 /// The agent's write waits, with no card, while the user's own transaction

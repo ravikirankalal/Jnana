@@ -42,6 +42,7 @@ mod allow;
 mod approval;
 mod code_run;
 mod collab;
+mod door_card;
 mod gate;
 mod halt;
 mod identity;
@@ -70,6 +71,7 @@ mod view;
 mod words;
 
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, WriteCheck};
+pub use door_card::DoorAsk;
 pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 pub use identity::AgentIdentity;
 pub use collab::{AgentLine, Ask, AskOutcome, BlockFacts, HistoryHit, MarginStatus, RunMark};

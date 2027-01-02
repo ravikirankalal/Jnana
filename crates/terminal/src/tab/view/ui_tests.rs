@@ -503,6 +503,65 @@ fn the_card_says_the_write_waits_and_always_allow_has_no_key(cx: &mut TestAppCon
     });
 }
 
+/// A door card's facts: one change of the user's, through `door`.
+fn door_ask(door: jnana_db::Door, statement: &str) -> crate::DoorAsk {
+    let sql = "delete from refunds where id = 3".to_string();
+    crate::DoorAsk {
+        door,
+        parts: vec![jnana_db::Stake {
+            by: jnana_db::Party::You,
+            writes: vec![jnana_db::Counted { sql, by: Some(jnana_db::Party::You), released: false, rows: 1 }],
+            uncounted: false,
+            locked: false,
+            setting: false,
+        }],
+        seen: None,
+        statement: statement.into(),
+        widens: false,
+    }
+}
+
+/// Board `shared-transaction`, T31 and T33: a commit asks with the standing
+/// permission in its menu and ↵ allows on the card; a rollback offers none,
+/// ↵ on the card denies, and Allow takes a click.
+#[gpui_kit::test]
+fn t31_t33_a_door_card_asks_and_a_rollback_s_keys_deny(cx: &mut TestAppContext) {
+    use jnana_db::Door;
+
+    let (window, tab) = open_tab(cx);
+    for (door, statement, said, key_answers) in [
+        (Door::Saves, "commit", "wants to commit 1 change", ApprovalAnswer::Run),
+        (Door::Loses, "rollback", "wants to roll back 1 change", ApprovalAnswer::DontRun),
+    ] {
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.ask_door(statement, "r", None, Some("Qa21Bot"), None, door_ask(door, statement), window, cx).expect("the card waits");
+            });
+            window.render_frame(cx);
+            let title = window.find("door-card").label().map(str::to_string).unwrap_or_default();
+            assert!(title.contains(said) && title.contains("all yours"), "{title}");
+            assert_eq!(window.find("door-parts-yours").label(), Some(if door == Door::Loses { "Yours, would be lost" } else { "Yours" }));
+            assert_eq!(window.try_find("door-card-always").is_some(), door == Door::Saves, "no standing permission to lose");
+            tab.update(cx, |t, cx| window.focus(t.card_focus.handle(), cx));
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |t, _| t.approval_answer()), Some(key_answers), "{statement}");
+    }
+    // Allow on the rollback's card is a click.
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |t, cx| t.ask_door("rollback", "r", None, Some("Qa21Bot"), None, door_ask(Door::Loses, "rollback"), window, cx).expect("the card waits"));
+        window.render_frame(cx);
+        window.click("door-card-allow", cx);
+    })
+    .expect("the test window is open");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.approval_answer()), Some(ApprovalAnswer::Run));
+}
+
 /// A card that comes while the user types leaves their focus and words where
 /// they are and takes none of their keys; after a click on it, ↵ allows.
 #[gpui_kit::test]
