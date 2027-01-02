@@ -200,10 +200,6 @@ pub struct SessionCore {
     /// Savepoints set while no transaction was counted (Oracle, before its
     /// first write): marks of nothing in the one that opens next.
     early_savepoints: Vec<String>,
-    /// A `ROLLBACK TO SAVEPOINT` took the open transaction's counts back to
-    /// none: the server keeps its transaction id, which then says nothing
-    /// about uncounted writes (phase 14n).
-    rewound_empty: Option<TxnId>,
     /// The statement that may have committed this transaction, until the
     /// server says ([`Input::InDoubt`]).
     doubt: Option<(TxnId, String)>,
@@ -263,7 +259,6 @@ impl SessionCore {
             pending_ddl: Vec::new(),
             savepoints: Vec::new(),
             early_savepoints: Vec::new(),
-            rewound_empty: None,
             doubt: None,
             latency,
             sealed: false,
@@ -758,9 +753,6 @@ impl SessionCore {
                     txn.writes.rewind(m.writes);
                     txn.rows_changed = m.rows_changed;
                     self.pending_ddl.truncate(m.pending_ddl);
-                    if m.writes == 0 && !txn.writes.uncounted {
-                        self.rewound_empty = Some(id);
-                    }
                 }
             }
             SavepointOp::Release(name) => {
@@ -776,8 +768,11 @@ impl SessionCore {
     /// - **open, wrote, nothing counted:** writes the parser could not see
     ///   (dynamic SQL, a function behind a SELECT). The transaction opens
     ///   if it was not (`Implicit`) and its writes are
-    ///   [`Writes::uncounted`]. Not right after a rollback to a savepoint
-    ///   took the counts back to none: the server keeps the transaction id;
+    ///   [`Writes::uncounted`]. Also after a rollback to a savepoint took the
+    ///   counts back to none: the server keeps its transaction id, so a
+    ///   function that wrote since can't be told from the undone write, and
+    ///   where it isn't known that nothing was written it may have (the
+    ///   savepoint statements themselves write nothing);
     /// - **open, wrote, writes counted:** as counted;
     /// - **open without writes** (MySQL: a read in an open transaction): as
     ///   counted;
@@ -816,10 +811,8 @@ impl SessionCore {
                 if self.txn.is_none() {
                     self.open_txn(TxnOrigin::Implicit, now, policy, out);
                 }
-                let rewound = self.rewound_empty;
                 if let Some(t) = &mut self.txn
                     && t.writes.is_empty()
-                    && rewound != Some(t.id)
                 {
                     t.writes.uncounted = true;
                 }
@@ -838,7 +831,6 @@ impl SessionCore {
                 } else {
                     out.retain(|o| !matches!(o, Output::Event(SessionEvent::TxnOpened(x)) if *x == id));
                     self.savepoints.clear();
-                    self.rewound_empty = None;
                     self.txn = None;
                     if self.ending == Some(id) {
                         self.ending = None;
@@ -852,7 +844,6 @@ impl SessionCore {
 
     fn open_txn(&mut self, opened_by: TxnOrigin, now: Instant, policy: &TxnPolicy, out: &mut Vec<Output>) {
         self.savepoints.clear();
-        self.rewound_empty = None;
         let id = self.ids.next_txn();
         let early = std::mem::take(&mut self.early_savepoints);
         self.savepoints.extend(early.into_iter().map(|name| SavepointMark { txn: id, name, writes: 0, rows_changed: 0, pending_ddl: 0 }));
@@ -896,7 +887,6 @@ impl SessionCore {
     fn take_ended_elsewhere(&mut self) -> Option<LostTxn> {
         let t = self.txn.take()?;
         self.savepoints.clear();
-        self.rewound_empty = None;
         if self.ending == Some(t.id) {
             self.ending = None;
         }
@@ -907,7 +897,6 @@ impl SessionCore {
     fn end_txn(&mut self, end: TxnEnd, out: &mut Vec<Output>) -> Option<TxnId> {
         self.savepoints.clear();
         self.early_savepoints.clear();
-        self.rewound_empty = None;
         let txn = self.txn.take()?;
         if self.ending == Some(txn.id) {
             self.ending = None;
@@ -1015,7 +1004,6 @@ impl SessionCore {
             Some(statement) if self.txn.is_some() => {
                 let t = self.txn.take()?;
                 self.savepoints.clear();
-                self.rewound_empty = None;
                 if self.ending == Some(t.id) {
                     self.ending = None;
                 }
@@ -1579,7 +1567,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_rewound_to_nothing_is_not_uncounted() {
+    fn a_write_after_a_rewind_to_nothing_is_not_known_to_be_none() {
         let engine = Engine::Postgres;
         let mut h = Harness::new();
         h.checked("BEGIN", engine, true, 0, ServerTxn::None);
@@ -1587,9 +1575,13 @@ mod tests {
         h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
         h.checked("ROLLBACK TO SAVEPOINT sp_user", engine, true, 0, ServerTxn::Open { wrote: true });
         h.checked("RELEASE SAVEPOINT sp_user", engine, true, 0, ServerTxn::Open { wrote: true });
-        h.checked("SELECT 1", engine, true, 0, ServerTxn::Open { wrote: true });
         let t = h.txn();
-        assert_eq!((t.writes.len(), t.uncounted()), (0, false), "the server's id comes from the undone write");
+        assert_eq!((t.writes.len(), t.uncounted()), (0, false), "the savepoint statements write nothing");
+        // The server's id is the undone write's too, so it can't say that
+        // this wrote nothing.
+        h.checked("SELECT f()", engine, true, 0, ServerTxn::Open { wrote: true });
+        let t = h.txn();
+        assert_eq!((t.writes.len(), t.uncounted()), (0, true));
     }
 
     #[test]
