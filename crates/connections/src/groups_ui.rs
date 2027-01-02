@@ -157,6 +157,7 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
     let count = inside.len();
     let title: SharedString = format!("Delete group {}?", group_label(&path)).into();
     let delete_too = std::rc::Rc::new(std::cell::Cell::new(false));
+    let typed = crate::dialog::typed_text_goes(&inside, cx);
     window.open_alert_dialog(cx, move |dialog, _, cx| {
         let muted = cx.theme().muted_foreground;
         let (toggle, read) = (delete_too.clone(), delete_too.clone());
@@ -171,11 +172,15 @@ pub fn confirm_delete_group(path: String, window: &mut Window, cx: &mut App) {
             let registry = crate::ConnectionRegistry::global(cx).read(cx);
             inside.iter().any(|id| registry.any_txn(*id))
         };
-        let note = if changes {
+        let mut note = String::from(if changes {
             "Some have changes that aren’t committed: deleting them undoes those. Their scripts and History stay."
         } else {
             "Their scripts and History stay."
-        };
+        });
+        if typed {
+            note.push(' ');
+            note.push_str(crate::dialog::TYPED_TEXT_LOST);
+        }
         let path = path.clone();
         dialog
             .title(DialogWords::new("delete-group-title", title.clone()))

@@ -35,6 +35,13 @@ struct MainWindow {
 
 impl Global for MainWindow {}
 
+/// What Delete connection asks (`TypedTextKept`): a draft on disk, or text
+/// the window holds for `id` that no file does.
+pub(crate) fn typed_text_kept(id: Uuid, cx: &App) -> bool {
+    crate::restore::drafts::any(id, cx)
+        || cx.try_global::<MainWindow>().and_then(|m| m.workspace.upgrade()).is_some_and(|ws| ws.read(cx).holds_typed_text(id, cx))
+}
+
 /// Alive while a question about quitting is on screen.
 struct Asking(Weak<()>);
 

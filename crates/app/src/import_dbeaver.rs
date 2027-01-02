@@ -1161,7 +1161,7 @@ impl ImportDialog {
             }
             Page::Importing | Page::Done => {
                 note = if self.undone && !self.undo_left.is_empty() {
-                    div().child("Undone, except the merged copies listed above.").into_any_element()
+                    div().child("Undone, except the connections listed above.").into_any_element()
                 } else if self.undone {
                     div().child("Undone: the connections, copied scripts and their statements are gone.").into_any_element()
                 } else {

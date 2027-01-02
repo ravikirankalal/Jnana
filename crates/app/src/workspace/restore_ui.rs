@@ -672,6 +672,25 @@ impl Workspace {
         restore::drafts::remove(&draft, cx);
     }
 
+    /// Whether connection `id` has text typed in it that no file holds, as it
+    /// stands now: in an open tab (a query not yet saved or drafted, a file
+    /// whose save waits, failed or can't be written, an unrun prompt, a
+    /// schema draft), or remembered from a closed one.
+    pub(super) fn holds_typed_text(&self, id: Uuid, cx: &App) -> bool {
+        let query = |q: &Entity<QueryTab>| {
+            let t = q.read(cx);
+            match t.file_path() {
+                _ if t.table_target().is_some() => false,
+                Some(_) => t.changed_on_disk() || t.is_unsaved(cx),
+                None => !t.sql(cx).trim().is_empty(),
+            }
+        };
+        self.conns.get(id).is_some_and(|c| c.all().any(query))
+            || self.terminals_of(id).iter().any(|t| !t.read(cx).input(cx).trim().is_empty())
+            || self.edits_of(id).iter().any(|t| t.read(cx).draft_to_save().is_some())
+            || self.remembered.iter().any(|r| r.saved.id == id && !typed_only(&r.saved, cx).tabs.is_empty())
+    }
+
     /// Forgets `id`'s remembered tabs: their saved blocks and drafts go.
     pub(super) fn forget_remembered(&mut self, id: Uuid, cx: &App) {
         let (gone, kept): (Vec<Remembered>, Vec<Remembered>) = std::mem::take(&mut self.remembered).into_iter().partition(|r| r.saved.id == id);

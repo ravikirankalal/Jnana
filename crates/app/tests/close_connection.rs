@@ -615,6 +615,50 @@ fn deleting_a_connection_says_its_drafts_are_lost(cx: &mut TestAppContext) {
     cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx)));
 }
 
+/// Text typed a moment ago in an open connection, no draft written yet, is
+/// said too, and by Delete group as by Delete connection.
+#[gpui_kit::test]
+fn deleting_says_text_typed_in_an_open_connection_is_lost(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    // Untitled text is in no file.
+    cx.update(|cx| jnana_scripts::Scripts::global(cx).update(cx, |s, cx| s.set_save_new_mode(jnana_scripts::SaveNewMode::Ask, cx)));
+    let id = Uuid::new_v4();
+    cx.update(|cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = id;
+        p.name = "to delete, open".into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "shop_open".into();
+        p.group = Some("doomed".into());
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    open(&ui, cx, id);
+    let lost = "Text typed there and not saved to a file is lost.";
+    let said = |ui: &Ui, cx: &mut TestAppContext, part: &'static str| {
+        let text = ui.look(cx, |w, _| w.find(part).value().map(str::to_string)).unwrap_or_default();
+        ui.press(cx, "escape");
+        text
+    };
+    let delete = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| jnana_connections::confirm_delete_connection(id, window, cx));
+        said(ui, cx, "delete-connection-text")
+    };
+    let group = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| jnana_connections::groups_ui::confirm_delete_group("doomed".into(), window, cx));
+        said(ui, cx, "delete-group-note")
+    };
+    assert!(!delete(&ui, cx).contains(lost), "a blank tab holds nothing");
+    assert!(!group(&ui, cx).contains(lost));
+
+    let tab = ui.front(cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.insert_at_cursor("SELECT 'just typed';", window, cx)));
+    assert!(delete(&ui, cx).ends_with(lost));
+    assert!(group(&ui, cx).ends_with(lost));
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete_by_user(id, cx)));
+}
+
 /// "Close tabs to the right" and "Close other tabs" name a changed file in
 /// their one question; Cancel closes nothing.
 #[gpui_kit::test]
