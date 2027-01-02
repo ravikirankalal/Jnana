@@ -22,6 +22,9 @@ pub enum SaveOutcome {
     Failed(String),
 }
 
+/// Why a statement of a file that couldn't be read exactly isn't sent.
+pub const UNREADABLE_STATEMENT: &str = "This statement has letters Jnana couldn\u{2019}t read, because the file isn\u{2019}t UTF-8 text. Nothing was sent.";
+
 /// Why closing a file tab would lose its edits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotWritten {
@@ -115,6 +118,12 @@ impl ScriptFile {
     /// Whether the file holds `text` already, as far as the tab knows.
     pub(crate) fn holds(&self, text: &str) -> bool {
         self.on_disk == Some(text_hash(text))
+    }
+
+    /// Whether `text` is what the file holds as far as the tab knows, or the
+    /// newest text it handed to it.
+    pub(crate) fn last_wrote(&self, text: &str) -> bool {
+        self.holds(text) || self.sent.back() == Some(&text_hash(text))
     }
 
     /// Whether `text` is one this tab wrote recently.

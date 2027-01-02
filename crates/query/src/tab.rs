@@ -628,6 +628,9 @@ pub struct QueryTab {
     held_commit: Option<HeldCommit>,
     /// The SQL*Plus command the current run stops at ([`sqlplus`]).
     sqlplus_stop: Option<SqlPlusStop>,
+    /// The statements from the first that couldn't be read from the file
+    /// (its number, their texts), left out of the current run.
+    unread_rest: Option<(usize, Vec<String>)>,
     /// What the user did that cut the last run short with the tab
     /// ([`lease`]).
     left: Option<Left>,
@@ -1076,6 +1079,7 @@ impl QueryTab {
             run_by: None,
             held_commit: None,
             sqlplus_stop: None,
+            unread_rest: None,
             left: None,
             commit_allowed_for: None,
             agents_txn: false,

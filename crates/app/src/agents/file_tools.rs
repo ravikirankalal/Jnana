@@ -380,6 +380,10 @@ pub(super) fn file_statement(client: ClientId, args: &Value, t: &Target, cx: &mu
     let settings = cx.update(|cx| file.read(cx).server_settings(cx));
     let all = jnana_db::sql::split_statements_in(&text, engine, settings);
     let sql = all.get(n.wrapping_sub(1)).cloned().ok_or_else(|| bad_args("statement", format!("the file has {} statements; \"statement\" is 1-based", all.len())))?;
+    // Nor explained or exported with letters that couldn't be read.
+    if cx.update(|cx| file.read(cx).unreadable(&sql)) {
+        return Err(err(Code::UnsavedChanges, jnana_query::UNREADABLE_STATEMENT));
+    }
     let cut = naming::Cut { engine, settings };
     Ok(Some(FileStatement { name: name_in_file(&text, n - 1, cut), sql, txn: txn.filter(|t| t["open"] == json!(true)) }))
 }

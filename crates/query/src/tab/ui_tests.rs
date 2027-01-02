@@ -671,6 +671,26 @@ fn a_file_that_isnt_utf8_keeps_its_bytes(cx: &mut TestAppContext) {
     assert!(tab.read_with(cx, |t, cx| !t.not_utf8() && !t.is_unsaved(cx)));
 }
 
+/// Another tab of the same file writes back a text this one once held: it is
+/// the other's change, not this tab's own.
+#[gpui_kit::test]
+fn a_text_held_once_and_written_back_by_another_tab_is_taken(cx: &mut TestAppContext) {
+    let path = temp_dir("back").join("back.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- newer\n");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    // The other tab goes back and saves.
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    tab.update(cx, |t, cx| t.written_by_another_tab(cx));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "SELECT 1;");
+}
+
 /// QA round 3: an edit, then a run straight away (its name written above
 /// the statement before the first autosave lands). The watcher can read the
 /// file between Jnana's own writes: the text the tab opened with, or one it
@@ -2029,6 +2049,21 @@ mod confirmation_stop {
         assert_eq!(statements_run(&tab, &vcx), [Some(0), Some(1), Some(2)]);
         assert!(titles(&tab, &vcx).contains(&"Script stopped after statement 3 of 5".to_string()), "{:?}", titles(&tab, &vcx));
         assert_eq!(tab.read_with(&vcx, |t, _| t.not_run_numbers_for_test()), [4, 5]);
+    }
+
+    /// From a file that isn't UTF-8, a file run stops before the first
+    /// statement with a letter that couldn't be read, and says so.
+    #[gpui_kit::test]
+    fn a_statement_with_unread_letters_is_never_sent(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab_with(cx, "SELECT 1;\nSELECT 'M\u{FFFD}ller';\nSELECT 3;", false);
+        let path = super::temp_dir("unread").join("names.sql");
+        std::fs::write(&path, b"SELECT 1;\nSELECT 'M\xfcller';\nSELECT 3;").unwrap();
+        tab.update(&mut vcx, |t, cx| t.attach_file(path.clone(), None, cx));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        assert!(!sent.borrow().is_empty() && sent.borrow().iter().all(|s| s.0.contains("SELECT 1") && !s.0.contains('\u{FFFD}') && !s.0.contains("SELECT 3")), "{:?}", sent.borrow());
+        assert!(titles(&tab, &vcx).contains(&"Statement 2 wasn’t sent".to_string()), "{:?}", titles(&tab, &vcx));
+        assert!(tab.read_with(&vcx, |t, _| t.not_run_numbers_for_test().contains(&3)));
     }
 
     #[gpui_kit::test]

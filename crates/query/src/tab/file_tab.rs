@@ -444,6 +444,12 @@ impl QueryTab {
         self.file.as_ref().is_some_and(|f| f.not_utf8.is_some())
     }
 
+    /// Whether `sql` may not be sent: it holds letters that couldn't be read
+    /// from the tab's file. (In a UTF-8 file that sign is the user's own.)
+    pub fn unreadable(&self, sql: &str) -> bool {
+        self.not_utf8() && sql.contains('\u{FFFD}')
+    }
+
     fn not_utf8_edited(&self, cx: &gpui_kit::App) -> bool {
         self.file.as_ref().is_some_and(|f| f.not_utf8.as_ref().is_some_and(|read| *read != self.sql(cx)))
     }
@@ -477,7 +483,7 @@ impl QueryTab {
             }
             let Some((path, header, auto_named)) = self.new_file_target(cx) else { return SaveOutcome::NothingToSave };
             self.attach_new_file(path, header, auto_named, cx);
-        } else if !self.is_unsaved(cx) {
+        } else if !self.reread_encoding() && !self.is_unsaved(cx) {
             self.clear_agent_tint(cx);
             return SaveOutcome::NothingToSave;
         }
@@ -516,6 +522,18 @@ impl QueryTab {
         }
     }
 
+    /// A file marked as not UTF-8 is read again (a save may have met another
+    /// program in the middle of a letter). `true`: it reads now, and what
+    /// was typed meanwhile has reached no file.
+    fn reread_encoding(&mut self) -> bool {
+        let Some(file) = self.file.as_mut() else { return false };
+        if file.not_utf8.is_none() || jnana_scripts::not_utf8(&file.path) {
+            return false;
+        }
+        file.not_utf8 = None;
+        true
+    }
+
     /// Writes the editor's text to the tab's file on the spot.
     fn write_file_now(&mut self, body: &str, cx: &mut Context<Self>) -> SaveOutcome {
         let Some(file) = self.file.as_mut() else { return SaveOutcome::NothingToSave };
@@ -535,6 +553,7 @@ impl QueryTab {
             Ok(()) => {
                 // Behind a write still under way, so that this text lands last.
                 file.saver.update(cx, |saver, cx| saver.written(text, cx));
+                file.note_saved();
                 let path = file.path.clone();
                 jnana_scripts::note_written(&path, cx);
                 SaveOutcome::Saved
@@ -569,6 +588,9 @@ impl QueryTab {
             _ => text,
         };
         if body == self.editor.read(cx).value().to_string() {
+            if !jnana_scripts::not_utf8(&file.path) {
+                file.not_utf8 = None;
+            }
             // The tab holds this version: writing over it loses nothing.
             if let Ok(bytes) = std::fs::read(&file.path)
                 && body_of(&file.header, String::from_utf8_lossy(&bytes).into_owned()) == body
@@ -583,8 +605,10 @@ impl QueryTab {
         }
         // Text typed over a file that isn't written waits in no saver: it
         // must not be taken for none and reloaded over.
-        if file.disk_change.is_none() && file.not_utf8.as_ref().is_some_and(|read| *read != self.editor.read(cx).value().as_ref()) {
-            file.not_utf8 = file.not_utf8.take().filter(|_| jnana_scripts::not_utf8(&file.path));
+        let typed = file.not_utf8.as_ref().is_some_and(|read| *read != self.editor.read(cx).value().as_ref());
+        // Every reported change is looked at again: it may read as UTF-8 now.
+        file.not_utf8 = file.not_utf8.take().filter(|_| jnana_scripts::not_utf8(&file.path));
+        if file.disk_change.is_none() && typed {
             self.ask_about(body, cx);
             return;
         }
@@ -699,6 +723,7 @@ impl QueryTab {
                         file.checking = false;
                         let text = file_text(file.header.as_ref(), &body_text);
                         file.note_sent(&text);
+                        file.note_saved();
                         file.saver.update(cx, |saver, cx| saver.discard(cx));
                         file.not_utf8 = jnana_scripts::not_utf8(&file.path).then(|| body_text.clone());
                         // The next write compares with what was taken.
@@ -804,9 +829,27 @@ impl QueryTab {
     /// connection): for this tab it is a change made elsewhere, though the
     /// watcher takes it for Jnana's own.
     pub fn written_by_another_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.file.as_ref().map(|f| f.path.clone()) else { return };
-        let Ok(bytes) = std::fs::read(&path) else { return };
-        self.on_disk_change(DiskChange::Changed(String::from_utf8_lossy(&bytes).into_owned()), cx);
+        let current = self.sql(cx);
+        let Some(file) = self.file.as_mut() else { return };
+        let Ok(bytes) = std::fs::read(&file.path) else { return };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        // Only what this tab holds or last wrote is its own: a text it had
+        // once, written back by the other tab, is a change like any.
+        if file.last_wrote(&text) {
+            return;
+        }
+        let body = body_of(&file.header, text);
+        if body == current {
+            jnana_scripts::note_contents(&file.path, &bytes);
+        } else if file.disk_change.is_some() {
+            file.disk_change = Some(body);
+            cx.notify();
+        } else if file.checking || file.saver.read(cx).is_dirty() || file.not_utf8.as_ref().is_some_and(|read| *read != current) {
+            file.checking = false;
+            self.ask_about(body, cx);
+        } else {
+            self.reload_with(body, cx);
+        }
     }
 
     /// The bar asks about `disk`; nothing more is written until answered.
@@ -912,7 +955,7 @@ impl QueryTab {
                             .gap_2()
                             .min_w_0()
                             .child(Icon::new(IconName::TriangleAlert).small().text_color(theme.warning))
-                            .child(div().min_w_0().child("This file isn\u{2019}t UTF-8 text. Jnana can\u{2019}t save it without damaging its letters.")),
+                            .child(div().min_w_0().child("This file isn\u{2019}t UTF-8 text. Jnana can\u{2019}t save it without damaging its letters. A copy from Save as\u{2026} can\u{2019}t bring back the ones shown as \u{FFFD}: keep this file.")),
                     )
                     .child(
                         Button::new("not-utf8-save-as")

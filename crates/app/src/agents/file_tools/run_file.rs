@@ -17,6 +17,7 @@ use super::answer::{file_transaction, run_file_answer};
 use super::left::{closed_before_the_run, say_left, tab_closed};
 use super::confirm::{FileApproval, NOT_ASKED, approve_file_writes, file_confirm_outcome, file_stopped, statement_json};
 use super::naming::{name_statements, names_json, names_landed};
+use super::file_run::Which;
 use super::segments::{CARD_CHANGED, KEPT_OUT, plan_segments, run_segments};
 use super::settle::settle_when_ended;
 use super::unsent::{WAITING_OUTCOME, connecting_answer, list_unsent_in_tab, still_to_run, unsent_cause, unsent_json};
@@ -82,6 +83,22 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
         Some((crate::agents::access::access_of(&profile), profile.engine))
     });
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
+    // From a file that couldn't be read exactly, no statement holding such
+    // letters is sent: a script stops before the first one.
+    let unread = access.and_then(|(_, engine)| {
+        cx.update(|cx| {
+            let f = file.read(cx);
+            let all = jnana_db::sql::split_statements_in(&f.sql(cx), engine, f.server_settings(cx));
+            let chosen = match statement {
+                Some(n) => n.checked_sub(1).filter(|k| all.get(*k).is_some_and(|sql| f.unreadable(sql))),
+                None => all.iter().position(|sql| f.unreadable(sql)),
+            };
+            chosen.map(|k| (k, statement.is_some() || k == 0))
+        })
+    });
+    if let Some((_, true)) = unread {
+        return Err(err(Code::UnsavedChanges, jnana_query::UNREADABLE_STATEMENT));
+    }
     // The user's Always allow for these writes, said in the answer.
     let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
     // Approved on the card: the writes' kind and the card's Always allow.
@@ -364,7 +381,14 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
     // the rest run in one go between them, and the file runs to its end.
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
     let statements = jnana_db::sql::split_statements_in(&named_text, engine, settings);
-    let segments = plan_segments(statement, &statements, engine);
+    let segments = match unread {
+        // The statements before it, never as the whole script.
+        Some((k, _)) => plan_segments(None, &statements[..k.min(statements.len())], engine)
+            .into_iter()
+            .map(|which| if matches!(which, Which::Script) { Which::Range(1, k) } else { which })
+            .collect(),
+        None => plan_segments(statement, &statements, engine),
+    };
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
     // Where Activity's log stood before this run: its step's last word is
     // read from what the run logged after it (settle_when_ended).
@@ -404,7 +428,14 @@ pub(super) async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mu
             crate::agents::unsaved::ran(client, file.entity_id(), file.read(cx).own_session_key(cx), going, cx);
         }
     });
-    let all = all?;
+    let mut all = all?;
+    // What came before ran; the rest is listed as not run.
+    if let Some((k, _)) = unread
+        && all.unsent.is_none()
+    {
+        all.halted = Some(jnana_query::UNREADABLE_STATEMENT);
+        all.unsent = Some(k + 1);
+    }
     let timed_out = all.timed_out;
     // The row says how many statements failed ("1 failed").
     // (Not the statement a closed tab cancelled.)
