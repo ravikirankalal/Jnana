@@ -9,6 +9,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, Window, div, rems};
+use jnana_connections::ConnectionRegistry;
 use jnana_db::AllowKind;
 
 use super::{RunMark, TerminalEvent, TerminalTab};
