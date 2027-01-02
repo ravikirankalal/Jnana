@@ -46,7 +46,7 @@ fn titles(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
 fn assert_strip_ends_before_the_bar_end(ui: &Ui, cx: &mut TestAppContext, what: &str) {
     ui.look(cx, |window, _| {
         let strip = window.find("tab-strip").bounds();
-        let end = window.find("bar-end").bounds();
+        let end = window.find("title-bar-end").bounds();
         assert!(strip.right() <= end.left(), "{what}: the strip {strip:?} ends before the bar's end {end:?}");
         // What the strip holds stays inside it too: the "+ ▾" at the tab
         // bar's end sit left of the bar's end (a tab bar that kept its
@@ -319,7 +319,7 @@ fn no_button_on_the_top_bar_slides_its_label_out(cx: &mut TestAppContext) {
     ui.settle_connection(cx);
     open_tables(&ui, cx, 30);
     resize(&ui, cx, 900.);
-    for id in ["toggle-sidebar", "navigate-back", "navigate-forward", "new-tab", "tab-list", "tab-more", "toggle-details", "preferences"] {
+    for id in ["toggle-sidebar", "navigate-back", "navigate-forward", "new-tab", "tab-list", "toggle-details", "preferences"] {
         let rest = ui.look(cx, |window, _| window.find(id).bounds());
         ui.act(cx, |window, cx| window.hover(id, cx));
         cx.executor().advance_clock(Duration::from_millis(400));
@@ -338,6 +338,99 @@ fn all(ui: &Ui, cx: &mut TestAppContext, id: &'static str) -> Vec<gpui_kit::Boun
 /// The box of the tab named `label`.
 fn tab_bounds(ui: &Ui, cx: &mut TestAppContext, label: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
     ui.look(cx, |w, _| visible_label(w, label).bounds())
+}
+
+/// The tab list stands after Forward and before the tabs: over the panel's
+/// Refresh while the panel is open.
+#[gpui_kit::test]
+fn the_tab_list_stands_over_the_panels_refresh(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    for width in [880., 1100., 1440.] {
+        resize(&ui, cx, width);
+        ui.look(cx, |w, _| {
+            let list = w.find("tab-list").bounds();
+            let refresh = w.find("sidebar-refresh").bounds();
+            let forward = w.find("navigate-forward").bounds();
+            assert!((list.center().x - refresh.center().x).abs() <= px(0.5), "{width}: {list:?} over {refresh:?}");
+            assert!(forward.right() <= list.left() && list.right() <= w.find("tab-strip").bounds().left(), "{width}: {forward:?}, {list:?}");
+        });
+    }
+    // The panel closed: after Forward, before the tabs.
+    ui.press(cx, "secondary-b");
+    settle(&ui, cx);
+    ui.look(cx, |w, _| {
+        let list = w.find("tab-list").bounds();
+        let forward = w.find("navigate-forward").bounds();
+        let tabs = w.find("tab-strip").bounds();
+        assert!(forward.right() <= list.left() && list.right() <= tabs.left(), "{forward:?}, {list:?}, {tabs:?}");
+    });
+    ui.press(cx, "secondary-b");
+}
+
+#[gpui_kit::test]
+fn with_no_connection_there_is_no_tab_list(cx: &mut TestAppContext) {
+    let ui = boot_bare(cx, true);
+    ui.look(cx, |w, _| assert!(!shown(w, "tab-list")));
+}
+
+#[gpui_kit::test]
+fn the_hidden_tabs_chip_never_touches_the_tab_list(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    open_tables(&ui, cx, 30);
+    let apart = |ui: &Ui, cx: &mut TestAppContext, what: &str| {
+        settle(ui, cx);
+        ui.look(cx, |w, _| {
+            let list = w.find("tab-list").bounds();
+            let chip = w.find("hidden-tabs-left").bounds();
+            assert!(chip.left() - list.right() >= px(4.), "{what}: the button {list:?} and the chip {chip:?}");
+        });
+    };
+    resize(&ui, cx, 880.);
+    apart(&ui, cx, "panel open");
+    ui.press(cx, "secondary-b");
+    resize(&ui, cx, 520.);
+    apart(&ui, cx, "panel closed");
+    ui.press(cx, "secondary-b");
+}
+
+/// Every kind's tab menu has "Close tabs to the right", which closes what
+/// stands after it and nothing else; on the last tab it does nothing.
+#[gpui_kit::test]
+fn close_tabs_to_the_right_from_each_kind_of_tab(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    resize(&ui, cx, 1440.);
+    let id = profile().id;
+    let handle = |ui: &Ui, cx: &mut TestAppContext, intent: Intent| {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx)));
+    };
+    handle(&ui, cx, Intent::OpenSchema { connection: id, schema: "public".into(), name: "orders".into() });
+    handle(&ui, cx, Intent::EditSchema { connection: id, schema: "public".into(), name: "items".into(), column: None });
+    ui.press(cx, "ctrl-`");
+    ui.open_table(cx, "public", "customers");
+    ui.settle_connection(cx);
+    ui.press(cx, "secondary-t");
+    settle(&ui, cx);
+    let bar = |ui: &Ui, cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.bar_order_ids());
+    let all = bar(&ui, cx);
+    // Query, schema, Edit schema, terminal, table, query.
+    assert_eq!(all.len(), 6, "{all:?}");
+    let close_right = |ui: &Ui, cx: &mut TestAppContext, tab: gpui_kit::EntityId| {
+        ui.click(cx, gpui_kit::ElementId::from(("tab-menu", tab.as_u64())));
+        ui.click_label(cx, "Close tabs to the right");
+        settle(ui, cx);
+    };
+    close_right(&ui, cx, all[5]);
+    assert_eq!(bar(&ui, cx), all, "nothing right of the last tab");
+    ui.press(cx, "escape");
+    for ix in (0..5).rev() {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(jnana::ShellCommand::PrevQueryTab, window, cx)));
+        settle(&ui, cx);
+        close_right(&ui, cx, all[ix]);
+        assert_eq!(bar(&ui, cx), all[..=ix], "right of tab {ix}");
+    }
 }
 
 /// Under the pointer, the ✕ of a tab behind covers no title and no state

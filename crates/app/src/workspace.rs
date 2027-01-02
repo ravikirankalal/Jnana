@@ -36,7 +36,6 @@ mod tab_widths;
 use status_bar::EngineFit;
 use tab_chrome::tab_close;
 pub(crate) use tab_chrome::query_tab_mark;
-mod bar_end_ui;
 mod bar_order;
 mod conn_line;
 mod connection;
@@ -59,6 +58,7 @@ mod append_sql;
 mod scratch_gone;
 mod side_panel;
 mod start_page;
+mod tab_list_ui;
 mod terminal_ui;
 mod update_ui;
 pub(crate) use append_sql::append_sql;
@@ -263,11 +263,11 @@ impl SaveStatus {
 pub(crate) const NEW_TERMINAL: &str = "New terminal";
 /// Title-bar width that is not for tabs, used only for the first frame,
 /// before the bar's real places are measured (see `BarMeasure`): the macOS
-/// window buttons, sidebar and back/forward, the drag room, the tab count,
-/// tab list and ⋯ (board PL f2), Table details and the Preferences gear at
-/// the right end (canvas 7.13), and the title bar's own padding. Every
-/// later frame derives the strip's room from the layout itself.
-const TITLE_BAR_RESERVED_REMS: f32 = 29.;
+/// window buttons, sidebar, back/forward and the tab list, the drag room,
+/// Table details and the Preferences gear at the right end (canvas 7.13),
+/// and the title bar's own padding. Every later frame derives the strip's
+/// room from the layout itself.
+const TITLE_BAR_RESERVED_REMS: f32 = 25.;
 /// The empty title bar always left before the right-end buttons, to drag
 /// the window by: a 22px sliver at the 15px base. It was 96px (canvas 7.13),
 /// which a full strip left unused beside the buttons; with few tabs the
@@ -293,14 +293,10 @@ const QUERY_TAB_CHROME_REMS: f32 = 3.1;
 /// What a state mark adds to a tab's width: 3.75px, since the kit's padding
 /// after the title takes the rest of its slot.
 const QUERY_TAB_MARK_REMS: f32 = 0.25;
-/// The close button in the flow of a front tab with no menu (schema, Edit
-/// schema): its 1.25rem box and 0.25rem after it.
-const QUERY_TAB_CLOSE_REMS: f32 = 1.5;
 /// An agent's terminal tab also carries the bare bot after its icon.
 const QUERY_TAB_AGENT_REMS: f32 = 1.35;
-/// A query or terminal tab in front also has its menu chevron and its close
-/// button in the flow: 40.5px as measured (20 Dec), not the 44px of 20px and
-/// 24px.
+/// A tab in front also has its menu chevron and its close button in the
+/// flow: 40.5px as measured (20 Dec), not the 44px of 20px and 24px.
 const QUERY_TAB_MENU_REMS: f32 = 2.7;
 /// Tabs behind the front one shrink no further than 120px (board PR);
 /// below it the row scrolls.

@@ -21,7 +21,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, EntityId, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, rems, transparent_black,
+    StatefulInteractiveElement as _, Styled as _, Window, prelude::FluentBuilder as _, rems, transparent_black,
 };
 use jnana_connections::{ConnectionRegistry, ForeignKeys, SchemaCatalog};
 use jnana_query::{QueryTab, TableTarget};
@@ -30,6 +30,7 @@ use jnana_ui::AppIcon;
 use jnana_ui::system::ActionCard;
 use uuid::Uuid;
 
+use super::tab_chrome::page_tab_menu;
 use super::{Workspace, tab_close};
 
 /// How long leaving waits for a stopped schema change to say what is left.
@@ -551,6 +552,7 @@ impl Workspace {
                 let group: SharedString = format!("edit-tab-{}", tab.entity_id()).into();
                 let is_front = front == Some(tab.entity_id().as_u64());
                 let close = tab.clone();
+                let (id, workspace) = (tab.entity_id(), cx.entity().downgrade());
                 Tab::new()
                     .group(group.clone())
                     .child(jnana_ui::tab_label(label))
@@ -559,7 +561,7 @@ impl Workspace {
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .prefix(jnana_ui::tab_prefix(jnana_ui::tab_kind_icon(AppIcon::Write, jnana_ui::TabKind::Schema, is_front, cx)))
                     .suffix(jnana_ui::tab_suffix(
-                        h_flex().items_center().child(tab_close(
+                        h_flex().items_center().when(is_front, |row| row.child(page_tab_menu(id, workspace))).child(tab_close(
                             group,
                             is_front,
                             false,

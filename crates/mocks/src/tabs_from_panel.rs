@@ -197,6 +197,7 @@ fn tab_list(top: &Top) -> Option<IconButton> {
     let said = match top.tabs {
         Tabs::NotConnected => return None,
         Tabs::None => "Tab list · no tab open".to_string(),
+        tabs if tabs.count() == 1 => "Tab list · 1 tab".to_string(),
         tabs => format!("Tab list · {} tabs", tabs.count()),
     };
     Some(IconButton::in_title_bar(key(top.id, "list"), AppIcon::TabList, "Tab list").tooltip(said).pressed(top.listing).expanded(top.listing))
@@ -350,10 +351,9 @@ fn panel(id: &str, width: f32, connected: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The documents' part: the front tab's first lines, or what stands there
-/// with no tab.
-fn documents(id: &str, tabs: Tabs, cx: &App) -> AnyElement {
-    let theme = cx.theme();
+/// The documents' part: the front tab's ground, or what stands there with no
+/// tab.
+fn documents(id: &str, tabs: Tabs) -> AnyElement {
     if tabs == Tabs::None {
         return v_flex()
             .flex_1()
@@ -372,17 +372,7 @@ fn documents(id: &str, tabs: Tabs, cx: &App) -> AnyElement {
         // The first page is the board `start-view`'s.
         return div().flex_1().into_any_element();
     }
-    let table = if tabs == Tabs::Many { "products" } else { "orders" };
-    let path = h_flex()
-        .flex_none()
-        .w_full()
-        .h(jnana_ui::BAR_HEIGHT)
-        .items_center()
-        .px(rems(1.))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(Label::new(format!("Shop / public / {table}")).id(key(id, "path")).text_xs().text_color(theme.muted_foreground));
-    v_flex().flex_1().min_w_0().h_full().child(path).into_any_element()
+    v_flex().flex_1().min_w_0().h_full().into_any_element()
 }
 
 /// The window's top in one state, cut a little under the bar.
@@ -402,7 +392,7 @@ fn window_top(top: &Top, window: &Window, cx: &App) -> AnyElement {
         .children(top.panel.map(|width| panel(top.id, width, connected, cx)))
         // The panel's border line, as its resize handle draws it.
         .when(top.panel.is_some(), |body| body.child(div().id(key(top.id, "line")).test_support().flex_none().w(px(1.)).h_full().bg(theme.border)))
-        .child(documents(top.id, top.tabs, cx));
+        .child(documents(top.id, top.tabs));
     v_flex()
         .relative()
         .w(rems(83.))

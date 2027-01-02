@@ -18,10 +18,10 @@ fn the_gear_ends_the_title_bar_after_room_to_drag(cx: &mut TestAppContext) {
     ui.settle_connection(cx);
     ui.look(cx, |window, _| {
         let gear = window.find("preferences").bounds();
-        // The tabs end with "+" and its ▾; the bar's end (count, list, ⋯)
-        // comes after the room to drag.
+        // The tabs end with "+" and its ▾; the bar's end (Table details and
+        // Preferences) comes after the room to drag.
         let tabs_end = window.find("new-tab-menu").bounds();
-        let bar_end = window.find("bar-end").bounds();
+        let bar_end = window.find("title-bar-end").bounds();
         let details = window.find("toggle-details").bounds();
         let width = window.viewport_size().width;
         assert!((gear.center().y - tabs_end.center().y).abs() < gpui_kit::px(3.), "the gear is in the title bar row");
@@ -67,7 +67,7 @@ fn the_switcher_lists_the_names_and_a_pick_brings_one_forward(cx: &mut TestAppCo
     ui.look(cx, |window, _| {
         let width = window.viewport_size().width;
         let tabs_end = window.find("new-tab-menu").bounds();
-        let bar_end = window.find("bar-end").bounds();
+        let bar_end = window.find("title-bar-end").bounds();
         let gear = window.find("preferences").bounds();
         assert!(tabs_end.right() <= width && gear.right() <= width, "+ ▾ {tabs_end:?} and gear {gear:?} in {width:?}");
         assert!(bar_end.left() - tabs_end.right() >= gpui_kit::px(96.), "room to drag: {tabs_end:?}, {bar_end:?}");

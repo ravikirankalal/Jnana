@@ -23,7 +23,7 @@ use gpui_kit::component::{ActiveTheme as _, IconName, h_flex};
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_connections::ConnectionRegistry;
@@ -32,6 +32,7 @@ use jnana_ui::AppIcon;
 use jnana_ui::actions::{CloseTab, RenameTab};
 use uuid::Uuid;
 
+use super::tab_chrome::close_right_item;
 use super::{Workspace, tab_close};
 
 /// "Terminal" for the first on a connection (number 1), then "Terminal 2",
@@ -60,16 +61,19 @@ fn bar_title(tab: &Entity<TerminalTab>, number: usize, cx: &gpui_kit::App) -> Sh
     }
 }
 
-/// The menu of the terminal tab in front (its chevron): Rename…, Close tab.
-fn terminal_tab_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, tab: &WeakEntity<TerminalTab>) -> PopupMenu {
+/// The menu of the terminal tab in front (its chevron): Rename…, Close tabs
+/// to the right, Close tab.
+fn terminal_tab_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, tab: &WeakEntity<TerminalTab>, cx: &App) -> PopupMenu {
     let (rename, close) = (workspace.clone(), workspace.clone());
     let (renamed, closed) = (tab.clone(), tab.clone());
+    let right = tab.upgrade().map(|t| close_right_item(workspace, t.entity_id(), cx));
     menu.item(PopupMenuItem::new("Rename…").action(Box::new(RenameTab)).on_click(move |_, window, cx| {
         if let Some(tab) = renamed.upgrade() {
             _ = rename.update(cx, |ws, cx| ws.rename_terminal(tab, window, cx));
         }
     }))
     .separator()
+    .when_some(right, |menu, right| menu.item(right))
     .item(PopupMenuItem::new("Close tab").action(Box::new(CloseTab)).on_click(move |_, window, cx| {
         if let Some(tab) = closed.upgrade() {
             _ = close.update(cx, |ws, cx| ws.request_close_terminal(&tab, window, cx));
@@ -721,7 +725,7 @@ impl Workspace {
                                     jnana_ui::bar_chevron_button(("tab-menu", tab.entity_id().as_u64()), IconName::ChevronDown)
                                         .accessibility_label("Tab menu")
                                         .tooltip("Tab menu")
-                                        .dropdown_menu(move |menu, _, _| terminal_tab_menu(menu, &workspace, &menu_of))
+                                        .dropdown_menu(move |menu, _, cx| terminal_tab_menu(menu, &workspace, &menu_of, cx))
                                         .on_open_change(jnana_ui::menu_open_tracker("the tab menu")),
                                 )
                             })
